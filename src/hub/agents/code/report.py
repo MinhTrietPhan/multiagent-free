@@ -167,5 +167,11 @@ def render_report(state: dict, git_stat: str | None = None) -> str:
     notes = state.get("notes") or []
     for note in notes[:4]:
         lines.append(f"Lưu ý: {_clip(note, 240)}")
-    lines.append(f"Tool calls: {state.get('tool_calls', 0)}/{(state.get('settings') or {}).get('max_tool_calls', '?')}")
+    for finding in (state.get("findings") or [])[:3]:
+        lines.append(f"Python nhận thấy: {_clip(finding, 240)}")
+    if state.get("learned"):
+        lines.append(f"Đã lưu công thức cho lần sau: {state['learned']} (sửa/xoá tuỳ ý)")
+    settings = state.get("settings") or {}
+    lines.append(f"Gemini: {state.get('llm_calls', 0)}/{settings.get('max_llm_calls', '?')} lần gọi · "
+                 f"Tool calls: {state.get('tool_calls', 0)}/{settings.get('max_tool_calls', '?')}")
     return "\n".join(lines).strip()

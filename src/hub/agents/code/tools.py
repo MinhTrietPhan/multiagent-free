@@ -15,8 +15,10 @@ from datetime import datetime
 from pathlib import Path
 
 from ...project_files import iter_project_files
+from ...privacy import has_placeholder
 from ..context.tools.pyparse import analyze
-from .security import PathDenied, check_read, check_write, is_allowed_command, is_secret_path, normalize_rel
+from .explore import focus_terms, related_files, slice_python, slice_text, top_symbols
+from .security import PathDenied, check_read, check_write, is_allowed_command, is_private_path, normalize_rel
 
 MAX_FILE_BYTES = 400_000
 MAX_EDITS = 40
@@ -104,7 +106,7 @@ def extract_paths(root: Path, request: str, limit: int = 6) -> list[str]:
                 index = {}
                 for p in iter_project_files(root, max_files=5000):
                     r = p.relative_to(root).as_posix()
-                    if not is_secret_path(r):
+                    if not is_private_path(r, root):
                         index.setdefault(p.name.casefold(), []).append(r)
             hits = index.get(rel.casefold(), [])
             if len(hits) == 1 and hits[0] not in found:
@@ -126,7 +128,7 @@ def search_files(root: Path, kws: list[str], exclude: set[str], limit: int = 4) 
     scored: list[tuple[int, str]] = []
     for path in iter_project_files(root, max_files=3000):
         rel = path.relative_to(root).as_posix()
-        if rel in exclude or is_secret_path(rel) or path.suffix.lower() not in TEXT_EXTS:
+        if rel in exclude or is_private_path(rel, root) or path.suffix.lower() not in TEXT_EXTS:
             continue
         try:
             if path.stat().st_size > MAX_FILE_BYTES:
@@ -141,15 +143,7 @@ def search_files(root: Path, kws: list[str], exclude: set[str], limit: int = 4) 
     return [rel for _, rel in scored[:limit]]
 
 
-def _file_section(root: Path, rel: str, allowed: int) -> str | None:
-    try:
-        text, _newline, _digest = read_text_file(check_read(root, rel))
-    except (PathDenied, ValueError, OSError):
-        return None
-    if allowed < 800:
-        return None
-    if len(text) <= allowed - 80:
-        return f'<file path="{rel}">\n{text}\n</file>'
+def _head_tail(text: str, allowed: int) -> str:
     lines = text.split("\n")
     head, tail, count = [], [], 0
     for line in lines:
@@ -165,11 +159,28 @@ def _file_section(root: Path, rel: str, allowed: int) -> str | None:
         count += len(line) + 1
     tail.reverse()
     marker = f"[... bỏ qua dòng {len(head) + 1}-{len(lines) - len(tail)} ...]"
-    body = "\n".join([*head, marker, *tail])
+    return "\n".join([*head, marker, *tail])
+
+
+def _file_section(root: Path, rel: str, allowed: int, focus: list[str] | tuple = (),
+                  focus_lines: set[int] | frozenset = frozenset()) -> str | None:
+    """Whole file when it fits; otherwise a structure-aware excerpt around what the request needs."""
+    try:
+        text, _newline, _digest = read_text_file(check_read(root, rel))
+    except (PathDenied, ValueError, OSError):
+        return None
+    if allowed < 800:
+        return None
+    if len(text) <= allowed - 80:
+        return f'<file path="{rel}">\n{text}\n</file>'
+    body = slice_python(text, allowed - 40, list(focus), set(focus_lines)) if rel.endswith(".py") else None
+    if body is None:
+        body = (slice_text(text, allowed - 40, list(focus), set(focus_lines))
+                if (focus or focus_lines) else _head_tail(text, allowed))
     return f'<file path="{rel}" partial="true">\n{body}\n</file>'
 
 
-def _related_section(root: Path, rel: str, cap: int) -> str | None:
+def _related_section(root: Path, rel: str, cap: int, why: str = "") -> str | None:
     try:
         text, _newline, _digest = read_text_file(check_read(root, rel))
     except (PathDenied, ValueError, OSError):
@@ -178,7 +189,8 @@ def _related_section(root: Path, rel: str, cap: int) -> str | None:
         body = "\n".join(analyze(text)["skeleton"]) or text[:cap]
     else:
         body = text[:cap]
-    return f'<related path="{rel}">\n{body[:cap]}\n</related>'
+    reason = f' why="{why}"' if why else ""
+    return f'<related path="{rel}"{reason}>\n{body[:cap]}\n</related>'
 
 
 RULE_FILES = ("CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md")
@@ -204,10 +216,9 @@ def project_map(root: Path, cap: int) -> str:
     root = Path(root).resolve()
     blocks: list[str] = []
     size = 0
-    count = 0
     for path in iter_project_files(root, max_files=400):
         rel = path.relative_to(root).as_posix()
-        if is_secret_path(rel) or path.suffix.lower() != ".py":
+        if is_private_path(rel, root) or path.suffix.lower() != ".py":
             continue
         try:
             text, _newline, _digest = read_text_file(path)
@@ -220,12 +231,26 @@ def project_map(root: Path, cap: int) -> str:
             break
         blocks.append(block)
         size += len(block) + 1
-        count += 1
     return "<repo_map>\n" + "\n".join(blocks) + "\n</repo_map>" if blocks else ""
 
 
-def read_more(root: Path, paths: list[str], room: int, budget: ToolBudget) -> tuple[str, list[str]]:
-    """Read files requested by the explore/review step (same secret/ignore rules as everything else)."""
+def project_tree(root: Path, cap: int) -> str:
+    root = Path(root).resolve()
+    rels = [p.relative_to(root).as_posix() for p in iter_project_files(root, max_files=400)]
+    rels = [r for r in rels if not is_private_path(r, root)]
+    lines, size = [], 0
+    for rel in rels:
+        if size + len(rel) + 1 > cap:
+            lines.append(f"... (+{len(rels) - len(lines)} file khác)")
+            break
+        lines.append(rel)
+        size += len(rel) + 1
+    return "<project_tree>\n" + "\n".join(lines) + "\n</project_tree>"
+
+
+def read_more(root: Path, paths: list[str], room: int, budget: ToolBudget,
+              focus: list[str] | tuple = ()) -> tuple[str, list[str]]:
+    """Read files the model asked for (need_files / review). Same secret/ignore rules as everything else."""
     root = Path(root).resolve()
     parts: list[str] = []
     got: list[str] = []
@@ -236,7 +261,7 @@ def read_more(root: Path, paths: list[str], room: int, budget: ToolBudget) -> tu
             check_read(root, normalize_rel(rel))
         except PathDenied:
             continue
-        section = _file_section(root, normalize_rel(rel), min(room - 100, 14000))
+        section = _file_section(root, normalize_rel(rel), min(room - 100, 14000), focus)
         if section:
             parts.append(section)
             got.append(normalize_rel(rel))
@@ -245,65 +270,86 @@ def read_more(root: Path, paths: list[str], room: int, budget: ToolBudget) -> tu
 
 
 def build_context(root: Path, request: str, touched: list[str], max_chars: int,
-                  budget: ToolBudget, extra: list[str] | tuple = ()) -> tuple[str, list[str], list[str]]:
-    """Return (context, files shown, notes). Rules + relevant files + file tree + repo map, bounded by max_chars."""
+                  budget: ToolBudget, extra: list[str] | tuple = (), *, slim: bool = False,
+                  focus_lines: dict[str, set[int]] | None = None,
+                  recipes: list[dict] | tuple = ()) -> tuple[str, list[str], list[str]]:
+    """Return (context, files shown, notes), bounded by max_chars. No LLM involved.
+
+    Normal pass: rules + project tree + repo map (stable prefix, cache-friendly) followed by the files
+    the request names, the files Python finds related (definitions, importers/registries, imports),
+    learned recipes, and keyword hits as skeletons.
+    Slim pass (repair): rules + the files involved, sliced around the error lines. The tree and the map
+    were already seen and do not help fix a traceback, so they are not sent again.
+    """
     root = Path(root).resolve()
+    focus_lines = focus_lines or {}
     notes: list[str] = []
-    parts: list[str] = []
+    head: list[str] = []
+    files: list[str] = []
+    tail: list[str] = []
     shown: list[str] = []
     used = 0
 
-    rules = project_rules(root, min(3000, max_chars // 8)) if budget.try_spend() else ""
+    rules = project_rules(root, min(1500 if slim else 3000, max_chars // 8)) if budget.try_spend() else ""
     if rules:
-        parts.append(rules)
+        head.append(rules)
         used += len(rules)
 
-    reserve_tree = min(2500, max_chars // 6)
-    reserve_map = min(6000, max_chars // 4)
-    explicit = list(dict.fromkeys([*touched, *[normalize_rel(e) for e in extra], *extract_paths(root, request)]))
+    reserve_tree = 0 if slim else min(2500, max_chars // 6)
+    reserve_map = 0 if slim else min(6000, max_chars // 4)
+    recipe_files = [f for r in recipes for f in r.get("files", [])]
+    explicit = list(dict.fromkeys([*touched, *[normalize_rel(e) for e in extra], *focus_lines,
+                                   *extract_paths(root, request), *recipe_files]))
+    terms = focus_terms(request)
     for rel in explicit:
         if not budget.try_spend():
             notes.append("Đạt giới hạn tool calls khi đọc file; context có thể thiếu.")
             break
         allowed = min(int(max_chars * 0.6), max_chars - used - reserve_tree - reserve_map)
-        section = _file_section(root, rel, allowed)
+        section = _file_section(root, rel, allowed, terms, focus_lines.get(rel, frozenset()))
         if section:
-            parts.append(section)
+            files.append(section)
             shown.append(rel)
             used += len(section)
 
-    if budget.try_spend():
-        rels = [p.relative_to(root).as_posix() for p in iter_project_files(root, max_files=400)]
-        rels = [r for r in rels if not is_secret_path(r)]
-        lines, size = [], 0
-        for rel in rels:
-            if size + len(rel) + 1 > reserve_tree:
-                lines.append(f"... (+{len(rels) - len(lines)} file khác)")
-                break
-            lines.append(rel)
-            size += len(rel) + 1
-        tree = "<project_tree>\n" + "\n".join(lines) + "\n</project_tree>"
-        if used + len(tree) <= max_chars:
-            parts.append(tree)
-            used += len(tree)
+    if not slim:
+        if budget.try_spend():
+            tree = project_tree(root, reserve_tree)
+            if used + len(tree) <= max_chars:
+                head.append(tree)
+                used += len(tree)
+        if budget.try_spend():
+            repo_map = project_map(root, min(reserve_map, max(0, max_chars - used - 200)))
+            if repo_map and used + len(repo_map) <= max_chars:
+                head.append(repo_map)
+                used += len(repo_map)
 
-    if budget.try_spend():
-        repo_map = project_map(root, min(reserve_map, max(0, max_chars - used - 200)))
-        if repo_map and used + len(repo_map) <= max_chars:
-            parts.append(repo_map)
-            used += len(repo_map)
-
-    kws = keywords(request)
-    if kws and budget.try_spend():
-        for rel in search_files(root, kws, set(shown)):
+        kws = keywords(request)
+        hits = search_files(root, kws, set(shown)) if kws and budget.try_spend() else []
+        # Deterministic exploration: definitions the request names, registries that import the target...
+        for rel, why in related_files(root, request, shown, seeds=hits[:2]):
             remaining = max_chars - used
-            if remaining < 600:
+            if remaining < 1500 or rel in shown or not budget.try_spend():
                 break
+            section = _file_section(root, rel, min(6000, remaining - 400), terms)
+            if section:
+                files.append(section.replace("<file ", f'<file why="{why}" ', 1) if why else section)
+                shown.append(rel)
+                used += len(section)
+        for recipe in recipes:
+            block = f'<recipe name="{recipe["name"]}">\n{recipe["text"][:600]}\n</recipe>'
+            if used + len(block) <= max_chars:
+                tail.append(block)
+                used += len(block)
+        for rel in hits:
+            remaining = max_chars - used
+            if remaining < 600 or rel in shown:
+                continue
             section = _related_section(root, rel, min(1500, remaining - 100))
             if section and used + len(section) <= max_chars:
-                parts.append(section)
+                tail.append(section)
                 used += len(section)
-    return "\n\n".join(parts), shown, notes
+    return "\n\n".join([*head, *files, *tail]), shown, notes
 
 
 # --------------------------------------------------------------------------- patch building
@@ -456,6 +502,13 @@ def build_changes(root: Path, edits: list[dict]) -> tuple[list[dict], list[str],
         failed = False
         for number, edit in enumerate(group, 1):
             action = edit.get("action")
+            if any(has_placeholder(edit.get(k) or "") for k in ("old_str", "new_str", "content")):
+                # The gateway restores every placeholder it created; a leftover one would write
+                # "⟦SECRET_1⟧" into the file instead of the real value.
+                errors.append(f"{rel}: chỉnh sửa #{number} chứa placeholder ⟦…⟧ của giá trị bí mật đã bị che; "
+                              "không viết lại dòng chứa bí mật, chỉ neo vào dòng khác.")
+                failed = True
+                break
             if action == "create":
                 content = (edit.get("content") or "").replace("\r\n", "\n")
                 if text is not None:
@@ -540,9 +593,13 @@ def build_changes(root: Path, edits: list[dict]) -> tuple[list[dict], list[str],
         diff, added, removed = _diff(rel, original, text)
         if removed > 40:
             warnings.append(f"{rel}: patch xoá {removed} dòng; hãy kiểm tra kỹ.")
+        before = top_symbols(original) if rel.endswith(".py") else []
+        after = top_symbols(text) if rel.endswith(".py") else []
         changes.append({
             "path": rel, "action": "create" if original is None else "modify", "new_text": text,
             "newline": newline, "orig_hash": digest, "diff": diff, "added": added, "removed": removed,
+            # Used by the deterministic review: new definitions and the ones that already existed.
+            "added_symbols": [s for s in after if s not in before], "siblings": before,
         })
     if not changes and not errors:
         errors.append("Các chỉnh sửa không tạo ra thay đổi thực sự.")

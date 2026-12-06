@@ -1,21 +1,45 @@
-"""LLM Router with automatic model failover + usage tracking."""
+"""LLM gateway: the single door every Gemini call goes through.
+
+Order of operations for one call::
+
+    redact -> cache lookup -> rate limit -> invoke (with failover) -> count tokens
+           -> ledger + egress log -> cache store -> restore placeholders
+
+* Redaction (``hub.privacy.Redactor``) runs before anything leaves the process;
+  the answer is restored, so agents keep working with real values.
+* Cooldowns follow what Gemini actually said: a per-minute 429 waits for the
+  ``retryDelay`` (≈1 min), a per-day 429 waits until the quota resets, a 5xx
+  waits 30 s. (Previously every error parked the model for an hour.)
+* Optional ``HUB_LIMITS`` make the gateway wait/skip *before* sending a request
+  that would be rejected, so failed requests do not eat the free quota.
+"""
+from __future__ import annotations
+
 import logging
+import os
+import re
 import time
 from dataclasses import dataclass, field
 from functools import lru_cache
-from .llm import get_llm_models
+
 from .config import MODEL_POOL
-import os
+from .llm import get_llm_models
+from .privacy import Redactor
+from .usage import (LIMITER, TTLCache, UsageLedger, cache_key, estimate_tokens, llm_cache_ttl, log_egress,
+                    max_wait_seconds, seconds_until_quota_reset)
+
 logger = logging.getLogger(__name__)
 
-COOLDOWN_SECONDS = 3600
+COOLDOWN_SECONDS = 3600          # upper bound for unknown errors (kept for compatibility)
+RATE_COOLDOWN_SECONDS = 60       # 429 without a retry hint
+TRANSIENT_COOLDOWN_SECONDS = 30  # 5xx / timeout
 
 
 def is_retryable_error(error: Exception) -> bool:
     message = str(error).lower()
-    patterns = ['429', 'resource_exhausted', 'rate_limit', 'quota exceeded', '500', '502', '503', '504', 'service unavailable', 'timeout']
-    return any((pattern in message for pattern in patterns))
-
+    patterns = ['429', 'resource_exhausted', 'rate_limit', 'quota exceeded', '500', '502', '503', '504',
+                'service unavailable', 'timeout', 'deadline exceeded']
+    return any(pattern in message for pattern in patterns)
 
 
 def is_shared_input_quota_error(error: Exception) -> bool:
@@ -29,19 +53,64 @@ def is_shared_input_quota_error(error: Exception) -> bool:
     ))
 
 
-def _reason(error: Exception) -> str:
+def is_rate_error(error: Exception) -> bool:
     message = str(error).lower()
-    if any(k in message for k in ('429', 'resource_exhausted', 'rate_limit', 'quota')):
-        return 'hết quota/rate limit'
+    return any(k in message for k in ('429', 'resource_exhausted', 'rate_limit', 'quota'))
+
+
+def is_daily_quota_error(error: Exception) -> bool:
+    message = str(error).lower().replace(" ", "")
+    return is_rate_error(error) and any(k in message for k in ("perday", "requests_per_day", "per_day", "rpd"))
+
+
+_RETRY_HINTS = (
+    re.compile(r"retry in ([\d.]+)\s*s", re.IGNORECASE),
+    re.compile(r"retry_delay\s*\{\s*seconds:\s*(\d+)", re.IGNORECASE),
+    re.compile(r"\"?retrydelay\"?\s*:\s*\"([\d.]+)s\"", re.IGNORECASE),
+)
+
+
+def retry_delay_seconds(error: Exception) -> float | None:
+    text = str(error)
+    for pattern in _RETRY_HINTS:
+        match = pattern.search(text)
+        if match:
+            try:
+                return float(match.group(1))
+            except ValueError:
+                continue
+    return None
+
+
+def cooldown_seconds(error: Exception) -> int:
+    """How long a model should rest after this error, based on what Gemini reported."""
+    if is_daily_quota_error(error):
+        return seconds_until_quota_reset()
+    hint = retry_delay_seconds(error)
+    if hint is not None:
+        return int(min(COOLDOWN_SECONDS, max(5.0, hint + 1)))
+    if is_rate_error(error):
+        return RATE_COOLDOWN_SECONDS
+    return TRANSIENT_COOLDOWN_SECONDS
+
+
+def _reason(error: Exception) -> str:
+    if is_daily_quota_error(error):
+        return 'hết quota trong ngày'
+    if is_rate_error(error):
+        return 'chạm giới hạn/phút'
     return 'lỗi tạm thời'
+
+
+def _fmt_wait(seconds: int) -> str:
+    return f"{seconds}s" if seconds < 120 else (f"{seconds // 60} phút" if seconds < 7200 else f"{seconds // 3600} giờ")
 
 
 @dataclass
 class UsageTracker:
-    """Đếm request theo model + ghi lại model nào đã trả lời trong lượt chat hiện tại.
+    """Per-process counters: requests per model, cooldowns, and what happened in the current turn.
 
-    Lưu ý: Gemini API không trả về quota còn lại, nên đây chỉ là số request *đã gọi thành công*
-    trong phiên chạy này, dùng để ước lượng.
+    Durable per-day accounting lives in ``hub.usage.UsageLedger`` (see ``/usage``).
     """
     calls: dict[str, int] = field(default_factory=dict)
     failures: dict[str, int] = field(default_factory=dict)
@@ -49,9 +118,14 @@ class UsageTracker:
     turn_models: list[str] = field(default_factory=list)
     route_models: list[str] = field(default_factory=list)
     turn_events: list[str] = field(default_factory=list)
+    turn_calls: int = 0
+    turn_cached: int = 0
+    turn_input_tokens: int = 0
+    turn_output_tokens: int = 0
 
     def begin_turn(self):
         self.turn_models, self.route_models, self.turn_events = [], [], []
+        self.turn_calls = self.turn_cached = self.turn_input_tokens = self.turn_output_tokens = 0
 
     def mark_routing(self):
         """Supervisor gọi sau khi route xong: các model đã dùng tới giờ là để điều phối, không phải để trả lời."""
@@ -63,43 +137,190 @@ class UsageTracker:
     def is_cooling(self, model: str) -> bool:
         return self.cooldown_left(model) > 0
 
-    def success(self, model: str):
+    def success(self, model: str, input_tokens: int = 0, output_tokens: int = 0):
         self.calls[model] = self.calls.get(model, 0) + 1
+        self.turn_calls += 1
+        self.turn_input_tokens += int(input_tokens or 0)
+        self.turn_output_tokens += int(output_tokens or 0)
         if model not in self.turn_models:
             self.turn_models.append(model)
 
+    def cached_hit(self):
+        self.turn_cached += 1
+
     def failure(self, model: str, error: Exception):
         self.failures[model] = self.failures.get(model, 0) + 1
-        self.cooldowns[model] = time.time() + COOLDOWN_SECONDS
+        wait = cooldown_seconds(error)
+        self.cooldowns[model] = time.time() + wait
         next_step = "dừng do quota input dùng chung" if is_shared_input_quota_error(error) else "chuyển model kế tiếp"
-        self.turn_events.append(f'{model}: {_reason(error)} → {next_step}')
+        self.turn_events.append(f'{model}: {_reason(error)} (nghỉ {_fmt_wait(wait)}) → {next_step}')
+
+    def park(self, model: str, seconds: int, reason: str):
+        self.cooldowns[model] = time.time() + seconds
+        self.turn_events.append(f"{model}: {reason} → chuyển model kế tiếp")
 
     def next_model(self, pool: list[str]) -> str | None:
         return next((m for m in pool if not self.is_cooling(m)), None)
+
+    def turn_summary(self) -> str:
+        """'🔢 2 lần gọi · ~5.1k token' for the current turn ('' when nothing was called)."""
+        if not self.turn_calls and not self.turn_cached:
+            return ""
+        tokens = self.turn_input_tokens + self.turn_output_tokens
+        size = f"{tokens / 1000:.1f}k" if tokens >= 1000 else str(tokens)
+        text = f"🔢 {self.turn_calls} lần gọi LLM · ~{size} token"
+        if self.turn_cached:
+            text += f" · {self.turn_cached} lần dùng cache"
+        return text
 
 
 TRACKER = UsageTracker()
 
 
+# --------------------------------------------------------------------------- helpers
+def _content_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(b if isinstance(b, str) else str(b.get("text", "")) if isinstance(b, dict) else str(b)
+                         for b in content)
+    return "" if content is None else str(content)
+
+
+def input_text(data) -> str:
+    """Flatten a prompt (string or chat messages) into the text that is actually sent."""
+    if isinstance(data, str):
+        return data
+    if isinstance(data, (list, tuple)):
+        return "\n".join(input_text(item) for item in data)
+    content = getattr(data, "content", None)
+    if content is not None:
+        return f"{getattr(data, 'type', 'msg')}: {_content_text(content)}"
+    return str(data)
+
+
+def _usage(message) -> dict:
+    usage = getattr(message, "usage_metadata", None) or {}
+    return usage if isinstance(usage, dict) else {}
+
+
+def _output_text(result) -> str:
+    if hasattr(result, "model_dump_json"):
+        try:
+            return result.model_dump_json()
+        except Exception:
+            return ""
+    content = getattr(result, "content", None)
+    return _content_text(content) if content is not None else str(result or "")
+
+
+def _encode(result) -> dict | None:
+    from langchain_core.messages import BaseMessage
+    if result is None:
+        return None
+    if isinstance(result, BaseMessage):
+        return {"kind": "text", "content": result.content}
+    if hasattr(result, "model_dump"):
+        return {"kind": "model", "data": result.model_dump()}
+    if isinstance(result, dict):
+        return {"kind": "json", "data": result}
+    return None
+
+
+def _decode(payload, schema):
+    if not isinstance(payload, dict):
+        return None
+    kind = payload.get("kind")
+    if kind == "model" and schema is not None and hasattr(schema, "model_validate"):
+        return schema.model_validate(payload.get("data") or {})
+    if kind == "json":
+        return payload.get("data")
+    if kind == "text":
+        from langchain_core.messages import AIMessage
+        return AIMessage(content=payload.get("content") or "")
+    return None
+
+
+_STORES: dict[str, object] = {}
+
+
+def _store(kind: str):
+    """Ledger/cache bound to the current HUB_DATA_DIR (tests switch it per test)."""
+    from .memory.store import data_dir
+    key = f"{kind}:{data_dir()}"
+    if key not in _STORES:
+        _STORES[key] = UsageLedger() if kind == "ledger" else TTLCache()
+    return _STORES[key]
+
+
+def _quiet(action, *args, **kwargs):
+    """Local accounting must never break an LLM call."""
+    try:
+        return action(*args, **kwargs)
+    except Exception as exc:  # pragma: no cover - disk full, locked DB...
+        logger.debug("usage accounting skipped: %s", exc)
+        return None
+
+
 class ModelRouter:
 
-    def __init__(self, models, tracker: UsageTracker | None=None):
+    def __init__(self, models, tracker: UsageTracker | None = None, agent: str | None = None):
         self.models = models
         self.tracker = tracker or TRACKER
+        self.agent = agent
+
+    @staticmethod
+    def _call(model, data, schema, **kwargs):
+        if schema is None:
+            result = model.invoke(data, **kwargs)
+            return result, _usage(result)
+        try:
+            runnable = model.with_structured_output(schema, include_raw=True)
+        except TypeError:
+            runnable = model.with_structured_output(schema)
+        out = runnable.invoke(data, **kwargs)
+        if isinstance(out, dict) and "parsed" in out and "raw" in out:
+            if out.get("parsed") is None and out.get("parsing_error") is not None:
+                error = out["parsing_error"]
+                raise error if isinstance(error, Exception) else ValueError(str(error))
+            return out.get("parsed"), _usage(out.get("raw"))
+        return out, {}
 
     def _invoke(self, input_data, structured_schema=None, **kwargs):
+        redactor = Redactor()
+        safe_input = redactor.redact_input(input_data)
+        prompt = input_text(safe_input)
+        estimate = estimate_tokens(prompt)
+        schema_name = getattr(structured_schema, "__name__", str(structured_schema)) if structured_schema else "text"
+
+        ttl = llm_cache_ttl(self.agent) if not kwargs else 0
+        key = cache_key("llm", self.agent or "", schema_name, prompt) if ttl else ""
+        if ttl:
+            hit = _quiet(lambda: _decode(_store("cache").get(key), structured_schema))
+            if hit is not None:
+                self.tracker.cached_hit()
+                _quiet(_store("ledger").record, self.agent, "cache", 0, 0, cached=True)
+                return redactor.restore_obj(hit)
+
         errors = []
         for model in self.models:
             model_name = model.model
             if self.tracker.is_cooling(model_name):
                 continue
+            wait = LIMITER.wait_seconds(model_name, estimate, _quiet(_store, "ledger"))
+            if wait is None:
+                self.tracker.park(model_name, seconds_until_quota_reset(), "đã dùng hết RPD đặt trong HUB_LIMITS")
+                continue
+            if wait > max_wait_seconds():
+                self.tracker.turn_events.append(
+                    f"{model_name}: cần chờ {wait:.0f}s cho RPM/TPM (> HUB_RATE_MAX_WAIT) → chuyển model kế tiếp")
+                continue
+            if wait > 0:
+                time.sleep(wait)
             try:
                 logger.info('Trying model: %s', model_name)
-                runnable = model.with_structured_output(structured_schema) if structured_schema else model
-                result = runnable.invoke(input_data, **kwargs)
+                result, usage = self._call(model, safe_input, structured_schema, **kwargs)
                 logger.info('Model succeeded: %s', model_name)
-                self.tracker.success(model_name)
-                return result
             except Exception as error:
                 if not is_retryable_error(error):
                     raise
@@ -112,9 +333,23 @@ class ModelRouter:
                         "Agent Hub đã dừng failover để tránh gọi thử các model khác vô ích. "
                         "Hãy giảm context đầu vào hoặc chờ quota được làm mới rồi thử lại."
                     ) from error
+                continue
+
+            tokens_in = int(usage.get("input_tokens") or estimate)
+            tokens_out = int(usage.get("output_tokens") or estimate_tokens(_output_text(result)))
+            LIMITER.record(model_name, tokens_in + tokens_out)
+            self.tracker.success(model_name, tokens_in, tokens_out)
+            _quiet(_store("ledger").record, self.agent, model_name, tokens_in, tokens_out)
+            _quiet(log_egress, agent=self.agent, model=model_name, prompt=prompt, input_tokens=tokens_in,
+                   output_tokens=tokens_out, redactions=redactor.counts)
+            if ttl:
+                payload = _encode(result)
+                if payload is not None:
+                    _quiet(_store("cache").set, key, payload, ttl)
+            return redactor.restore_obj(result)
         if errors:
             raise RuntimeError('Tất cả model trong MODEL_POOL đều không khả dụng.') from errors[-1]
-        raise RuntimeError('Không còn model khả dụng trong MODEL_POOL.')
+        raise RuntimeError('Không còn model khả dụng trong MODEL_POOL (đang nghỉ do quota/rate limit; xem /models).')
 
     def invoke(self, input_data, **kwargs):
         return self._invoke(input_data, **kwargs)
@@ -134,12 +369,12 @@ class StructuredOutputRouter:
         return self.router._invoke(input_data, structured_schema=self.schema, **self.config, **kwargs)
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=16)
 def get_model_router(agent: str | None = None):
     """Return a shared router; optional per-agent model preference precedes the common fallback pool."""
     preferred = os.getenv(f"HUB_MODEL_{agent.upper()}") if agent else None
     pool = ([preferred] if preferred else []) + [m for m in MODEL_POOL if m != preferred]
-    return ModelRouter(get_llm_models(pool))
+    return ModelRouter(get_llm_models(pool), agent=agent)
 
 
 def get_llm(agent: str | None = None):

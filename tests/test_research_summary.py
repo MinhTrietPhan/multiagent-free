@@ -112,4 +112,39 @@ def test_report_stays_within_budget_and_reports_filtering(monkeypatch):
     assert len(report) <= 800
     assert "Đã lọc:" in report
     assert "1 trùng lặp" in report
-    assert "Research: tin hot hôm nay" in report
+    assert "## 🔎 tin hot hôm nay" in report
+    assert "Đã đọc 6/12 trang" in report
+
+
+def test_report_drops_whole_items_instead_of_cutting_a_sentence(monkeypatch):
+    monkeypatch.setenv("HUB_RESEARCH_REPORT_CHARS", "800")
+    state = ResearchState(query="tin hot hôm nay", fetched_count=6, max_pages=12)
+    items = [SummaryItem(url=f"https://news{i}.com/a", headline=f"Tin số {i}",
+                         summary="Nội dung tóm tắt " * 10, domain=f"news{i}.com",
+                         independent=2)
+             for i in range(5)]
+
+    report = format_report(state, items)
+
+    assert len(report) <= 800
+    # A visible summary is either complete or absent; the old formatter cut the
+    # assembled text at the budget and left a partial sentence behind.
+    if "Nội dung tóm tắt" in report:
+        assert report.count("Nội dung tóm tắt") % 10 == 0
+    assert "Nội ..." not in report
+    assert "… còn" in report
+
+
+def test_single_source_item_cannot_claim_high_confidence():
+    article = Article(url="https://news0.com/story-0",
+                      title="Unique story", source="news0.com",
+                      content="Nội dung bài viết đủ dài để được tóm tắt. " * 20)
+    payload = {"items": [_summary(article.url, "Một tóm tắt đủ dài để vượt qua kiểm tra tối thiểu.")],
+               "dropped": []}
+    summarizer = ArticleSummarizer(
+        llm_factory=lambda _agent: FakeLLM(json.dumps(payload)), enabled=True)
+
+    items, _dropped = summarizer.summarize("tin hot", [article])
+
+    assert items[0].independent == 1
+    assert items[0].confidence != "high"

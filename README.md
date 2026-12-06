@@ -7,31 +7,38 @@ Agent Hub là nền tảng multi-agent chạy local bằng Python, LangGraph và
 | `qa` | Hỏi đáp, phân tích kiến trúc/source code | Gemini |
 | `search` | Tìm kiếm read-only trong source dự án | Python |
 | `context` | Tạo/cập nhật Project Context | Python |
-| `research` | LLM lập kế hoạch, search web, fetch/extract, dedup, kiểm chứng chéo, rank và tóm tắt | Gemini (2 request/lần) + Python |
-| `code` | Đọc, sửa và tạo source code trong dự án; xin phê duyệt trước khi ghi file; tự kiểm tra sau khi sửa | Gemini + Python (Python xử lý tối đa) |
+| `research` | Lập kế hoạch, search web, fetch/extract, dedup, kiểm chứng chéo, rank và tóm tắt | Gemini (1–2 request/lần; `deep` ≤3) + Python |
+| `code` | Đọc, sửa và tạo source code trong dự án; xin phê duyệt trước khi ghi file; tự kiểm tra sau khi sửa | Gemini (thường 1–2 request/tác vụ) + Python |
+
+Dự án được tối ưu cho **Gemini API miễn phí**: ít request, ít token, và **không gửi dữ liệu nhạy cảm** lên Google. Xem [Gemini free tier: tiết kiệm và bảo mật](#gemini-free-tier-tiết-kiệm-và-bảo-mật) và [docs/OPTIMIZATION_PROPOSAL.md](docs/OPTIMIZATION_PROPOSAL.md).
 
 ## Architecture
 
 ```text
 CLI / Telegram Bot
-  -> Supervisor
+  -> Supervisor (luật từ khoá bằng Python trước; LLM chỉ khi câu mơ hồ)
       -> QA / Search / Context / Research / Code
       -> Orchestrator (chỉ phối hợp các agent parallel-safe)
 
+Mọi request Gemini -> LLM Gateway (model_router.py)
+  redact (privacy.py) -> cache -> rate limit -> gọi/failover -> ledger + egress log -> khôi phục placeholder
+
 Research Agent
-  -> Research Planner (Gemini: query, intent, nguồn ưu tiên)
-  -> Python tools: Search (DDGS + Google News RSS) / Select / Fetch+Extract / Deduplicate / Rank
+  -> Planner (Python cho câu digest ngắn; Gemini cho câu phức tạp/kiểm chứng/deep)
+  -> Python tools: Search (DDGS + Google News RSS + RSS báo Việt) / Cluster / Select / Fetch+Extract / Rank (có cache)
   -> Evidence policy (digest ≥5 câu chuyện, verify ≥2 nguồn độc lập)
-  -> Article Summarizer (Gemini: top 5 tin sạch, lọc trùng/giật tít)
+  -> [deep] Gap check (Gemini: truy vấn cho phần còn thiếu)
+  -> Article Summarizer (Gemini: bài đánh số [i], không gửi URL; deep có câu trả lời trích dẫn)
   -> Report
 
 Code Agent (LangGraph subgraph)
-  entry -> resolve project -> gather (+ explore) -> propose -> validate
-        -> approval (human) -> execute (apply + checks + review) -> report
-              ^---- repair loop ----|      ^---- next round / ask user ----|
+  entry -> resolve project (+ công thức đã học) -> gather (Python: import graph, symbol, AST slice)
+        -> propose (need_files / remaining / question trong 1 lần gọi) -> validate
+        -> approval (human) -> execute (apply + checks + Python review) -> report (+ lưu công thức)
+              ^---- repair loop (context gọn) ----|      ^---- next round / ask user ----|
 ```
 
-Research Agent và Code Agent đều là agent độc lập, `parallel_safe=False`. Research Agent dùng Gemini đúng 2 lần mỗi lần chạy (lập kế hoạch và tóm tắt); toàn bộ vòng lặp tìm kiếm/chọn/tải/xếp hạng là Python deterministic với ngân sách cứng.
+Research Agent và Code Agent đều là agent độc lập, `parallel_safe=False`. Mọi vòng lặp tìm kiếm/chọn/tải/xếp hạng/khám phá code là Python deterministic với ngân sách cứng; Gemini chỉ được gọi ở các bước cần suy luận.
 
 ## Install
 
@@ -62,23 +69,58 @@ Mỗi lần mở terminal mới, kích hoạt lại môi trường trước khi 
 conda activate agent-hub
 ```
 
+## Gemini free tier: tiết kiệm và bảo mật
+
+Theo điều khoản của bản miễn phí, Google có thể dùng nội dung bạn gửi để cải thiện sản phẩm. Vì vậy mọi byte gửi lên Gemini đều đi qua **một cửa duy nhất** là `ModelRouter` trong [src/hub/model_router.py](src/hub/model_router.py). Không agent nào gọi Gemini mà bỏ qua được cửa này.
+
+**Che dữ liệu** ([src/hub/privacy.py](src/hub/privacy.py)), bật mặc định:
+
+- Thay bằng placeholder `⟦KIND_N⟧` trước khi gửi:
+  - API key (Google `AIza…`, `sk-…`, `ghp_…`, `AKIA…`, Slack, token Telegram), JWT, private key.
+  - Phép gán `password=/token=/api_key=`, connection string có `user:pass@`.
+  - Chuỗi ngẫu nhiên dài, email, số điện thoại VN.
+  - Đường dẫn `C:\Users\<tên>` hoặc `/home/<tên>`, và các từ bạn tự khai trong `HUB_REDACT_TERMS`.
+- Placeholder trong câu trả lời được **khôi phục cục bộ**. Code Agent **từ chối** mọi patch còn chứa placeholder, nên không bao giờ ghi `⟦SECRET⟧` xuống đĩa.
+- **File riêng tư** không bao giờ được đọc, tìm kiếm hay gửi đi: `.env`, credentials, khoá riêng, `HUB_PRIVATE_GLOBS`, và file `.hubignore` trong từng project (cú pháp glob như `.gitignore`, ví dụ `data/**`).
+- **Nhật ký gửi đi** lưu ở `<HUB_DATA_DIR>/egress.jsonl`, mỗi dòng gồm thời gian, agent, model, số ký tự/token, số mục đã che theo loại và hash. Không lưu nội dung, trừ khi bật `HUB_EGRESS_LOG_FULL=true`, khi đó lưu bản đã che để bạn tự kiểm tra. Xem bằng `/privacy`.
+- QA chỉ gửi **đường dẫn tương đối** và chỉ gửi những dòng memory liên quan tới câu hỏi.
+
+**Tiết kiệm request và token:**
+
+- **Giới hạn tốc độ:**
+  - Khai giới hạn của bạn trong `HUB_LIMITS=gemini-2.5-flash:10rpm,250000tpm,250rpd;...`. Hub chờ ngắn (tối đa `HUB_RATE_MAX_WAIT` giây) khi sắp chạm RPM, thay vì đổi sang model yếu hơn.
+  - Gặp 429 theo phút thì model chỉ nghỉ đúng `retryDelay` (khoảng 60 giây), không nghỉ 1 giờ. Hết quota ngày thì nghỉ tới lúc reset (nửa đêm giờ Pacific).
+- **Sổ ghi lượng dùng:** lưu request và token theo agent/model/ngày. Xem bằng `/usage`. Cuối mỗi lượt có dòng `🔢 N lần gọi LLM · ~Xk token`.
+- **Cache câu trả lời:** research 6 giờ, supervisor 1 giờ (`HUB_CACHE_TTL_<AGENT>`). Code Agent không bao giờ dùng cache.
+- **Thứ tự prompt:** phần cố định đặt trước (quy tắc, bản đồ repo), phần thay đổi đặt sau, để Gemini tận dụng implicit caching.
+- **Định tuyến bằng Python:** câu rõ ràng như "tin tức…", "sửa hàm…", "giải thích…", "tìm hàm…", "tiếp tục" không tốn request điều phối.
+
 ## CLI
 
 ```text
 hub
 /research Tin tức AI mới nhất hôm nay
+/research deep so sánh chi phí xe điện và xe xăng ở Việt Nam
 /qa Giải thích ModelRouter
 /search ModelRouter
 /context full cho .
 /code trong dự án "D:\path\to\project" thêm hàm ... vào src/utils.py
+/usage
+/privacy
+/recall train_model
 /agents
 /models
 /help
 ```
 
-Các lệnh `/qa`, `/search`, `/context`, `/research`, `/code` gọi agent trực tiếp và bỏ qua Supervisor routing. Câu hỏi không có prefix sẽ được Supervisor định tuyến bằng một model nhỏ; Supervisor có thể không chọn `code` khi bạn muốn sửa code, vì vậy **hãy gọi `/code` trực tiếp**.
+Các lệnh `/qa`, `/search`, `/context`, `/research`, `/code` gọi agent trực tiếp, không qua bước định tuyến. Câu không có prefix trước tiên được Python định tuyến theo từ khoá (tắt bằng `HUB_KEYWORD_ROUTER=false`). Chỉ câu mơ hồ, hoặc câu trộn nhiều loại việc, mới tốn 1 request LLM điều phối. Muốn chắc chắn dùng Code Agent thì cứ gọi `/code`.
 
-Các lệnh khác trong CLI: `/skills`, `/tools`, `/tool <name> <JSON>`, `/history`, `/memory`, `/remember`, `/reset`, `exit`.
+Các lệnh khác trong CLI:
+
+- `/usage`: request và token hôm nay, so với `HUB_LIMITS`.
+- `/privacy`: những gì đã gửi lên Gemini gần đây.
+- `/recall <từ khoá>`: tìm trong hội thoại cũ bằng SQLite FTS5, không dấu, không gọi LLM.
+- `/skills`, `/tools`, `/tool <name> <JSON>`, `/history`, `/memory`, `/remember`, `/reset`, `exit`.
 
 Chạy độc lập Context Agent (không dùng LLM):
 
@@ -100,7 +142,19 @@ conda activate agent-hub
 hub-telegram
 ```
 
-Bot có `/start`, `/help`, `/agents`, `/reset` và một lệnh cho mỗi agent (`/qa`, `/search`, `/context`, `/research`, `/code`). Khi agent cần hỏi lại (chọn project, duyệt patch, câu hỏi của Code Agent), hãy **trả lời tin nhắn tiếp theo**; tin nhắn đó được dùng làm câu trả lời. Trạng thái chờ nằm trong bộ nhớ của tiến trình bot, nên restart bot sẽ mất yêu cầu đang chờ duyệt (không có file nào bị ghi trước khi bạn duyệt).
+Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <từ khoá>` và một lệnh cho mỗi agent (`/qa`, `/search`, `/context`, `/research`, `/code`).
+
+**Lịch chạy hằng ngày** (tương tự lịch của Hermes, chạy bằng Python, không cần thêm extra):
+
+```text
+/schedule 07:30 /research tin AI hôm nay   # chạy mỗi ngày lúc 07:30 theo giờ máy, gửi kết quả vào chat
+/schedule list
+/schedule del <id>
+```
+
+- Lịch lưu trong `<HUB_DATA_DIR>/schedules.json`, tối đa 10 lịch, và chỉ chạy cho user được phép.
+- Lần chạy bị lỡ khi bot tắt chỉ được chạy bù trong `HUB_SCHEDULE_CATCHUP_MINUTES` phút (mặc định 30).
+- Mỗi lịch chạy trong một thread riêng, nên không bao giờ bị hiểu nhầm là câu trả lời cho một câu hỏi đang chờ trong chat. Khi agent cần hỏi lại (chọn project, duyệt patch, câu hỏi của Code Agent), hãy **trả lời tin nhắn tiếp theo**; tin nhắn đó được dùng làm câu trả lời. Trạng thái chờ nằm trong bộ nhớ của tiến trình bot, nên restart bot sẽ mất yêu cầu đang chờ duyệt (không có file nào bị ghi trước khi bạn duyệt).
 
 ## Code Agent
 
@@ -120,12 +174,17 @@ Code Agent thao tác trực tiếp trên source code của một dự án theo y
 /code trong dự án "D:\Do_An\MyProject" thêm một model CNN1D gồm 4 convolutional blocks, BatchNorm, ReLU, MaxPool. Giữ nguyên các model hiện tại.
 ```
 
-1. Xác định project (đường dẫn trong yêu cầu, hoặc project đang chọn trong thread). Project phải nằm trong `HUB_WORKSPACE_ROOTS`.
-2. Khám phá: agent đọc `CONTRIBUTING.md`/`AGENTS.md`/`CLAUDE.md` nếu có, xem bản đồ các file Python và đọc thêm file liên quan (factory, config, data loader...).
-3. Đề xuất chỉnh sửa, Python kiểm tra và hiển thị kế hoạch, danh sách file, các lệnh sẽ chạy và diff.
-4. Bạn trả lời: `y` = áp dụng · `n` = huỷ · `diff [số file]` = xem diff đầy đủ. Mọi nội dung khác đều được coi là huỷ.
-5. Áp dụng patch (có backup), chạy kiểm tra, rồi rà soát: nếu còn việc cụ thể thì tự sang vòng sau (vẫn xin duyệt), nếu cần quyết định thì hỏi bạn đúng một câu (trả lời bằng chữ, hoặc gõ `dừng` để kết thúc).
-6. Báo cáo: file đã tạo/sửa, các vòng đã làm, kết quả kiểm tra, vấn đề còn lại, `git diff --stat` và đường dẫn backup.
+1. **Xác định project.** Dùng đường dẫn trong yêu cầu, hoặc project đang chọn trong thread. Project phải nằm trong `HUB_WORKSPACE_ROOTS`. Nếu `<project>/.hub/skills/` có **công thức đã học** từ một tác vụ tương tự, các file trong công thức đó được nạp sẵn.
+2. **Khám phá bằng Python, không tốn lần gọi Gemini nào.**
+   - Dựng import graph và chỉ mục symbol, rồi chọn file liên quan: file được nêu tên, file import nó hoặc được nó import, và nơi đăng ký/factory dùng symbol đó. Mỗi file kèm lý do được chọn.
+   - File dài được **cắt theo AST**: giữ import, thân đầy đủ của hàm/class liên quan, và chỉ chữ ký của phần còn lại. Đoạn giữa file không còn bị mất.
+   - Agent cũng đọc `CONTRIBUTING.md`/`AGENTS.md`/`CLAUDE.md` nếu có.
+3. **Đề xuất, trong một lần gọi Gemini.** Model hoặc trả về chỉnh sửa, hoặc xin đọc thêm file (`need_files`, tối đa `explore_rounds` lần). Model cũng có thể nêu sẵn việc cho vòng sau (`remaining`) hoặc một câu hỏi (`question`). Python kiểm tra đề xuất rồi hiển thị kế hoạch, danh sách file, các lệnh sẽ chạy và diff.
+4. **Bạn trả lời:** `y` = áp dụng · `n` = huỷ · `diff [số file]` = xem diff đầy đủ. Mọi nội dung khác đều được coi là huỷ.
+5. **Áp dụng và kiểm tra.** Agent áp dụng patch (có backup) rồi chạy kiểm tra. Sau đó Python tự rà soát: nếu có class/hàm mới chưa được đăng ký ở đâu, agent mới gọi thêm **một** lần review. Nếu còn `remaining`, agent sang vòng sau mà không cần review (vẫn xin duyệt). Nếu cần bạn quyết định, agent hỏi đúng một câu (trả lời bằng chữ, hoặc gõ `dừng` để kết thúc).
+6. **Báo cáo:**
+   - Nội dung: file đã tạo/sửa, các vòng đã làm, kết quả kiểm tra, những gì Python nhận thấy, `git diff --stat`, đường dẫn backup, và `Gemini: N/M lần gọi`.
+   - Khi tác vụ thành công, Python ghi **công thức** (loại việc, file đã chạm, nơi đăng ký, lệnh kiểm tra) vào `<project>/.hub/skills/code-<slug>/SKILL.md`, không tốn lần gọi nào. Bạn có thể sửa tay file này.
 
 ### Loại chỉnh sửa
 
@@ -144,13 +203,17 @@ Chỉ chạy công cụ mà dự án thực sự dùng, qua allowlist:
 
 Lệnh được chạy bằng Python của dự án: `python_path` nếu đã đặt, nếu không thì `.venv`/`venv` trong dự án, nếu không có thì Python đang chạy hub. Nếu môi trường đó thiếu thư viện (ví dụ `torch`), agent báo "bỏ qua" kèm hướng dẫn, không coi đó là lỗi patch. Biến môi trường chứa `KEY`, `TOKEN`, `SECRET`, `PASSWORD` bị loại khỏi tiến trình kiểm tra.
 
-Nếu kiểm tra thất bại, agent phân tích output và đề xuất patch sửa lỗi (tối đa `max_repair_attempts` lần, không lặp vô hạn); mỗi patch sửa lỗi cũng cần duyệt.
+Nếu kiểm tra thất bại, agent đề xuất patch sửa lỗi (tối đa `max_repair_attempts` lần, không lặp vô hạn), và mỗi patch sửa lỗi cũng cần duyệt.
+
+- Lần sửa lỗi chỉ gửi **context gọn**: đoạn trích lỗi, các file vừa sửa (cắt theo AST quanh dòng lỗi) và patch trước. Không gửi lại bản đồ repo.
+- Từ lần sửa thứ 2, chế độ `hybrid` mới chuyển sang `code_strong`.
 
 ### Bảo mật
 
-- Không đọc hoặc ghi `.env`, credentials, khoá riêng và các file bí mật; nội dung các file này không bao giờ được gửi cho Gemini (`.env.example` được phép).
+- Không đọc hoặc ghi `.env`, credentials, khoá riêng, các file bí mật, và file khớp `HUB_PRIVATE_GLOBS`/`.hubignore`. Nội dung các file này không bao giờ được gửi cho Gemini (`.env.example` được phép).
+- Secret viết cứng trong code được che thành placeholder trước khi gửi. Patch còn chứa placeholder bị từ chối.
 - Không sửa `.git`, `.venv`, `node_modules`... và không đi ra ngoài project root (chặn `..`, đường dẫn tuyệt đối, symlink, tên thiết bị Windows).
-- Không tự sửa các file bảo vệ của chính Code Agent (`src/hub/agents/code/*`).
+- Không tự sửa các file bảo vệ của chính Code Agent (`src/hub/agents/code/*`), lớp bảo mật (`src/hub/privacy.py`) và gateway (`src/hub/model_router.py`).
 - Chỉ chạy lệnh trong allowlist; Gemini không thực thi shell tuỳ ý.
 - Patch được kiểm tra hash trước khi áp dụng: file đổi giữa lúc đề xuất và áp dụng thì bị từ chối. Ghi file theo kiểu tất cả hoặc không gì (hoàn tác nếu lỗi), bản gốc được backup tại `<HUB_DATA_DIR>/code-agent/backups/<thời gian>/`.
 - Chế độ `auto` không bỏ qua bất kỳ giới hạn bảo mật nào ở trên.
@@ -171,15 +234,21 @@ Lưu tại `<HUB_DATA_DIR>/code-agent.json` (mặc định `~/.agent-hub/code-ag
 | `approval_mode` | `approve` | `approve`: xin duyệt trước khi sửa; `auto`: tự áp dụng trong phạm vi cho phép (chỉ bật bằng cách sửa tay file JSON) |
 | `model_strategy` | `hybrid` | `cheap`: luôn dùng model `code`; `hybrid`: model `code_strong` khi sửa lỗi, refactor/debug hoặc chạm từ 3 file; `strong`: luôn `code_strong` |
 | `max_rounds` | `3` (1–3) | Số vòng làm việc (sau mỗi patch, agent rà soát và có thể làm tiếp/hỏi bạn); `1` = chỉ một patch |
-| `explore_rounds` | `2` (0–3) | Số lượt "cần đọc thêm file nào" trước khi đề xuất; `0` = tắt |
+| `explore_rounds` | `1` (0–3) | Số lần model được trả `need_files` (xin đọc thêm) trước khi đề xuất; `0` = tắt |
+| `max_llm_calls` | `6` (1–30) | Giới hạn cứng số request Gemini cho một tác vụ `/code` |
 | `max_repair_attempts` | `2` (0–3) | Số lần sửa lại khi patch bị từ chối hoặc kiểm tra thất bại |
 | `max_tool_calls` | `40` | Giới hạn thao tác (đọc, tìm, gọi model, chạy lệnh) mỗi lần chạy |
 | `max_context_chars` | `24000` | Giới hạn context gửi cho Gemini |
 | `auto_run_tests` | `true` | Tự chạy kiểm tra sau khi áp dụng |
+| `learn_skills` | `true` | Sau khi thành công, ghi công thức vào `<project>/.hub/skills/` (không tốn lần gọi) |
 | `command_timeout` | `300` | Giây tối đa cho mỗi lệnh kiểm tra |
 | `python_path` | rỗng | Python của môi trường chạy được dự án đích (ví dụ có `torch`) |
 
-Mỗi vòng thêm vài lần gọi Gemini; nếu hết quota nhanh, đặt `explore_rounds 0` và `max_rounds 1`.
+Số lần gọi thường gặp:
+
+- Tác vụ đơn giản: **1 lần gọi** (propose).
+- Tác vụ điển hình: 2 lần (đọc thêm hoặc review khi Python thấy symbol chưa đăng ký).
+- Không bao giờ vượt `max_llm_calls`.
 
 Chọn model: `/code` dùng `get_llm("code")` và `get_llm("code_strong")` của ModelRouter. Đặt `HUB_MODEL_CODE` và `HUB_MODEL_CODE_STRONG` trong `.env` để chọn model; nếu để trống, cả hai dùng pool `HUB_MODELS` nên `hybrid` chưa khác gì `cheap`. Chỉ dùng model có trong `HUB_MODELS`.
 
@@ -192,6 +261,7 @@ src/hub/agents/code/
 ├── state.py       # trạng thái workflow
 ├── settings.py    # đọc/ghi/validate cấu hình, lệnh /code config
 ├── security.py    # chính sách đường dẫn, secret và allowlist lệnh
+├── explore.py     # import graph, symbol index, AST slicing, Python review, công thức đã học
 ├── tools.py       # context, patch, diff, backup, git (chỉ đọc), kiểm tra
 ├── prompts.py     # prompt và schema cho Gemini
 └── report.py      # prompt duyệt, trang diff, báo cáo cuối
@@ -201,26 +271,49 @@ src/hub/agents/code/
 
 ## Research Agent
 
-Pipeline: **LLM lập kế hoạch → tìm kiếm → chọn URL → tải & trích nội dung → xếp hạng → kiểm tra bằng chứng → LLM tóm tắt/lọc → báo cáo**.
+Pipeline: **lập kế hoạch → tìm kiếm → gom câu chuyện → chọn URL → tải & trích nội dung → xếp hạng → kiểm tra bằng chứng → LLM tóm tắt/lọc → báo cáo**.
 
-- **Planner** (Gemini, đúng 1 request/lần): sinh tối đa 3 query, `intent` (`digest` = tổng hợp tin, `verify` = kiểm chứng), domain ưu tiên và `recency_days`. Domain chỉ để cộng điểm, **không chặn** nguồn khác. LLM tắt/lỗi/hết quota → fallback 3 query tiếng Việt, research vẫn chạy.
-- **Search**: `ddgs` (DuckDuckGo news + text) và **Google News RSS** (`hl=vi&gl=VN`), gộp rồi dedup theo URL và tiêu đề. Một backend lỗi thì backend còn lại vẫn trả kết quả.
-- **Chọn trước khi tải**: chấm relevance + độ mới + uy tín nguồn, tối đa 4 URL/vòng, ≤2 bài/domain, 1 bài/câu chuyện mỗi vòng — tránh dồn ngân sách vào bài rác. Với `verify`, các bản sao cùng câu chuyện được tải ở vòng sau để đối chiếu độc lập.
+- **Planner** (`HUB_RESEARCH_PLANNER=auto`):
+  - Câu digest ngắn như "tin AI hôm nay" hay "giá vàng tuần này" được **Python lập kế hoạch**, 0 request. Python tự nhận `intent` và `recency_days` từ "hôm nay/tuần này/tháng này" và các dấu hiệu kiểm chứng.
+  - Câu dài, câu cần kiểm chứng, hoặc chế độ `deep` mới gọi Gemini: tối đa 3 query, `intent` (`digest` = tổng hợp tin, `verify` = kiểm chứng), domain ưu tiên và `recency_days`.
+  - Domain chỉ để cộng điểm, **không chặn** nguồn khác. LLM lỗi hoặc hết quota thì dùng kế hoạch Python, research vẫn chạy.
+- **Search**: `ddgs` (DuckDuckGo news + text), **Google News RSS** (`hl=vi&gl=VN`) và **RSS trực tiếp** từ VnExpress / Thanh Niên / VietnamNet (URL gốc, ngày đăng thật). Kết quả gộp và dedup theo URL; một backend lỗi thì các backend còn lại vẫn chạy.
+- **Gom câu chuyện trước khi tải**: các headline cùng chủ đề được cluster; điểm "hot" đến từ **nhiều publisher độc lập**, độ mới, uy tín nguồn và thứ hạng tìm kiếm. MSN/aggregator bị phạt và không tự tạo điểm hot. Mỗi vòng tải 1 bài/câu chuyện (riêng `verify`: 2 bản từ publisher khác nhau cho câu chuyện trọng tâm).
+- **Chọn trước khi tải**: tối đa 4 URL/vòng, ≤2 bài/domain; domain trả 401/403/CAPTCHA được ghi nhớ và bỏ qua trong các vòng sau, không tiêu thêm ngân sách trang.
 - **Fetch**: `requests`, chỉ HTTP(S), chặn localhost/private/reserved IP, giới hạn redirect, timeout và 2 MB/trang. Trafilatura trích nội dung; Playwright là fallback cho trang render JS. Tối đa 12k ký tự/bài.
 - **Ngày đăng thật**: JSON-LD `datePublished` → `article:published_time` → Trafilatura metadata. Thiếu ngày thì bị hạ tín hiệu thay vì tự bịa.
 - **Ranking** (cộng = 1.0): relevance 40%, độ mới 25%, uy tín nguồn 20%, xác nhận chéo 10%, độ đầy đủ 5%. Câu hỏi toàn stopword tự chuyển sang trọng số mới/uy tín.
 - **Điều kiện dừng** theo intent:
-  - `digest`: ≥5 câu chuyện khác nhau từ ≥2 domain.
+  - `digest`: ≥5 câu chuyện khác nhau từ ≥2 domain. Planner trả ít query vẫn tự sinh query nối tiếp cho tới khi đủ ngân sách thật, không dừng sớm.
   - `verify`: câu chuyện trọng tâm có ≥2 **nguồn độc lập** (fingerprint nội dung; bản syndication không được tính là nguồn thứ hai).
-- **Summarizer** (Gemini, đúng 1 request/lần): chọn top 5 tin sạch, 2–3 câu/tin, nêu số liệu nếu có, loại trùng/giật tít/PR/ngoài chủ đề. LLM lỗi → fallback trích **2 câu hoàn chỉnh**, không cắt giữa câu.
-- **Report**: ≤3500 ký tự, mỗi tin có domain, thời gian, xác nhận chéo, URL và dòng "Đã lọc: …".
+- **Summarizer** (Gemini, 1 request/lần):
+  - Chọn top 5 tin sạch, 2–3 câu/tin, nêu số liệu nếu có, loại trùng/giật tít/PR/ngoài chủ đề. Một nguồn không bao giờ bị gắn "độ tin cậy cao".
+  - **Không gửi URL cho model.** Mỗi bài được gửi dạng `[i] nguồn | ngày | tiêu đề`, model trả về số `i`, Python tự gắn lại URL thật.
+  - Mỗi bài được nén còn câu mở đầu và **các câu có từ khoá của câu hỏi**, khoảng 800 ký tự (`HUB_RESEARCH_SUMMARY_ARTICLE_CHARS`). Nhờ vậy cùng ngân sách model đọc được gần gấp đôi số câu chuyện.
+  - LLM lỗi thì trích **2 câu hoàn chỉnh**, không cắt giữa câu.
+- **Cache mạng**: trang đã tải được lưu 24 giờ theo canonical URL, kết quả tìm kiếm lưu 30 phút. Chạy lại cùng câu hỏi không phải tải lại từ báo.
+- **Chế độ sâu** `/research deep <câu hỏi>` (hoặc `sâu <câu hỏi>`), dành cho câu so sánh hoặc giải thích:
+  - Dùng kế hoạch Gemini và có thêm vòng/trang (`HUB_RESEARCH_DEEP_EXTRA_ROUNDS/PAGES`).
+  - Sau vòng tải đầu, **một** lần gọi kiểm tra phần còn thiếu để thêm tối đa 2 truy vấn.
+  - Báo cáo mở đầu bằng **câu trả lời có trích dẫn** `[n]` khớp với số thứ tự của từng tin bên dưới. Tối đa 3 request.
+- **Report**: ≤3500 ký tự, mỗi tin có domain, thời gian, số nguồn đưa tin và URL. Chẩn đoán nằm gọn ở cuối: đã lọc, trang lỗi, số trang/vòng, số lần gọi LLM, lý do dừng. Đặt `HUB_RESEARCH_DEBUG=true` mới hiện query và warning chi tiết.
 
-Chi phí: đúng **2 request Gemini/lần research**. Đặt `HUB_RESEARCH_LLM=false` để chạy thuần Python (0 request), vẫn có relevance, evidence và báo cáo sạch.
+Chi phí:
+
+- Câu digest ngắn: **1 request** (chỉ tóm tắt), và 0 nếu trúng cache.
+- Câu phức tạp: 2 request.
+- `deep`: tối đa 3 request.
+- `HUB_RESEARCH_LLM=false` chạy thuần Python (0 request), vẫn có relevance, evidence và báo cáo sạch.
 
 ```env
 HUB_RESEARCH_LLM=true
+HUB_RESEARCH_PLANNER=auto
+HUB_RESEARCH_FETCH_CACHE_TTL=86400
+HUB_RESEARCH_SEARCH_CACHE_TTL=1800
+HUB_RESEARCH_SUMMARY_ARTICLE_CHARS=800
 HUB_MODEL_RESEARCH=
-HUB_RESEARCH_SEARCH_BACKENDS=ddgs,rss
+HUB_RESEARCH_SEARCH_BACKENDS=ddgs,rss,vnrss
+HUB_RESEARCH_VN_FEEDS=https://vnexpress.net/rss/so-hoa.rss,https://thanhnien.vn/rss/cong-nghe.rss,https://vietnamnet.vn/rss/cong-nghe.rss
 HUB_RESEARCH_MAX_SEARCH_ROUNDS=3
 HUB_RESEARCH_PAGES_PER_ROUND=4
 HUB_RESEARCH_MAX_PAGES=12
@@ -228,6 +321,7 @@ HUB_RESEARCH_RESULTS_PER_QUERY=12
 HUB_RESEARCH_MIN_ITEMS=5
 HUB_RESEARCH_MAX_PER_DOMAIN=2
 HUB_RESEARCH_DEADLINE_SECONDS=90
+HUB_RESEARCH_DEBUG=false
 ```
 
 `benchmarks/README.md` mô tả cách tạo bộ nhãn tay để đánh giá chất lượng báo cáo (độ liên quan, trùng lặp, độ phủ nguồn).
@@ -245,15 +339,22 @@ HUB_PROJECT_SCAN_DEPTH=4
 - Khi người dùng nêu đường dẫn hoặc tên project, Agent Hub ưu tiên lựa chọn đó. Nếu có nhiều kết quả, agent hỏi chọn; nếu không tìm thấy, agent hỏi đường dẫn.
 - Project đã chọn được giữ trong thread. Mỗi câu hỏi, QA dựng **chỉ mục dự án** ngay trong RAM (cây thư mục + entry points + số file, tối đa `HUB_QA_MINIMAP_CHARS` ký tự, mặc định 3000) rồi tự đọc thêm file/hàm cụ thể khi thiếu thông tin. QA **không** tự đọc `PROJECT_CONTEXT*.md`; file đó giờ chỉ dùng khi bạn chỉ định rõ đường dẫn trong câu hỏi hoặc để người đọc/chia sẻ.
 - **Bộ nhớ hội thoại của QA** dùng một ngân sách chung `HUB_QA_HISTORY_CHARS` (mặc định 8000 ký tự): 2 lượt gần nhất giữ nguyên văn (`HUB_QA_VERBATIM_TURNS`, mỗi câu trả lời tối đa `HUB_QA_VERBATIM_CHARS`), các lượt cũ hơn được rút gọn thành trích yếu có nhãn `[qa]`/`[code]`/`[context]`, tối đa `HUB_QA_DIGEST_CHARS` mỗi lượt và `HUB_QA_HISTORY_TURNS` lượt. Nhờ vậy QA hiểu "cái đó / file kia / làm tiếp" mà không gửi lại toàn bộ hội thoại.
-- Thông tin phải sống qua nhiều phiên nên nằm trong memory, không nằm trong history: `/remember <ghi chú>` ghi vào `.hub/project_memory.md` của project đang làm việc (QA đọc mỗi lượt, tối đa 8000 ký tự), còn `/memory add <ghi chú>` ghi vào `~/.agent-hub/user_memory.md` cho mọi project. Project đang làm việc cũng được lưu theo thread trong SQLite nên mở lại CLI không phải chọn lại.
+- Thông tin cần sống qua nhiều phiên thì để trong memory, không để trong history:
+  - `/remember <ghi chú>` ghi vào `.hub/project_memory.md` của project đang làm việc.
+  - `/memory add <ghi chú>` ghi vào `~/.agent-hub/user_memory.md`, dùng cho mọi project.
+  - Mỗi lượt QA chỉ gửi **các dòng memory liên quan tới câu hỏi**: `HUB_QA_USER_MEMORY_CHARS` (1500) và `HUB_QA_PROJECT_MEMORY_CHARS` (3000).
+  - Project đang làm việc được lưu theo thread trong SQLite, nên mở lại CLI không phải chọn lại.
+- **Nhớ lại hội thoại cũ:** câu hỏi có "hôm trước / lần trước / như trước…" thì QA tìm các lượt cũ liên quan bằng SQLite FTS5 ngay trên máy, rồi chỉ gửi vài dòng khớp (`HUB_QA_RECALL_CHARS`, mặc định 1200), không gửi cả lịch sử. Tự tra bằng `/recall <từ khoá>`.
 - Context Agent và lệnh `repo-context <project-path>` lưu `PROJECT_CONTEXT_<mode>.md` ngay trong thư mục project (QA không tự nạp). Không dùng `HUB_CONTEXT_FILE` làm context toàn cục.
 
 ## Other components
 
-- **Supervisor:** chọn agent phù hợp; chỉ delegate nhiều agent `parallel_safe`. Có lối tắt cố định cho `context`, `search`, `research`; `code` nên gọi trực tiếp bằng `/code`.
+- **Supervisor:** chọn agent phù hợp và chỉ delegate nhiều agent `parallel_safe`.
+  - Python định tuyến trước theo luật từ khoá tiếng Việt/Anh, kể cả "tiếp tục" quay về agent vừa trả lời.
+  - LLM chỉ được gọi khi câu mơ hồ hoặc trộn nhiều loại việc.
 - **Orchestrator:** chạy các subagent độc lập song song và tổng hợp kết quả.
-- **ModelRouter:** preferred model theo agent và Gemini fallback pool.
-- **MemoryStore:** SQLite conversation history; user/project Markdown memory.
+- **ModelRouter (LLM Gateway):** preferred model theo agent, Gemini fallback pool, che dữ liệu, cache, rate limit, usage ledger và egress log.
+- **MemoryStore:** SQLite conversation history có chỉ mục FTS5 (không dấu; dùng LIKE nếu SQLite không có FTS5), cùng user/project Markdown memory.
 - **SkillRegistry:** nạp `SKILL.md`.
 - **ToolRegistry:** shared tools; tool có side effect yêu cầu xác nhận.
 - **MCP:** tùy chọn, cấu hình bằng `HUB_MCP_SERVERS`.
@@ -265,4 +366,4 @@ conda activate agent-hub
 pytest -q
 ```
 
-Test không cần Internet, không cần Gemini và không cần model local (dùng fake); `tests/conftest.py` cô lập test khỏi `.env` thật của bạn (ví dụ `HUB_WORKSPACE_ROOTS`, `HUB_DATA_DIR`). MCP cần kiểm thử riêng với server thật. Không commit `.env`, API keys hoặc dữ liệu memory cá nhân.
+Test không cần Internet, không cần Gemini và không cần model local (dùng fake). `tests/conftest.py` cô lập test khỏi `.env` thật của bạn (ví dụ `HUB_WORKSPACE_ROOTS`, `HUB_DATA_DIR`). Riêng `tests/test_gateway_privacy.py` kiểm tra rằng secret trong prompt không bao giờ lọt ra ngoài: không vào model, không vào ledger hay egress log, và không qua công cụ QA. MCP cần kiểm thử riêng với server thật. Không commit `.env`, API keys hoặc dữ liệu memory cá nhân.

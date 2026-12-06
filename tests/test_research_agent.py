@@ -4,7 +4,8 @@ from hub.agents.research.processors.deduplicate import (
     independent_source_count,
     same_story,
 )
-from hub.agents.research.ranking.engine import rank_articles
+from hub.agents.research.ranking.engine import query_terms, rank_articles
+from hub.agents.research.processors.source_quality import is_aggregator, source_score
 from hub.agents.research.state import Article
 from hub.agents.research.collectors.fetch import validate_public_url
 
@@ -39,6 +40,19 @@ def test_relevance_beats_a_fresher_off_topic_article():
                         published_at="2026-11-19T09:00:00+00:00", content="football " * 400)
     ranked = rank_articles([on_topic, off_topic], terms=["openai", "model"])
     assert ranked[0].url == "https://reuters.com/a"
+
+
+def test_query_terms_drop_generic_news_words_but_keep_the_topic():
+    assert query_terms("tin hot hôm nay") == []
+    assert query_terms("tin hot về AI hôm nay") == ["ai"]
+    assert query_terms("giá vàng hôm nay") == ["gia", "vang"]
+
+
+def test_aggregator_domains_are_allowed_but_score_low():
+    assert is_aggregator("https://www.msn.com/vi-vn/news/national/story/ar-AA1")
+    assert is_aggregator("https://news.google.com/rss/articles/abc")
+    assert not is_aggregator("https://vnexpress.net/so-hoa")
+    assert source_score("https://www.msn.com/x") < source_score("https://vnexpress.net/x")
 
 
 def test_localhost_fetch_is_blocked_before_dns():

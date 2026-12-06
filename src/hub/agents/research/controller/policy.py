@@ -22,7 +22,8 @@ def deadline_passed(state: ResearchState) -> bool:
 
 def usable_articles(state: ResearchState) -> list[Article]:
     return [article for article in state.articles
-            if len((article.content or "").strip()) >= MIN_CONTENT_CHARS]
+            if len((article.content or "").strip()) >= MIN_CONTENT_CHARS
+            and (not state.terms or article.relevance_score > 0)]
 
 
 def cluster_stories(articles: list[Article]) -> list[list[Article]]:

@@ -27,6 +27,10 @@ from ...model_router import TRACKER
 from ...registry import AGENTS
 from ...tools.builtin import register_builtin_tools
 from ...tools.mcp import load_mcp_tools
+from ...memory.store import recall_report
+from ...usage import privacy_report, usage_report
+from .schedule import HELP as SCHEDULE_HELP
+from .schedule import ScheduleStore, format_schedules, parse_schedule_args
 
 LOGGER = logging.getLogger("agent_hub.telegram")
 TELEGRAM_MAX_LENGTH = 3900
@@ -216,8 +220,16 @@ class TelegramHub:
                 )
         return messages
 
-    def run_message(self, user_id: int, chat_id: int, text: str) -> str:
-        key = self._chat_key(user_id, chat_id)
+    def run_scheduled(self, user_id: int, chat_id: int, text: str) -> str:
+        """Run a /schedule command in its own thread so it never answers a pending chat question."""
+        key = f"{self._chat_key(user_id, chat_id)}:schedule"
+        reply = self.run_message(user_id, chat_id, text, session_key=key)
+        if self._pending_questions.pop(key, None) is not None:
+            reply += "\n\n(Lịch chạy không hỗ trợ bước hỏi lại; hãy gửi lệnh trực tiếp để trả lời.)"
+        return reply
+
+    def run_message(self, user_id: int, chat_id: int, text: str, session_key: str | None = None) -> str:
+        key = session_key or self._chat_key(user_id, chat_id)
         thread_id = self.sessions.get_thread(key)
         config = {"configurable": {"thread_id": thread_id}}
         forced, body = parse_agent_message(text, self.agent_names)
@@ -257,7 +269,8 @@ class TelegramHub:
                 reply = clean_agent_output(str(result["messages"][-1].content))
                 agent = result.get("next") or forced
                 self.store.save_turn(thread_id, original_question, reply, agent)
-                return reply
+                summary = TRACKER.turn_summary()
+                return f"{reply}\n\n{summary}" if summary else reply
             except Exception as exc:
                 LOGGER.exception("Agent Hub Telegram turn failed")
                 return f"Agent Hub gặp lỗi: {type(exc).__name__}: {exc}"
@@ -274,6 +287,33 @@ def _allowed_user_id() -> int:
         return int(raw)
     except ValueError as exc:
         raise RuntimeError("HUB_TELEGRAM_ALLOWED_USER_ID phải là số nguyên.") from exc
+
+
+async def _send_to_chat(bot, chat_id: int, text: str) -> None:
+    """Like ``_send_text`` but without a message to reply to (scheduled runs)."""
+    for chunk in split_telegram_text(clean_agent_output(text)):
+        try:
+            await bot.send_message(chat_id=chat_id, text=render_telegram_html(chunk),
+                                   parse_mode="HTML", disable_web_page_preview=True)
+        except Exception as exc:
+            if exc.__class__.__name__ not in {"BadRequest", "TelegramError"}:
+                raise
+            await bot.send_message(chat_id=chat_id, text=chunk, disable_web_page_preview=True)
+
+
+async def run_due_schedules(hub, schedules: ScheduleStore, bot, allowed_user_id: int, now=None) -> int:
+    """One scheduler tick: run every due schedule of the allowed user and send the result."""
+    ran = 0
+    for item in schedules.due(now):
+        if item.user_id != allowed_user_id:
+            continue
+        try:
+            reply = await asyncio.to_thread(hub.run_scheduled, item.user_id, item.chat_id, item.command)
+        except Exception as exc:          # one broken schedule must not stop the loop
+            reply = f"Lịch {item.id} lỗi: {type(exc).__name__}: {exc}"
+        await _send_to_chat(bot, item.chat_id, f"⏰ {item.time} · {item.command}\n\n{reply}")
+        ran += 1
+    return ran
 
 
 async def _send_text(message, text: str) -> None:
@@ -330,6 +370,7 @@ def main() -> None:
     store = MemoryStore()
     sessions = TelegramSessionStore(store.directory)
     hub = TelegramHub(build_hub(), store, sessions)
+    schedules = ScheduleStore(store.directory / "schedules.json")
     agent_names = sorted(hub.agent_names)
 
     async def authorized(update: Update) -> bool:
@@ -353,7 +394,12 @@ def main() -> None:
             return
         lines = ["Agent Hub Telegram", "Gửi câu hỏi bình thường để Supervisor tự chọn agent.", ""]
         lines.extend(f"/{name} <nội dung>" for name in agent_names)
-        lines.extend(["/agents — danh sách agent", "/reset — tạo thread mới", "/help — trợ giúp"])
+        lines.extend(["/agents — danh sách agent", "/usage — lượng dùng LLM hôm nay",
+                      "/privacy — dữ liệu đã gửi lên LLM",
+                      "/recall <từ khoá> — tìm lại hội thoại cũ (không gọi LLM)",
+                      "/schedule HH:MM <lệnh> · list · del <id> — chạy lệnh mỗi ngày",
+                      "/research deep <câu hỏi> — research sâu (tối đa 3 lần gọi LLM)",
+                      "/reset — tạo thread mới", "/help — trợ giúp"])
         await _send_text(update.effective_message, "\n".join(lines))
 
     async def agents_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -361,6 +407,52 @@ def main() -> None:
             return
         descriptions = [f"/{a.name} — {a.description}" for a in AGENTS]
         await _send_text(update.effective_message, "\n".join(descriptions))
+
+    async def usage_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await authorized(update) or update.effective_message is None:
+            return
+        await _send_text(update.effective_message, "```\n" + usage_report() + "\n```")
+
+    async def privacy_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await authorized(update) or update.effective_message is None:
+            return
+        await _send_text(update.effective_message, "```\n" + privacy_report() + "\n```")
+
+    async def recall_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await authorized(update) or update.effective_message is None:
+            return
+        query = " ".join(context.args or [])
+        await _send_text(update.effective_message, recall_report(store, query))
+
+    async def schedule_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await authorized(update) or update.effective_message is None:
+            return
+        action, payload = parse_schedule_args(" ".join(context.args or []))
+        if action == "list":
+            text = format_schedules(schedules.list())
+        elif action == "delete":
+            text = "Đã xoá lịch." if schedules.remove(str(payload)) else f"Không có lịch id={payload}."
+        elif action == "add":
+            when, command = payload
+            try:
+                item = schedules.add(when, command, update.effective_chat.id, update.effective_user.id)
+                text = f"Đã lên lịch {item.id}: mỗi ngày {item.time} chạy `{item.command}`."
+            except ValueError as exc:
+                text = str(exc)
+        else:
+            text = SCHEDULE_HELP
+        await _send_text(update.effective_message, text)
+
+    async def scheduler_loop(app) -> None:
+        while True:
+            await asyncio.sleep(30)
+            try:
+                await run_due_schedules(hub, schedules, app.bot, allowed_user_id)
+            except Exception:
+                LOGGER.exception("Scheduled run failed")
+
+    async def start_scheduler(app) -> None:
+        app.create_task(scheduler_loop(app))
 
     async def reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None:
@@ -387,11 +479,15 @@ def main() -> None:
         reply = await asyncio.to_thread(hub.run_message, user.id, chat.id, text)
         await _send_text(update.effective_message, reply)
 
-    application = Application.builder().token(token).build()
+    application = Application.builder().token(token).post_init(start_scheduler).build()
     application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("recall", recall_command))
+    application.add_handler(CommandHandler("schedule", schedule_command))
     application.add_handler(CommandHandler("help", help_command))
     application.add_handler(CommandHandler("agents", agents_command))
     application.add_handler(CommandHandler("reset", reset_command))
+    application.add_handler(CommandHandler("usage", usage_command))
+    application.add_handler(CommandHandler("privacy", privacy_command))
     for name in agent_names:
         application.add_handler(CommandHandler(name, agent_command))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_message))

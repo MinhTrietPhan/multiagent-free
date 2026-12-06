@@ -115,7 +115,8 @@ def test_choose_model_key():
     assert choose_model_key("cheap", 3, "debug", 9) == "code"
     assert choose_model_key("strong", 0, "modify", 0) == "code_strong"
     assert choose_model_key("hybrid", 0, "modify", 1) == "code"
-    assert choose_model_key("hybrid", 1, "modify", 1) == "code_strong"
+    assert choose_model_key("hybrid", 1, "modify", 1) == "code"          # first repair: error output is enough
+    assert choose_model_key("hybrid", 2, "modify", 1) == "code_strong"
     assert choose_model_key("hybrid", 0, "refactor", 1) == "code_strong"
     assert choose_model_key("hybrid", 0, "modify", 3) == "code_strong"
 
@@ -354,14 +355,24 @@ def test_invalid_patch_is_repaired_without_user_seeing_it(project, tmp_path):
     assert "hoàn tất" in reply
 
 
-def test_failed_tests_trigger_repair_with_model_upgrade(project, tmp_path):
+def test_failed_tests_trigger_slim_repair(project, tmp_path):
     llm = FakeLLM([proposal(BREAK_ADD), proposal(FIX_ADD)])
     reply, said = run(make_app(llm, tmp_path), "đổi add trong src/calc.py", ["y", "y"])
     assert llm.calls == 2 and len(said) == 2 and "sửa lỗi lần 1" in said[1]
-    assert llm.proposal_keys == ["code", "code_strong"]                              # hybrid upgrades only for the repair
+    assert llm.proposal_keys == ["code", "code"]                                     # first repair stays on the cheap model
     assert "return a + b" in (project / "src" / "calc.py").read_text()
     assert "hoàn tất" in reply and "[OK] python -m pytest" in reply
     assert "assert" in llm.proposal_prompts[1]                                       # pytest output was fed back
+    # The repair prompt is slim: the failing files, not the whole project map again.
+    assert "<repo_map>\n" in llm.proposal_prompts[0] and "<repo_map>\n" not in llm.proposal_prompts[1]
+    assert "tests/test_calc.py" in llm.proposal_prompts[1] and "src/calc.py" in llm.proposal_prompts[1]
+
+
+def test_second_repair_upgrades_the_model(project, tmp_path):
+    llm = FakeLLM([proposal(BREAK_ADD), proposal(modify("return a - b", "return a * b")),
+                   proposal(modify("return a * b", "return a + b"))])
+    reply, _ = run(make_app(llm, tmp_path), "đổi add trong src/calc.py", ["y", "y", "y"])
+    assert llm.proposal_keys == ["code", "code", "code_strong"] and "hoàn tất" in reply
 
 
 def test_repair_attempts_are_bounded(project, tmp_path):
@@ -551,12 +562,14 @@ def test_hint_only_for_anchor_mismatch(project, tmp_path):
 OTHER_PY = "def helper():\n    return 'other-file-body'\n"
 
 
-def test_explore_reads_requested_files_but_never_secrets(project, tmp_path):
+def test_need_files_reads_requested_files_but_never_secrets(project, tmp_path):
     (project / "src" / "other.py").write_text(OTHER_PY)
     (project / ".env").write_text("GOOGLE_API_KEY=TOPSECRET")
-    llm = FakeLLM([proposal(ADD_SUB)], explores=[{"read": ["src/other.py", ".env"], "reason": "xem helper"}, {}])
+    ask_first = {"analysis": "cần xem helper", "edits": [], "need_files": ["src/other.py", ".env"]}
+    llm = FakeLLM([ask_first, proposal(ADD_SUB)])
     run(make_app(llm, tmp_path), "thêm hàm sub vào src/calc.py", ["n"])
-    assert llm.explore_calls == 2 and "other-file-body" in llm.proposal_prompts[0]
+    assert llm.calls == 2 and llm.explore_calls == 0                 # no separate explore call any more
+    assert "other-file-body" in llm.proposal_prompts[1] and "other-file-body" not in llm.proposal_prompts[0]
     assert all("TOPSECRET" not in p for p in llm.prompts)
 
 
@@ -567,56 +580,154 @@ def test_repo_map_and_project_rules_reach_gemini(project, tmp_path):
     run(make_app(llm, tmp_path), "thêm hàm sub vào src/calc.py", ["n"])
     prompt = llm.proposal_prompts[0]
     assert "<repo_map>" in prompt and "def helper" in prompt and "Không dùng print()" in prompt
+    # Stable part first (cache-friendly), the request last.
+    assert prompt.index("<repo_map>") < prompt.index("YÊU CẦU CỦA NGƯỜI DÙNG")
+
+
+def test_simple_task_costs_one_llm_call(project, tmp_path):
+    llm = FakeLLM([proposal(ADD_SUB)])
+    reply, _ = run(make_app(llm, tmp_path), "thêm hàm sub vào src/calc.py", ["y"])
+    assert llm.calls == 1 and llm.explore_calls == 0 and llm.review_calls == 0
+    assert "Gemini: 1/6 lần gọi" in reply
 
 
 def test_explore_can_be_switched_off(project, tmp_path):
     write_settings(tmp_path, explore_rounds=0, max_rounds=1)
-    llm = FakeLLM([proposal(ADD_SUB)])
-    run(make_app(llm, tmp_path), "thêm hàm sub vào src/calc.py", ["y"])
-    assert llm.explore_calls == 0 and llm.review_calls == 0 and llm.calls == 1
+    llm = FakeLLM([{"analysis": "thiếu", "edits": [], "need_files": ["src/calc.py"]}, proposal(ADD_SUB)])
+    reply, _ = run(make_app(llm, tmp_path), "thêm hàm sub vào src/calc.py", [])
+    assert llm.calls == 1 and "Không có chỉnh sửa" in reply
 
 
-def test_review_continue_runs_a_second_round_with_its_own_approval(project, tmp_path):
+def test_remaining_work_runs_a_second_round_without_a_review_call(project, tmp_path):
     (project / "src" / "registry.py").write_text("MODELS = {}\n")
+    first = {**proposal(ADD_SUB), "remaining": ["đăng ký sub vào MODELS trong src/registry.py"]}
     second = proposal(modify("MODELS = {}", "MODELS = {'sub': 1}", path="src/registry.py"))
-    llm = FakeLLM([proposal(ADD_SUB), second],
-                  reviews=[{"status": "continue", "summary": "đã thêm sub",
-                            "next_task": "đăng ký sub vào MODELS trong src/registry.py", "read": ["src/registry.py"]}, {}])
+    llm = FakeLLM([first, second])
     reply, said = run(make_app(llm, tmp_path), "thêm sub và đăng ký", ["y", "y"])
-    assert llm.calls == 2 and len(said) == 2 and "vòng 2" in said[1]
+    assert llm.calls == 2 and llm.review_calls == 0 and len(said) == 2 and "vòng 2" in said[1]
     assert "đăng ký sub vào MODELS" in said[1]
     assert (project / "src" / "registry.py").read_text() == "MODELS = {'sub': 1}\n"
     assert "Các bước đã làm" in reply and "Vòng 1" in reply and "Vòng 2" in reply
-    assert "đã thêm sub" in llm.proposal_prompts[1]                          # round 2 knows what round 1 did
+    assert "phân tích" in llm.proposal_prompts[1]                            # round 2 knows what round 1 did
+    assert "MODELS = {}" in llm.proposal_prompts[1]                          # the file named in the task was read
     assert "def sub" in (project / "src" / "calc.py").read_text()            # round 1 kept
 
 
-def test_review_ask_turns_the_users_answer_into_the_next_round(project, tmp_path):
+def test_question_turns_the_users_answer_into_the_next_round(project, tmp_path):
     (project / "src" / "loader.py").write_text("MODE = '2d'\n")
-    llm = FakeLLM([proposal(ADD_SUB), proposal(modify("MODE = '2d'", "MODE = '1d'", path="src/loader.py"))],
-                  reviews=[{"status": "ask", "summary": "đã thêm sub",
-                            "question": "data_loader đang trả ảnh 2D, thêm nhánh 1D chứ?"}, {}])
+    first = {**proposal(ADD_SUB), "question": "data_loader đang trả ảnh 2D, thêm nhánh 1D chứ?"}
+    llm = FakeLLM([first, proposal(modify("MODE = '2d'", "MODE = '1d'", path="src/loader.py"))])
     reply, said = run(make_app(llm, tmp_path), "thêm sub", ["y", "có, thêm nhánh 1D", "y"])
     assert any("CODE AGENT hỏi bạn" in s and "nhánh 1D chứ" in s for s in said)
-    assert "có, thêm nhánh 1D" in llm.proposal_prompts[1]
+    assert "có, thêm nhánh 1D" in llm.proposal_prompts[1] and llm.review_calls == 0
     assert (project / "src" / "loader.py").read_text() == "MODE = '1d'\n" and "hoàn tất" in reply
 
 
 def test_user_can_stop_at_the_question_and_keep_what_was_done(project, tmp_path):
-    llm = FakeLLM([proposal(ADD_SUB)], reviews=[{"status": "ask", "question": "làm tiếp nhé?"}])
+    llm = FakeLLM([{**proposal(ADD_SUB), "question": "làm tiếp nhé?"}])
     reply, _ = run(make_app(llm, tmp_path), "thêm sub", ["y", "dừng"])
     assert "def sub" in (project / "src" / "calc.py").read_text()
     assert llm.calls == 1 and "dừng" in reply and "Đã sửa: src/calc.py" in reply
 
 
-def test_rounds_are_bounded_even_if_review_always_continues(project, tmp_path):
+def test_rounds_are_bounded_even_if_work_always_remains(project, tmp_path):
     write_settings(tmp_path, approval_mode="auto", auto_run_tests=False)
-    files = [proposal({"path": f"src/r{i}.py", "action": "create", "content": f"R = {i}\n"}) for i in range(1, 6)]
-    llm = FakeLLM(files, reviews=[{"status": "continue", "summary": "xong", "next_task": "thêm file tiếp"}])
+    files = [{**proposal({"path": f"src/r{i}.py", "action": "create", "content": f"R = {i}\n"}),
+              "remaining": ["thêm file tiếp"]} for i in range(1, 6)]
+    llm = FakeLLM(files)
     app = make_app(llm, tmp_path)
     result = app.invoke({"messages": [HumanMessage("tạo r1")], "forced": "code"}, cfg())   # must not hit the recursion limit
     assert "__interrupt__" not in result and llm.calls == 3                                   # max_rounds default = 3
-    assert llm.review_calls == 2                                                              # no review after the last round
+    assert llm.review_calls == 0
+
+
+MODELS_PY = "class Small:\n    pass\n\n\nclass Large:\n    pass\n"
+FACTORY_PY = ("from src.models import Small, Large\n\nMODELS = {'small': Small, 'large': Large}\n\n\n"
+              "def get_model(name):\n    return MODELS[name]()\n")
+
+
+def test_python_review_calls_the_model_only_when_a_new_class_is_unregistered(project, tmp_path):
+    write_settings(tmp_path, auto_run_tests=False)
+    (project / "src" / "models.py").write_text(MODELS_PY)
+    (project / "src" / "factory.py").write_text(FACTORY_PY)
+    add_tiny = proposal({"path": "src/models.py", "action": "append", "content": "class Tiny:\n    pass\n"})
+    register = proposal(modify("MODELS = {'small': Small, 'large': Large}",
+                               "MODELS = {'small': Small, 'large': Large, 'tiny': Tiny}", path="src/factory.py"),
+                        modify("from src.models import Small, Large", "from src.models import Small, Large, Tiny",
+                               path="src/factory.py"))
+    llm = FakeLLM([add_tiny, register],
+                  reviews=[{"status": "continue", "summary": "đã thêm Tiny",
+                            "next_task": "đăng ký Tiny vào MODELS trong src/factory.py", "read": ["src/factory.py"]}])
+    reply, said = run(make_app(llm, tmp_path), "thêm model Tiny vào src/models.py", ["y", "y"])
+    assert llm.review_calls == 1 and llm.calls == 2
+    review_prompt = next(p for p in llm.prompts if "<python_findings>" in p)
+    assert "Tiny (src/models.py)" in review_prompt and "src/factory.py" in review_prompt
+    assert "'tiny': Tiny" in (project / "src" / "factory.py").read_text() and "hoàn tất" in reply
+
+
+def test_factory_is_found_without_being_named(project, tmp_path):
+    (project / "src" / "models.py").write_text(MODELS_PY)
+    (project / "src" / "factory.py").write_text(FACTORY_PY)
+    llm = FakeLLM([proposal(ADD_SUB)])
+    run(make_app(llm, tmp_path), "thêm model Tiny giống Small trong src/models.py", ["n"])
+    prompt = llm.proposal_prompts[0]
+    assert '<file why="nơi đăng ký/factory dùng src/models.py" path="src/factory.py">' in prompt
+    assert "MODELS = {'small': Small" in prompt
+
+
+def test_llm_call_budget_is_enforced(project, tmp_path):
+    write_settings(tmp_path, max_llm_calls=1)
+    (project / "src" / "other.py").write_text(OTHER_PY)
+    llm = FakeLLM([{"analysis": "thiếu", "edits": [], "need_files": ["src/other.py"]}, proposal(ADD_SUB)])
+    reply, _ = run(make_app(llm, tmp_path), "thêm hàm sub vào src/calc.py", [])
+    assert llm.calls == 1 and "max_llm_calls=1" in reply
+
+
+def test_successful_run_writes_a_recipe_that_preloads_files_next_time(project, tmp_path):
+    (project / "src" / "registry.py").write_text("MODELS = {}\n")
+    first = {**proposal(ADD_SUB), "remaining": ["đăng ký sub vào MODELS trong src/registry.py"]}
+    second = proposal(modify("MODELS = {}", "MODELS = {'sub': 1}", path="src/registry.py"))
+    app = make_app(FakeLLM([first, second]), tmp_path)
+    reply, _ = run(app, "thêm phép tính sub và đăng ký vào registry", ["y", "y"])
+    recipe = project / ".hub" / "skills" / "code-phep-tinh-sub-dang-registry" / "SKILL.md"
+    assert recipe.is_file() and "src/registry.py" in recipe.read_text(encoding="utf-8")
+    assert "Đã lưu công thức" in reply
+    llm = FakeLLM([proposal(modify("MODELS = {'sub': 1}", "MODELS = {'sub': 1, 'mul': 2}", path="src/registry.py"))])
+    reply2, _ = run(make_app(llm, tmp_path), "thêm phép tính mul và đăng ký vào registry", ["n"], thread="t2")
+    assert '<recipe name="code-phep-tinh-sub-dang-registry">' in llm.proposal_prompts[0]
+    assert '<file path="src/registry.py">' in llm.proposal_prompts[0]        # preloaded from the recipe
+    assert "Dùng công thức đã học" in reply2
+
+
+def test_learning_can_be_switched_off(project, tmp_path):
+    write_settings(tmp_path, learn_skills=False)
+    run(make_app(FakeLLM([proposal(ADD_SUB)]), tmp_path), "thêm hàm sub vào src/calc.py", ["y"])
+    assert not (project / ".hub" / "skills").exists()
+
+
+def test_patch_with_a_leftover_secret_placeholder_is_rejected(project):
+    changes, errors, _ = ct.build_changes(project, [modify("return a + b", "return '⟦KEY_1⟧'")])
+    assert not changes and "placeholder" in errors[0]
+
+
+def test_long_file_is_sliced_by_structure_not_head_and_tail(project):
+    body = "\n".join(f"def f{i}(x):\n    y = x + {i}\n    z = y * 2\n    return z\n" for i in range(400))
+    target = "def target_fn(x):\n    marker = 'MIDDLE-BODY'\n    more = x\n    return marker\n"
+    lines = body.split("\n")
+    text = "\n".join(lines[:800] + target.split("\n") + lines[800:])
+    (project / "src" / "big.py").write_text("import os\n\n" + text)
+    budget = ct.ToolBudget(25)
+    context, shown, _ = ct.build_context(project, "sửa hàm target_fn trong src/big.py", [], 8000, budget)
+    assert "src/big.py" in shown and "MIDDLE-BODY" in context and "import os" in context
+    assert "bỏ qua dòng" in context
+
+
+def test_error_locations_point_at_project_files(project):
+    from hub.agents.code.explore import error_locations
+    output = (f'  File "{project / "src" / "calc.py"}", line 2, in add\n'
+              "tests/test_calc.py:5: AssertionError\nsite-packages/x.py:9: boom\n")
+    found = error_locations(project, output)
+    assert found == {"src/calc.py": {2}, "tests/test_calc.py": {5}}
 
 
 def test_review_failure_is_not_fatal(project, tmp_path):

@@ -1,5 +1,6 @@
 """Safe built-in tools shared by agents."""
 from pathlib import Path
+from ..privacy import is_private_path
 from ..project_files import iter_project_files
 import re
 from .registry import ToolSpec, get_tool_registry
@@ -17,6 +18,9 @@ def search_project(project_root: str, query: str, max_results: int = 20) -> str:
     max_scan_files = int(__import__("os").getenv("HUB_SEARCH_MAX_FILES", "12000"))
     for path in iter_project_files(root, max_files=max_scan_files):
         try:
+            # Matching lines are sent to the LLM: never search secret/private files.
+            if is_private_path(path.relative_to(root).as_posix(), root):
+                continue
             if path.stat().st_size > max_file_bytes:
                 continue
             # Ignore obvious binary/media/archive files; source and text remain searchable.

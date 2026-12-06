@@ -5,6 +5,7 @@ Mọi đường dẫn do model yêu cầu đều bị chặn nếu trỏ ra ngo�
 import ast
 import re
 from pathlib import Path
+from ...privacy import is_private_path
 from ...project_files import is_ignored_path
 
 DEFAULT_WINDOW = 500   # số dòng đọc mỗi lần khi không chỉ định khoảng
@@ -21,7 +22,8 @@ def _safe_path(project_root: str, rel_path: str) -> Path | None:
         root = Path(project_root).resolve()
         fp = (root / rel_path).resolve()
         relative = fp.relative_to(root)
-        if is_ignored_path(relative, root):
+        # Secret/private files are never read: their content would be sent to the cloud model.
+        if is_ignored_path(relative, root) or is_private_path(relative.as_posix(), root):
             return None
     except (ValueError, OSError):
         return None

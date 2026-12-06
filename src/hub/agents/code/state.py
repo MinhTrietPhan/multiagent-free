@@ -19,6 +19,11 @@ class CodeState(TypedDict, total=False):
     project_root: str
     settings: dict          # CodeSettings as dict, frozen for this run
     tool_calls: int         # reads, searches, LLM calls and commands spent so far
+    llm_calls: int          # Gemini requests spent by this task (capped by settings.max_llm_calls)
+    focus_lines: dict       # {rel: [line numbers]} from the last failing check, used to slice files for the repair
+    recipes: list[dict]     # learned recipes (.hub/skills) matching the request: preloaded files
+    findings: list[str]     # Python review: new definitions that look unregistered
+    learned: str            # recipe written after a successful run (relative path)
     repair_attempts: int    # repair rounds used (validation failures and failed checks share it)
 
     context: str            # text sent to Gemini

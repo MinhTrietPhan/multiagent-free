@@ -17,7 +17,7 @@ from ..processors.deduplicate import independent_source_count, independent_domai
 from ..state import Article
 
 DEFAULT_TOP_ITEMS = 5
-DEFAULT_ARTICLE_CHARS = 1500
+DEFAULT_ARTICLE_CHARS = 800          # key sentences per article (was 1500 chars of raw lead)
 DEFAULT_INPUT_CHARS = 12000
 MIN_CONTENT_CHARS = 200
 _JSON_BLOCK = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
@@ -78,6 +78,40 @@ def first_sentences(text: str, count: int = 2, max_chars: int = 420) -> str:
     return summary
 
 
+def key_sentences(text: str, terms: list[str], max_chars: int = DEFAULT_ARTICLE_CHARS) -> str:
+    """Extractive compression: the lead sentence + the sentences that mention the query, in order.
+
+    Sending 800 chars of the *right* sentences instead of 1500 chars of the lead lets the same
+    input budget cover about twice as many stories, and numbers/quotes deep in the article survive.
+    """
+    clean = " ".join((text or "").split())
+    if len(clean) <= max_chars:
+        return clean
+    sentences = [s.strip() for s in _SENTENCE_SPLIT.split(clean) if s.strip()]
+    if not sentences:
+        return clean[:max_chars]
+    folded_terms = [t.casefold() for t in terms if len(t) >= 2]
+
+    def score(sentence: str) -> float:
+        low = sentence.casefold()
+        hits = sum(1 for t in folded_terms if t in low)
+        digits = 0.5 if re.search(r"\d", sentence) else 0.0        # figures are worth keeping
+        return hits + digits
+
+    chosen = {0}
+    used = len(sentences[0]) + 1
+    ranked = sorted(range(1, len(sentences)), key=lambda i: (-score(sentences[i]), i))
+    for index in ranked:
+        if score(sentences[index]) <= 0 and len(chosen) >= 3:
+            break
+        size = len(sentences[index]) + 1
+        if used + size > max_chars:
+            continue
+        chosen.add(index)
+        used += size
+    return " ".join(sentences[i] for i in sorted(chosen))[:max_chars]
+
+
 def _select_candidates(articles: list[Article], limit: int) -> list[Article]:
     """Top distinct stories with usable text, one article per story."""
     ordered = sorted(articles, key=lambda item: item.final_score, reverse=True)
@@ -99,8 +133,19 @@ def _enrich(item: SummaryItem, article: Article, cluster: list[Article]) -> Summ
     item.domain = article.source
     item.published_at = article.published_at
     item.score = article.final_score
-    item.sources = sorted(independent_domains(cluster))
-    item.independent = independent_source_count(cluster)
+    # The pipeline already annotated every fetch with the publishers that ran
+    # the same story, including ones not downloaded for this digest.
+    item.sources = sorted(
+        set(independent_domains(cluster)) | set(article.corroborating_sources)
+    )
+    item.independent = max(
+        independent_source_count(cluster),
+        len(set(article.corroborating_sources)),
+    )
+    # A single-source story can never be labelled "high" confidence; the
+    # old report said "độ tin cậy cao" for an unconfirmed press release.
+    if item.independent < 2 and item.confidence == "high":
+        item.confidence = "medium"
     if not item.why:
         item.why = (f"{item.independent} nguồn độc lập" if item.independent >= 2
                     else "chỉ 1 nguồn, nên kiểm chứng thêm")
@@ -108,38 +153,69 @@ def _enrich(item: SummaryItem, article: Article, cluster: list[Article]) -> Summ
 
 
 def build_prompt(query: str, articles: list[Article], *, limit: int,
-                 article_chars: int, input_chars: int) -> str:
+                 article_chars: int, input_chars: int, deep: bool = False) -> str:
+    """Articles are numbered; the model answers with the number, never with a URL.
+
+    URLs (Google News links are ~200 chars) cost tokens both ways and could be copied wrong;
+    Python maps the number back to the real article.
+    """
+    from ..ranking.engine import query_terms
+
+    terms = query_terms(query)
     blocks: list[str] = []
     used = 0
     for index, article in enumerate(articles, 1):
-        body = " ".join(article.content.split())
-        body = body[:article_chars]
-        block = (
-            f"[{index}] url: {article.url}\n"
-            f"title: {article.title}\n"
-            f"source: {article.source or 'unknown'} | published: {article.published_at or 'unknown'}\n"
-            f"body: {body}\n"
-        )
+        body = key_sentences(article.content, terms, article_chars)
+        date = (article.published_at or "?")[:10]
+        others = [s for s in article.corroborating_sources if s and s != article.source][:3]
+        block = (f"[{index}] {article.source or '?'} | {date} | {article.title}\n{body}\n"
+                 + (f"(cũng đưa tin: {', '.join(others)})\n" if others else ""))
         if used + len(block) > input_chars and blocks:
             break
         blocks.append(block)
         used += len(block)
+    answer_field = '"answer": "...", ' if deep else ""
+    answer_rule = ("- answer: 4-8 câu tiếng Việt trả lời thẳng câu hỏi, tổng hợp từ nhiều bài, "
+                   "mỗi ý kèm số bài nguồn như [1][3]; nói rõ chỗ nguồn mâu thuẫn hoặc còn thiếu.\n") if deep else ""
     return (
         "Bạn là biên tập viên research. Người dùng hỏi: " + query + "\n\n"
-        "Dưới đây là các bài đã tải về (điểm cao trước). Chọn tối đa "
+        "Dưới đây là các bài đã tải về (điểm cao trước), mỗi bài có số [i]. Chọn tối đa "
         f"{limit} tin sạch nhất và tóm tắt.\n\n"
         + "\n".join(blocks)
         + "\nTrả về DUY NHẤT JSON:\n"
-        '{"items": [{"url": "...", "headline": "...", "summary": "...", '
+        "{" + answer_field + '"items": [{"i": 1, "headline": "...", "summary": "...", '
         '"why": "...", "confidence": "high|medium|low"}], '
-        '"dropped": [{"url": "...", "reason": "duplicate|clickbait|off-topic|thin"}]}\n'
+        '"dropped": [[2, "duplicate|clickbait|off-topic|thin"]]}\n'
         "Quy tắc:\n"
-        "- summary 2-3 câu tiếng Việt, chỉ dùng thông tin trong body; nêu số liệu nếu có.\n"
+        + answer_rule
+        + "- i là số của bài trong danh sách trên (không viết URL).\n"
+        "- summary 2-3 câu tiếng Việt, chỉ dùng thông tin trong bài; nêu số liệu nếu có.\n"
         "- Không bịa, không thêm bối cảnh ngoài bài, không quảng cáo.\n"
         "- Loại tin trùng ý nhau, giật tít, PR, hoặc lạc chủ đề.\n"
-        "- url phải đúng như trong danh sách trên.\n"
         "Chỉ trả JSON."
     )
+
+
+_CITATION = re.compile(r"\[(\d{1,2})\]")
+
+
+def renumber_citations(answer: str, by_index: dict[str, Article], items: list[SummaryItem]) -> str:
+    """The model cites prompt numbers [i]; the report numbers its items 1..n in another order.
+
+    Citations of reported items become that item's number; others become the publisher name,
+    so a reader can always follow a citation and no URL is ever needed from the model.
+    """
+    position = {item.url: number for number, item in enumerate(items, 1)}
+
+    def swap(match: re.Match) -> str:
+        article = by_index.get(match.group(1))
+        if article is None:
+            return ""
+        if article.url in position:
+            return f"[{position[article.url]}]"
+        return f"[{article.source or '?'}]"
+
+    return re.sub(r"\s+([.,;:])", lambda m: m.group(1), _CITATION.sub(swap, answer)).strip()
 
 
 def _payload(raw: str) -> dict:
@@ -164,6 +240,8 @@ class ArticleSummarizer:
         self.llm_factory = llm_factory or get_llm
         self.enabled = enabled
         self.top_items = top_items
+        self.answer = ""
+        self.used_llm = False
 
     def _on(self) -> bool:
         from ..controller.planner import llm_enabled
@@ -171,7 +249,10 @@ class ArticleSummarizer:
         return llm_enabled(self.enabled)
 
     def summarize(self, query: str, articles: list[Article],
-                  limit: int | None = None) -> tuple[list[SummaryItem], list[dict]]:
+                  limit: int | None = None, deep: bool = False) -> tuple[list[SummaryItem], list[dict]]:
+        """Top items + dropped list. In deep mode ``self.answer`` also holds a cited synthesis."""
+        self.answer = ""
+        self.used_llm = False
         limit = limit or self.top_items or _int_env(
             "HUB_RESEARCH_TOP_ITEMS", DEFAULT_TOP_ITEMS, 1, 10)
         candidates = _select_candidates(articles, limit * 2)
@@ -183,17 +264,35 @@ class ArticleSummarizer:
             prompt = build_prompt(
                 query, candidates, limit=limit,
                 article_chars=_int_env("HUB_RESEARCH_SUMMARY_ARTICLE_CHARS",
-                                       DEFAULT_ARTICLE_CHARS, 400, 6000),
+                                       DEFAULT_ARTICLE_CHARS, 300, 6000),
                 input_chars=_int_env("HUB_RESEARCH_SUMMARY_INPUT_CHARS",
                                      DEFAULT_INPUT_CHARS, 2000, 40000),
+                deep=deep,
             )
             llm = self.llm_factory("research")
             response = llm.invoke(prompt)
+            self.used_llm = True
             data = _payload(_text(getattr(response, "content", response)))
         except Exception:
             return self._extractive(candidates, limit), []
 
         by_url = {article.url: article for article in candidates}
+        by_index = {str(index): article for index, article in enumerate(candidates, 1)}
+
+        def lookup(raw) -> tuple[Article | None, str]:
+            """Resolve the model's reference: a number [i] (current format) or a URL (older format)."""
+            if isinstance(raw, dict):
+                ref = raw.get("i", raw.get("index"))
+                if ref is not None:
+                    article = by_index.get(str(ref).strip().strip("[]"))
+                    return article, article.url if article else f"[{ref}]"
+                url = str(raw.get("url") or "").strip()
+                return by_url.get(url), url
+            ref = str(raw).strip().strip("[]")
+            article = by_index.get(ref)
+            return article, article.url if article else f"[{ref}]"
+
+        answer = " ".join(str(data.get("answer") or "").split())[:2000] if deep else ""
         clusters = self._clusters(candidates)
         items: list[SummaryItem] = []
         dropped: list[dict] = []
@@ -201,8 +300,7 @@ class ArticleSummarizer:
         for raw in data.get("items") or []:
             if not isinstance(raw, dict):
                 continue
-            url = str(raw.get("url") or "").strip()
-            article = by_url.get(url)
+            article, url = lookup(raw)
             if article is None:
                 dropped.append({"url": url[:300], "reason": "unknown-url"})
                 continue
@@ -225,11 +323,19 @@ class ArticleSummarizer:
             if len(items) >= limit:
                 break
         for raw in data.get("dropped") or []:
-            if isinstance(raw, dict) and raw.get("url"):
-                dropped.append({"url": str(raw["url"])[:300],
-                                "reason": str(raw.get("reason") or "filtered")[:40]})
+            if isinstance(raw, (list, tuple)) and raw:             # [i, "reason"]
+                article, url = lookup(raw[0])
+                reason = str(raw[1]) if len(raw) > 1 else "filtered"
+            elif isinstance(raw, dict) and (raw.get("url") or raw.get("i") is not None):
+                article, url = lookup(raw)
+                reason = str(raw.get("reason") or "filtered")
+            else:
+                continue
+            dropped.append({"url": url[:300], "reason": reason[:40]})
         if not items:
-            return self._extractive(candidates, limit), dropped
+            items = self._extractive(candidates, limit)
+        if answer:
+            self.answer = renumber_citations(answer, by_index, items)
         return items, dropped
 
     @staticmethod

@@ -27,6 +27,7 @@ class ResearchState:
     query: str
     plan: ResearchPlan | None = None
     intent: str = "digest"
+    terms: list[str] = field(default_factory=list)
     search_rounds: int = 0
     fetched_count: int = 0
     max_search_rounds: int = 3
@@ -40,12 +41,19 @@ class ResearchState:
     all_search_results: list[dict[str, str]] = field(default_factory=list)
     search_evidence: list[dict[str, str]] = field(default_factory=list)
     articles: list[Article] = field(default_factory=list)
+    fetch_failures: list[dict[str, str]] = field(default_factory=list)
+    blocked_domains: set[str] = field(default_factory=set)
     skipped: list[dict[str, str]] = field(default_factory=list)
     actions: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     evidence_level: str = "insufficient"
     evidence_score: float = 0.0
     stop_reason: str = ""
+    deep: bool = False                    # /research deep: LLM plan + gap check + cited answer
+    gap_checked: bool = False
+    gap_queries: list[str] = field(default_factory=list)
+    answer: str = ""                      # deep mode synthesis, citations as [n] of the report items
+    llm_calls: int = 0
 
     def compact(self) -> dict[str, Any]:
         """Small, log-friendly summary (no article bodies)."""

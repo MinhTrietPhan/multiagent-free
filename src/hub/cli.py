@@ -17,9 +17,11 @@ from .graph import build_hub
 from .model_router import TRACKER
 from .registry import AGENTS
 from .memory import MemoryStore
+from .memory.store import recall_report
 from .skills import SkillRegistry
 from .tools.builtin import register_builtin_tools
 from .tools.mcp import load_mcp_tools
+from .usage import privacy_report, usage_report
 
 
 
@@ -181,7 +183,9 @@ def help_text() -> str:
     lines = ['Chọn agent thẳng (không tốn request điều phối):']
     for a in AGENTS:
         lines.append(f"  /{a.name} <nội dung>   {a.description.split(':')[0]}")
-    lines += ['Không có prefix -> LLM tự chọn agent (tốn 1 request nhỏ).', 'Lệnh: /models · /agents · /skills · /tools · /tool <name> <JSON> · /history · /memory · /remember · /reset · /help · exit']
+    lines += ['Không có prefix -> Python định tuyến theo từ khoá; chỉ câu mơ hồ mới tốn 1 request LLM điều phối.',
+              '/research deep <câu hỏi> -> research sâu: kế hoạch LLM + tìm phần còn thiếu + câu trả lời có trích dẫn (≤3 request).',
+'Lệnh: /models · /usage · /privacy · /agents · /skills · /tools · /tool <name> <JSON> · /history · /recall <từ khoá> · /memory · /remember · /reset · /help · exit']
     return '\n'.join(lines)
 
 
@@ -198,6 +202,9 @@ def models_report() -> str:
 
 def _print_turn_notes():
     color = _color_enabled()
+    summary = TRACKER.turn_summary()
+    if summary:
+        print(_paint(f"  {summary}", "dim", color))
     for ev in TRACKER.turn_events:
         print(_paint(f"  ⚠ {ev}", "yellow", color))
     if TRACKER.route_models:
@@ -274,6 +281,12 @@ def main():
         if cmd == "/models":
             print(models_report())
             continue
+        if cmd == "/usage":
+            print(usage_report())
+            continue
+        if cmd == "/privacy":
+            print(privacy_report())
+            continue
         if cmd == "/skills":
             skills = SkillRegistry().load_all()
             print("Skills:" if skills else "Chưa có skill. Tạo skills/<tên>/SKILL.md hoặc ~/.agent-hub/skills/<tên>/SKILL.md")
@@ -308,6 +321,9 @@ def main():
         if cmd == "/history":
             for item in store.load_history(thread_id, limit=20):
                 print(f"{item['role']}: {item['content'][:300]}")
+            continue
+        if cmd == "/recall":
+            print(recall_report(store, text[len("/recall"):]))
             continue
         if cmd == "/memory":
             if text.lower().startswith("/memory add "):

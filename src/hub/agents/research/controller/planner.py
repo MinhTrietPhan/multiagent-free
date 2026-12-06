@@ -57,18 +57,46 @@ def llm_enabled(explicit: bool | None = None) -> bool:
     }
 
 
+_VERIFY_MARKERS = ("có đúng", "có thật", "thật không", "đúng không", "phải không", "kiểm chứng", "xác minh",
+                   "tin đồn", "có phải", "is it true", "fact check", "fact-check", "hoax", "rumor")
+_TIME_WORDS = (("hôm nay", 1), ("24h", 1), ("24 giờ", 1), ("today", 1), ("sáng nay", 1), ("tối nay", 1),
+               ("hôm qua", 2), ("tuần này", 7), ("tuần qua", 7), ("this week", 7), ("tháng này", 30),
+               ("tháng qua", 30), ("this month", 30))
+_DIGEST_MARKERS = ("tin", "news", "mới nhất", "cập nhật", "latest", "hot", "điểm tin", "bản tin")
+
+
+def detect_intent(query: str) -> str:
+    low = (query or "").casefold()
+    return "verify" if any(marker in low for marker in _VERIFY_MARKERS) else "digest"
+
+
+def detect_recency(query: str, default: int = DEFAULT_RECENCY_DAYS) -> int:
+    low = (query or "").casefold()
+    return next((days for word, days in _TIME_WORDS if word in low), default)
+
+
+def is_simple_query(query: str) -> bool:
+    """Short news-digest requests need no LLM plan: the template below is as good and costs 0 requests."""
+    low = " ".join((query or "").casefold().split())
+    words = low.split()
+    if not words or len(words) > 9 or detect_intent(low) == "verify" or '"' in low or "?" in low:
+        return False
+    return len(words) <= 4 or any(marker in low for marker in _DIGEST_MARKERS)
+
+
 def fallback_plan(query: str, *, language: str = "vi",
-                  recency_days: int = DEFAULT_RECENCY_DAYS, note: str = "") -> ResearchPlan:
-    """Deterministic plan used offline and whenever the LLM plan is unusable."""
+                  recency_days: int | None = None, note: str = "", origin: str = "fallback") -> ResearchPlan:
+    """Deterministic plan used offline, for simple digest requests and whenever the LLM plan is unusable."""
     base = " ".join(query.split())[:200]
+    recency = recency_days if recency_days is not None else detect_recency(base)
     variants = [base, f"{base} mới nhất", f"{base} phân tích"]
     queries: list[str] = []
     for variant in variants:
         if variant and variant.casefold() not in {q.casefold() for q in queries}:
             queries.append(variant)
-    return ResearchPlan(queries=queries[:MAX_QUERIES], intent="digest",
-                        domains=[], recency_days=recency_days,
-                        language=language, origin="fallback", note=note)
+    return ResearchPlan(queries=queries[:MAX_QUERIES], intent=detect_intent(base),
+                        domains=[], recency_days=recency,
+                        language=language, origin=origin, note=note)
 
 
 def build_prompt(query: str, *, today: str | None = None,
@@ -173,19 +201,56 @@ def plan_from_payload(query: str, data: dict, *, language: str = "vi") -> Resear
     )
 
 
+PLANNER_MODES = {"auto", "llm", "python"}
+
+
+def planner_mode(explicit: str | None = None) -> str:
+    value = (explicit or os.getenv("HUB_RESEARCH_PLANNER", "auto")).strip().lower()
+    return value if value in PLANNER_MODES else "auto"
+
+
+def build_gap_prompt(query: str, findings: list[str], tried: list[str], max_queries: int = 2) -> str:
+    listing = "\n".join(f"- {line}" for line in findings[:10]) or "- (chưa có bài nào)"
+    return (
+        "Bạn đang research sâu cho câu hỏi: " + query + "\n"
+        "Đã tìm bằng các truy vấn: " + "; ".join(tried[:6]) + "\n"
+        "Các bài đã đọc (nguồn | tiêu đề | ý chính):\n" + listing + "\n\n"
+        f"Câu hỏi còn thiếu khía cạnh nào? Trả về DUY NHẤT JSON: {{\"missing\": \"...\", \"queries\": [\"...\"]}} "
+        f"với tối đa {max_queries} truy vấn web MỚI, cụ thể, cùng ngôn ngữ câu hỏi, nhắm vào phần còn thiếu "
+        "(so sánh, số liệu, nguồn chính thức, quan điểm trái chiều). Nếu đã đủ, trả queries rỗng."
+    )
+
+
 class ResearchPlanner:
     def __init__(self, llm_factory=None, enabled: bool | None = None,
-                 language: str | None = None):
+                 language: str | None = None, mode: str | None = None):
         self.llm_factory = llm_factory or get_llm
         self.enabled = enabled
         self.language = language or os.getenv("HUB_RESEARCH_LANGUAGE", "vi")
+        self.mode = mode
 
-    def plan(self, query: str) -> ResearchPlan:
+    def gap_queries(self, query: str, findings: list[str], tried: list[str], max_queries: int = 2) -> list[str]:
+        """Deep mode only: one LLM call that names follow-up queries for what is still missing."""
+        if not llm_enabled(self.enabled):
+            return []
+        try:
+            response = self.llm_factory("research").invoke(build_gap_prompt(query, findings, tried, max_queries))
+            payload = _json_payload(_text(getattr(response, "content", response)))
+        except Exception:
+            return []
+        tried_folded = {t.casefold() for t in tried}
+        return [q for q in _clean_queries(payload.get("queries"), "") if q and q.casefold() not in tried_folded][:max_queries]
+
+    def plan(self, query: str, *, force_llm: bool = False) -> ResearchPlan:
         query = " ".join((query or "").split())
         if not query:
             return fallback_plan("tin tức hôm nay", language=self.language)
         if not llm_enabled(self.enabled):
             return fallback_plan(query, language=self.language, note="LLM tắt (HUB_RESEARCH_LLM)")
+        mode = planner_mode(self.mode)
+        if not force_llm and (mode == "python" or (mode == "auto" and is_simple_query(query))):
+            # Saves one Gemini request per research run; the planner LLM only adds value for complex asks.
+            return fallback_plan(query, language=self.language, origin="python")
         try:
             llm = self.llm_factory("research")
             response = llm.invoke(build_prompt(query, language=self.language))

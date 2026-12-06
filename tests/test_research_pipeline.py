@@ -1,3 +1,4 @@
+from hub.agents.research.collectors.fetch import FetchError
 from hub.agents.research.controller.pipeline import ResearchPipeline
 from hub.agents.research.controller.planner import ResearchPlan
 from hub.agents.research.controller.policy import evidence_sufficient
@@ -28,15 +29,18 @@ class FakeSearcher:
 
 
 class FakeFetcher:
-    def __init__(self, error_urls=(), fixed_content=None):
+    def __init__(self, error_urls=(), fixed_content=None, error_category="network_error"):
         self.error_urls = set(error_urls)
         self.fixed_content = fixed_content
+        self.error_category = error_category
         self.urls = []
 
     def __call__(self, url):
         self.urls.append(url)
         if url in self.error_urls:
-            raise RuntimeError("network down")
+            status = 403 if self.error_category == "access_denied" else None
+            raise FetchError("network down", category=self.error_category,
+                             status_code=status)
         body = self.fixed_content or f"{url} nội dung bài viết chi tiết. " * 40
         return body, url, "2026-11-19T08:00:00+00:00"
 
@@ -83,7 +87,7 @@ def test_digest_rounds_until_five_distinct_stories_from_two_domains():
     assert items                               # extractive fallback still produces items
 
 
-def test_verify_rounds_until_two_independent_sources():
+def test_verify_fetches_two_publishers_for_the_top_story_in_one_round():
     rows = [
         _row("https://reuters.com/x", "OpenAI releases GPT-6 model"),
         _row("https://bbc.com/x", "OpenAI releases GPT-6 model"),
@@ -97,10 +101,10 @@ def test_verify_rounds_until_two_independent_sources():
     state, _items, _dropped = pipeline.run("Có đúng OpenAI vừa ra mắt GPT-6?")
 
     assert state.fetched_count == 2
+    assert state.search_rounds == 1
+    assert len(searcher.calls) == 1
     assert "nguồn độc lập" in state.stop_reason
     assert state.evidence_level == "corroborated"
-    assert len(searcher.calls) >= 2
-    assert searcher.calls[1].startswith('"')
 
 
 def test_syndicated_copy_is_not_counted_as_a_second_source():
@@ -119,7 +123,79 @@ def test_syndicated_copy_is_not_counted_as_a_second_source():
     assert state.fetched_count == 2
     assert independent_source_count(state.articles) == 1
     assert state.evidence_level == "single_source"
-    assert "hết truy vấn" in state.stop_reason
+    # The old bug stopped as soon as the planner's single query ran out even
+    # though page/round budget remained. It must now exhaust the real budget.
+    assert state.search_rounds == 3
+    assert "3 vòng" in state.stop_reason
+
+
+def test_single_planner_query_does_not_stop_research_early():
+    first = [
+        _row("https://a.com/1", "Story one about chips"),
+        _row("https://b.com/1", "Story two about phones"),
+    ]
+    second = [
+        _row("https://c.com/1", "Story three about robots"),
+        _row("https://d.com/1", "Story four about batteries"),
+        _row("https://e.com/1", "Story five about satellites"),
+    ]
+    searcher = FakeSearcher([first, second])
+    fetcher = FakeFetcher()
+    pipeline = _pipeline(searcher, fetcher, FakePlanner(["q1"]),
+                         min_items=5, max_pages=5, pages_per_round=2,
+                         max_search_rounds=3)
+
+    state, _items, _dropped = pipeline.run("tin hot hôm nay")
+
+    assert len(searcher.calls) >= 2
+    assert searcher.calls[1] != "q1"
+    assert state.fetched_count == 5
+    assert "đủ" in state.stop_reason
+
+
+def test_domain_with_access_denied_is_skipped_in_later_rounds():
+    first = [
+        _row("https://blocked.com/1", "Blocked story about chips"),
+        _row("https://blocked.com/2", "Blocked story about phones"),
+    ]
+    second = [
+        _row("https://blocked.com/3", "Blocked story about robots"),
+        _row("https://good.com/1", "Good story about batteries"),
+        _row("https://good.com/2", "Good story about satellites"),
+    ]
+    searcher = FakeSearcher([first, second])
+    fetcher = FakeFetcher(
+        error_urls={"https://blocked.com/1", "https://blocked.com/2"},
+        error_category="access_denied",
+    )
+    pipeline = _pipeline(searcher, fetcher, FakePlanner(["q1", "q2"]),
+                         min_items=5, max_pages=5, pages_per_round=2,
+                         max_search_rounds=2)
+
+    state, _items, _dropped = pipeline.run("tin hot hôm nay")
+
+    assert "blocked.com" in state.blocked_domains
+    assert "https://blocked.com/3" not in fetcher.urls
+    assert "https://good.com/1" in fetcher.urls
+    assert any(failure["category"] == "access_denied" for failure in state.fetch_failures)
+
+
+def test_off_topic_and_listing_rows_are_never_fetched():
+    rows = [
+        _row("https://a.com/ai", "AI chip mới cho trung tâm dữ liệu"),
+        _row("https://b.com/sport", "Kết quả bóng đá Việt Nam"),
+        _row("https://vietnamnet.vn/tin-tuc-24h", "Tin tức 24h"),
+    ]
+    searcher = FakeSearcher([rows])
+    fetcher = FakeFetcher()
+    pipeline = _pipeline(searcher, fetcher, FakePlanner(["AI hôm nay"]),
+                         min_items=5, max_pages=4, pages_per_round=4,
+                         max_search_rounds=2)
+
+    state, _items, _dropped = pipeline.run("tin hot về AI hôm nay")
+
+    assert fetcher.urls == ["https://a.com/ai"]
+    assert {entry["reason"] for entry in state.skipped} >= {"off-topic", "listing"}
 
 
 def test_page_budget_limits_fetching():

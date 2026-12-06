@@ -7,6 +7,7 @@ from __future__ import annotations
 import fnmatch
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from ...privacy import SECRET_DIRS, SECRET_NAMES, TEMPLATE_SUFFIXES, is_private_path, is_secret_path  # noqa: F401
 from ...project_files import is_ignored_path
 
 
@@ -14,31 +15,11 @@ class PathDenied(Exception):
     """A path was rejected; the message says why (shown to the user / fed back to Gemini)."""
 
 
-SECRET_NAMES = (
-    ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore",
-    "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", ".netrc", ".npmrc", ".pypirc", ".htpasswd",
-    "credentials", "credentials.*", "*credentials*.json", "secrets", "secrets.*", "secret.*",
-    "*.secret", "*.secrets", "service-account*.json", "service_account*.json",
-    "client_secret*.json", "token.json", "*.tfvars", "*.tfstate", "*.kdbx",
-)
-SECRET_DIRS = {".ssh", ".aws", ".gnupg", ".kube"}
-TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")  # .env.example holds no secrets
 PROTECTED_DIRS = {".git", ".hg", ".svn"}
-# The agent must not be able to edit its own guard rails when it works on agent-hub itself.
-SELF_PROTECTED = ("src/hub/agents/code/*",)
+# The agent must not be able to edit its own guard rails when it works on agent-hub itself
+# (including the privacy/gateway layer every LLM call goes through).
+SELF_PROTECTED = ("src/hub/agents/code/*", "src/hub/privacy.py", "src/hub/model_router.py")
 WINDOWS_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
-
-
-def is_secret_path(rel: str | Path) -> bool:
-    parts = [p for p in PurePosixPath(str(rel).replace("\\", "/")).parts if p not in ("/", "")]
-    if any(p.casefold() in SECRET_DIRS for p in parts[:-1]):
-        return True
-    if not parts:
-        return False
-    name = parts[-1].casefold()
-    if name.startswith(".env") and name.endswith(TEMPLATE_SUFFIXES):
-        return False
-    return any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_NAMES)
 
 
 def normalize_rel(rel: str) -> str:
@@ -88,6 +69,8 @@ def check_read(root: Path, rel: str) -> Path:
         raise PathDenied(f"file nhạy cảm (secret/credentials) bị chặn: {posix}")
     if is_ignored_path(posix, root):
         raise PathDenied(f"đường dẫn bị bỏ qua (.git, venv, build, .agentignore...): {posix}")
+    if is_private_path(posix, root):
+        raise PathDenied(f"file riêng tư (HUB_PRIVATE_GLOBS/.hubignore) không được gửi cho LLM: {posix}")
     return target
 
 

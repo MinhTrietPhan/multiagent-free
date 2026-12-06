@@ -20,9 +20,22 @@ TRUSTED_DOMAINS = {
 
 APPROVED_DOMAINS = tuple(sorted(TRUSTED_DOMAINS))
 
+# Aggregators republish other outlets and hide the original publisher.
+# They are allowed (sometimes the only copy), but never treated as a quality
+# source and never counted as a "hotness" vote on their own.
+AGGREGATOR_DOMAINS = {
+    "msn.com", "yahoo.com", "news.google.com", "bing.com", "flipboard.com",
+    "news.yahoo.com", "au.news.yahoo.com",
+}
+
 
 def host_of(url: str) -> str:
     return (urlparse(url).hostname or "").lower().removeprefix("www.")
+
+
+def is_aggregator(url: str) -> bool:
+    host = host_of(url)
+    return any(host == domain or host.endswith("." + domain) for domain in AGGREGATOR_DOMAINS)
 
 
 def is_approved(url: str) -> bool:
@@ -32,6 +45,8 @@ def is_approved(url: str) -> bool:
 
 def source_score(url: str) -> float:
     host = host_of(url)
+    if is_aggregator(url):
+        return 0.25
     if host in TRUSTED_DOMAINS:
         return TRUSTED_DOMAINS[host]
     for domain, score in TRUSTED_DOMAINS.items():

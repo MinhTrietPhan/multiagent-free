@@ -7,13 +7,16 @@ from datetime import datetime, timedelta, timezone
 from ..processors.source_quality import host_of, source_score
 from ..state import Article
 
-# Function words only: content words like "tin", "giá", "AI" must survive,
+# Function words only: content words like "giá", "AI", "vàng" must survive,
 # otherwise short news questions would look like they have no keywords.
 STOPWORDS = {
     "va", "la", "cua", "co", "cho", "voi", "nhung", "cac", "mot", "nay", "do",
     "thi", "ma", "de", "tu", "den", "trong", "ngoai", "khi", "sau", "truoc",
     "the", "and", "for", "with", "from", "that", "this", "what", "when", "how",
     "mot", "cung", "rat", "hon", "nhat", "moi", "hom", "nay", "bay", "gio",
+    # Generic news wrapper words: they must not become the only search term,
+    # otherwise "tin hot hôm nay" matches every article on a news site.
+    "tin", "tuc", "ve", "bai", "bao", "doc", "hot", "thoi", "su", "moi",
 }
 
 # (relevance, freshness, credibility, corroboration, completeness)
@@ -42,7 +45,7 @@ def query_terms(*texts: str, limit: int = 24) -> list[str]:
     return terms[:limit]
 
 
-def _coverage(haystack: list[str], terms: list[str]) -> float:
+def coverage(haystack: list[str], terms: list[str]) -> float:
     if not terms or not haystack:
         return 0.0
     pool = set(haystack)
@@ -54,10 +57,10 @@ def _coverage(haystack: list[str], terms: list[str]) -> float:
 
 def relevance_score(article: Article, terms: list[str]) -> float:
     text = f"{article.title} {article.snippet} {article.content[:800]}"
-    return _coverage(tokens(text), terms)
+    return coverage(tokens(text), terms)
 
 
-def _recency_score(published_at: str | None, window_days: float = 7) -> float | None:
+def recency_score(published_at: str | None, window_days: float = 7) -> float | None:
     """1.0 = just published, 0.0 = older than the window, None = date unknown."""
     if not published_at:
         return None
@@ -85,7 +88,7 @@ def _recency_score(published_at: str | None, window_days: float = 7) -> float | 
 
 def _weights(terms: list[str], intent: str, date_known: bool) -> tuple[float, ...]:
     relevance, freshness, credibility, corroboration, completeness = (
-        DEFAULT_WEIGHTS if len(terms) >= 2 else GENERIC_WEIGHTS
+        DEFAULT_WEIGHTS if terms else GENERIC_WEIGHTS
     )
     if not date_known:
         # Unknown dates must not look fresh. In digest mode the lost freshness
@@ -110,7 +113,7 @@ def rank_articles(articles: list[Article], terms: list[str] | None = None,
                   preferred_domains: list[str] | None = None) -> list[Article]:
     terms = terms or []
     for article in articles:
-        freshness = _recency_score(article.published_at, recency_days)
+        freshness = recency_score(article.published_at, recency_days)
         date_known = freshness is not None
         relevance, fresh_w, credibility, corroboration_w, completeness = _weights(
             terms, intent, date_known)
@@ -135,11 +138,14 @@ def rank_search_rows(rows: list[dict], terms: list[str], recency_days: int = 7,
     """Score candidates before fetching, so budgets are spent on the best URLs."""
     scored: list[tuple[float, dict]] = []
     for row in rows:
-        relevance = _coverage(tokens(f"{row.get('title', '')} {row.get('snippet', '')}"), terms)
-        freshness = _recency_score(row.get("published_at"), recency_days)
-        score = (0.55 * relevance + 0.30 * source_score(row.get("url", ""))
+        relevance = coverage(tokens(f"{row.get('title', '')} {row.get('snippet', '')}"), terms)
+        freshness = recency_score(row.get("published_at"), recency_days)
+        # Google News rows point at news.google.com; score the real publisher so
+        # aggregator links do not look like low-quality sources of their own.
+        url = row.get("publisher_url") or row.get("url", "")
+        score = (0.55 * relevance + 0.30 * source_score(url)
                  + 0.15 * (freshness if freshness is not None else 0.25)
-                 + _preferred_boost(row.get("url", ""), preferred_domains))
+                 + _preferred_boost(url, preferred_domains))
         scored.append((score, row))
     scored.sort(key=lambda item: item[0], reverse=True)
     return [row for _score, row in scored]

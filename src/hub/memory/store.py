@@ -1,6 +1,12 @@
-"""Durable local conversation and explicit memory storage (SQLite + Markdown)."""
+"""Durable local conversation and explicit memory storage (SQLite + Markdown).
+
+Past turns are indexed with SQLite FTS5 (accent-insensitive), so "như hôm trước" can be
+answered by pulling back the few relevant lines instead of re-sending a whole history.
+SQLite builds without FTS5 fall back to a LIKE scan.
+"""
 from __future__ import annotations
 import os
+import re
 import sqlite3
 from pathlib import Path
 
@@ -29,6 +35,67 @@ class MemoryStore:
             db.execute("CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, thread_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, agent TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)")
             db.execute("CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, id)")
             db.execute("CREATE TABLE IF NOT EXISTS thread_state (thread_id TEXT PRIMARY KEY, active_project_root TEXT, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+        self.fts = self._init_fts()
+
+    def _init_fts(self) -> bool:
+        try:
+            with self._connect() as db:
+                exists = db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages_fts'").fetchone()
+                db.execute(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5("
+                    "content, content='messages', content_rowid='id', "
+                    "tokenize='unicode61 remove_diacritics 2')")
+                db.execute(
+                    "CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN "
+                    "INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content); END")
+                db.execute(
+                    "CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN "
+                    "INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.id, old.content); END")
+                if not exists:          # index turns saved before FTS existed
+                    db.execute("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')")
+            return True
+        except sqlite3.OperationalError:          # SQLite built without FTS5
+            return False
+
+    def search_history(self, query: str, limit: int = 5, thread_id: str | None = None,
+                       exclude_thread: str | None = None) -> list[dict]:
+        """Past messages that best match ``query`` (newest first among equal matches)."""
+        words = [w for w in re.findall(r"\w+", query or "") if len(w) >= 2][:12]
+        if not words:
+            return []
+        where, params = [], []
+        if thread_id:
+            where.append("m.thread_id = ?")
+            params.append(thread_id)
+        if exclude_thread:
+            where.append("m.thread_id != ?")
+            params.append(exclude_thread)
+        if self.fts:
+            match = " OR ".join('"' + w.replace('"', "") + '"' for w in words)
+            sql = ("SELECT m.id, m.thread_id, m.role, m.content, m.agent, m.created_at "
+                   "FROM messages_fts f JOIN messages m ON m.id = f.rowid "
+                   "WHERE messages_fts MATCH ?" + "".join(f" AND {w}" for w in where)
+                   + " ORDER BY bm25(messages_fts), m.id DESC LIMIT ?")
+            try:
+                with self._connect() as db:
+                    rows = db.execute(sql, [match, *params, limit]).fetchall()
+                return [self._hit(row) for row in rows]
+            except sqlite3.OperationalError:
+                pass
+        like = " OR ".join("m.content LIKE ?" for _ in words)
+        sql = ("SELECT m.id, m.thread_id, m.role, m.content, m.agent, m.created_at FROM messages m "
+               f"WHERE ({like})" + "".join(f" AND {w}" for w in where) + " ORDER BY m.id DESC LIMIT 200")
+        with self._connect() as db:
+            rows = db.execute(sql, [*(f"%{w}%" for w in words), *params]).fetchall()
+        folded = [w.casefold() for w in words]
+        rows.sort(key=lambda row: -sum(row[3].casefold().count(w) for w in folded))
+        return [self._hit(row) for row in rows[:limit]]
+
+    @staticmethod
+    def _hit(row) -> dict:
+        return {"id": row[0], "thread_id": row[1], "role": row[2], "content": row[3],
+                "agent": row[4], "created_at": row[5]}
 
     def set_active_project(self, thread_id: str, root: str | Path | None):
         """Remember the project a thread is working on (survives a CLI restart)."""
@@ -95,3 +162,105 @@ class MemoryStore:
             f.write(("\n" if path.stat().st_size else "") + f"- {note}\n")
         return path
 
+
+
+_RECALL_MARKERS = ("hôm trước", "lần trước", "hôm qua", "tuần trước", "như trước", "đã hỏi", "đã nói",
+                   "trước đó", "trước đây", "lúc trước", "last time", "earlier", "previously", "như cũ")
+
+
+_RECALL_STOP = {"như", "thế", "nào", "gì", "là", "của", "và", "cho", "tôi", "mình", "bạn", "đã", "có", "không",
+                "nói", "hỏi", "về", "cái", "đó", "này", "với", "được", "the", "what", "how", "was", "did"}
+
+
+def wants_recall(text: str) -> bool:
+    low = (text or "").casefold()
+    return any(marker in low for marker in _RECALL_MARKERS)
+
+
+def _excerpt(content: str, terms: set[str], width: int) -> str:
+    clean = " ".join((content or "").split())
+    if len(clean) <= width:
+        return clean
+    low = clean.casefold()
+    positions = [low.find(t) for t in terms if low.find(t) >= 0]
+    start = max(0, min(positions) - width // 4) if positions else 0
+    piece = clean[start:start + width]
+    return ("… " if start else "") + piece + (" …" if start + width < len(clean) else "")
+
+
+def recall_text(store: "MemoryStore", query: str, budget: int = 1200, limit: int = 4,
+                exclude_thread: str | None = None) -> str:
+    """Compact '[date] role: excerpt' lines for the past turns that match ``query``."""
+    query = (query or "").casefold()
+    for marker in _RECALL_MARKERS:          # "hôm trước" says *when*, not *what*: do not search for it
+        query = query.replace(marker, " ")
+    query = " ".join(w for w in re.findall(r"\w+", query) if w not in _RECALL_STOP)
+    hits = store.search_history(query, limit=limit, exclude_thread=exclude_thread)
+    if not hits:
+        return ""
+    terms = {w.casefold() for w in re.findall(r"\w+", query or "") if len(w) >= 3}
+    width = max(120, budget // max(1, len(hits)) - 40)
+    lines, used = [], 0
+    for hit in hits:
+        who = "bạn" if hit["role"] == "user" else (hit["agent"] or "hub")
+        line = f"[{(hit['created_at'] or '')[:10]}] {who}: {_excerpt(hit['content'], terms, width)}"
+        if used + len(line) > budget and lines:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    return "\n".join(lines)
+
+
+def recall_report(store: "MemoryStore", query: str, limit: int = 8, width: int = 220) -> str:
+    """Text for the /recall command: a local search, no LLM request."""
+    query = " ".join((query or "").split())
+    if not query:
+        return ("Cách dùng: /recall <từ khoá> — tìm trong các cuộc trò chuyện đã lưu "
+                "(chạy trên máy, không gọi LLM).")
+    hits = store.search_history(query, limit=limit)
+    if not hits:
+        return f"Không tìm thấy đoạn hội thoại nào khớp “{query}”."
+    terms = {w.casefold() for w in re.findall(r"\w+", query) if len(w) >= 3}
+    lines = [f"🔎 {len(hits)} đoạn khớp “{query}” (tìm cục bộ, 0 lần gọi LLM):"]
+    for hit in hits:
+        who = "bạn" if hit["role"] == "user" else (hit["agent"] or "hub")
+        lines.append(f"- [{(hit['created_at'] or '')[:16]}] {hit['thread_id']} · {who}: "
+                     f"{_excerpt(hit['content'], terms, width)}")
+    return "\n".join(lines)
+
+
+def _fold_terms(text: str) -> set[str]:
+    import re
+    import unicodedata
+    decomposed = unicodedata.normalize("NFD", text or "")
+    plain = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn").casefold()
+    return {word for word in re.findall(r"\w+", plain) if len(word) >= 3}
+
+
+def relevant_memory(text: str, query: str, budget: int = 1500) -> str:
+    """Only the memory entries that share words with the question (in original order).
+
+    Small memories are returned whole; larger ones are filtered so a 6 KB notes file does not
+    ride along with every question. Entries are '- bullet' lines or blank-line separated blocks.
+    """
+    text = (text or "").strip()
+    if not text or len(text) <= budget:
+        return text
+    entries: list[str] = []
+    for block in text.replace("\r\n", "\n").split("\n"):
+        if block.lstrip().startswith(("- ", "* ", "#")) or not entries:
+            entries.append(block)
+        elif block.strip():
+            entries[-1] += "\n" + block
+    terms = _fold_terms(query)
+    scored = [(len(terms & _fold_terms(entry)), index, entry) for index, entry in enumerate(entries)]
+    chosen: list[tuple[int, str]] = []
+    used = 0
+    for score, index, entry in sorted(scored, key=lambda item: (-item[0], -item[1])):
+        if score <= 0 and chosen:
+            break
+        if used + len(entry) + 1 > budget:
+            continue
+        chosen.append((index, entry))
+        used += len(entry) + 1
+    return "\n".join(entry for _, entry in sorted(chosen))

@@ -11,13 +11,13 @@ docs/ and examples/ disappear before src/.
 """
 from __future__ import annotations
 
-import fnmatch
 import json
 import os
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .privacy import is_private_path, is_secret_name
 from .project_files import iter_project_files
 
 DEFAULT_MAX_CHARS = 3000
@@ -39,13 +39,6 @@ _LOW_DIRS = {"tests", "test", "docs", "doc", "examples", "example", "samples",
              "benchmarks", "fixtures", "migrations", "assets", "static", "public",
              "vendor", "third_party", "scripts"}
 
-# Only names are filtered (contents are never read by this module).
-_SECRET_PATTERNS = (".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks",
-                    "*.keystore", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*",
-                    ".netrc", ".npmrc", ".pypirc", ".htpasswd", "credentials*",
-                    "*credentials*.json", "secrets*", "secret.*", "*secret*",
-                    "service-account*.json", "service_account*.json", "token.json",
-                    "*.kdbx", "*.tfvars", "*.tfstate")
 # Generated metadata that is never useful for navigation.
 _NOISE_DIR_SUFFIXES = (".egg-info", ".dist-info", ".ipynb_checkpoints")
 _NOISE_DIR_NAMES = {"__pycache__", "node_modules", "site-packages"}
@@ -68,10 +61,9 @@ def _budget(max_chars: int | None) -> int:
 
 
 def _is_noise(name: str) -> bool:
-    folded = name.casefold()
-    if folded.startswith("."):
+    if name.startswith("."):
         return True
-    return any(fnmatch.fnmatchcase(folded, pattern) for pattern in _SECRET_PATTERNS)
+    return is_secret_name(name)
 
 
 def _bucket(name: str) -> int:
@@ -91,7 +83,7 @@ def _scan(root: Path) -> tuple[list[str], bool]:
             rel = path.relative_to(root).as_posix()
         except ValueError:
             continue
-        if _is_noise(path.name):
+        if _is_noise(path.name) or is_private_path(rel, root):
             continue
         if any(part.endswith(_NOISE_DIR_SUFFIXES) or part in _NOISE_DIR_NAMES
                for part in Path(rel).parts[:-1]):

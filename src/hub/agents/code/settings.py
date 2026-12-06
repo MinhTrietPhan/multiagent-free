@@ -20,10 +20,11 @@ INT_BOUNDS = {
     "max_rounds": (1, 3),
     "explore_rounds": (0, 3),
     "max_tool_calls": (1, 200),
+    "max_llm_calls": (1, 30),
     "max_context_chars": (2_000, 200_000),
     "command_timeout": (10, 1800),
 }
-BOOL_FIELDS = {"auto_run_tests"}
+BOOL_FIELDS = {"auto_run_tests", "learn_skills"}
 
 
 @dataclass(frozen=True)
@@ -31,13 +32,15 @@ class CodeSettings:
     approval_mode: str = "approve"
     model_strategy: str = "hybrid"
     max_repair_attempts: int = 2
-    max_rounds: int = 3          # work rounds: after each applied patch the agent reviews and may continue/ask
-    explore_rounds: int = 2      # extra "which files should I read?" LLM rounds before proposing (0 = off)
+    max_rounds: int = 3          # work rounds: after each applied patch Python checks what is left and may continue/ask
+    explore_rounds: int = 1      # times the model may answer "need_files" (read more) before proposing (0 = off)
     max_tool_calls: int = 40
+    max_llm_calls: int = 6       # hard cap of Gemini requests for one /code task (free-tier friendly)
     max_context_chars: int = 24_000
     auto_run_tests: bool = True
     command_timeout: int = 300
     python_path: str = ""        # interpreter used for checks (empty = project .venv, else the hub's own Python)
+    learn_skills: bool = True    # after a successful run, write a recipe to <project>/.hub/skills/ (no LLM call)
 
 
 def settings_path() -> Path:

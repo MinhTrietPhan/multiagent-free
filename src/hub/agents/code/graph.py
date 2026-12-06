@@ -1,8 +1,8 @@
 """LangGraph workflow of the code agent (compiled subgraph, used directly as the AgentSpec node).
 
-entry -> resolve -> gather(+explore) -> propose -> validate -> approval -> execute(+review) -> report
-              ^______ repair loop ______|                                     |
-              ^______ next round (continue) ___________________________________|
+entry -> resolve -> gather -> propose -> validate -> approval -> execute(+python review) -> report
+              ^______ repair loop (slim context) _____|                       |
+              ^______ next round (remaining work) _____________________________|
               ^______ ask -> user answers -> next round ________________________|
 
 Why a subgraph: LangGraph re-runs an interrupted *node* from its first line on resume. As a plain
@@ -10,9 +10,15 @@ function that called Gemini before `interrupt()`, the agent would call Gemini ag
 approves and could apply a different patch than the one shown. Here `approval` and `ask` are their own
 nodes (deterministic, no LLM), so resume replays only them and the approved patch is the stored one.
 
-Autonomy: after each applied patch the review step looks for the related work that is still missing
-(registering a model, config, data loader...) and either continues, or asks the user one question.
-Every patch is still shown for approval (approve mode), and rounds/passes/tool calls are bounded.
+Free-tier budget: a typical task costs ONE Gemini call.
+* `gather` is pure Python: related files come from the import graph and symbol index, long files are
+  sliced by structure, learned recipes preload the files that mattered last time.
+* `propose` is the only routine LLM call. The model may answer `need_files` instead of edits
+  (bounded by explore_rounds), and states the work that is still `remaining`.
+* After a patch, Python decides: remaining work -> next round, a question -> ask the user, a new
+  definition nobody registers while its siblings are registered -> only then one review call.
+* Repairs send the failing output and the involved files sliced around the error lines, not the
+  whole project context again. `max_llm_calls` caps the requests of one task.
 """
 from __future__ import annotations
 
@@ -25,13 +31,14 @@ from langgraph.types import interrupt
 
 from ...memory.store import data_dir
 from ..qa.project import resolve_project_root
-from .prompts import Explore, Proposal, Review, build_explore_prompt, build_prompt, build_review_prompt
+from .explore import error_locations, files_in_notes, find_recipes, focus_terms, save_recipe, unregistered
+from .prompts import Proposal, Review, build_prompt, build_review_prompt
 from .report import parse_approval, render_approval_prompt, render_diff_page, render_report
-from .security import in_workspace
+from .security import in_workspace, normalize_rel
 from .settings import CodeSettings, handle_config_command, load_settings_checked
 from .state import CodeState
-from .tools import (ToolBudget, apply_changes, build_changes, build_context, classify_request,
-                    git_dirty_paths, git_stat, plan_checks, read_more, run_checks, summarize_failures)
+from .tools import (ToolBudget, apply_changes, build_changes, build_context, classify_request, display_command,
+                    extract_paths, git_dirty_paths, git_stat, plan_checks, read_more, run_checks, summarize_failures)
 
 MAX_DIFF_VIEWS = 8
 # One invocation of the graph is limited to 25 steps. Without a human pause (auto mode) a pass costs 5 nodes,
@@ -41,12 +48,17 @@ MAX_PASSES_APPROVE = 8
 STOP_WORDS = {"n", "no", "dừng", "dung", "stop", "thôi", "thoi", "kết thúc", "ket thuc", "0", "huỷ", "huy", "cancel"}
 RESET = {
     "request": "", "base_request": "", "round_goal": "", "kind": "", "project_root": "", "tool_calls": 0,
-    "repair_attempts": 0, "round": 1, "passes": 0, "context": "", "context_files": [], "touched": [],
-    "read_next": [], "summary_log": [], "next_action": "", "pending_question": "", "stopped": False,
+    "llm_calls": 0, "repair_attempts": 0, "round": 1, "passes": 0, "context": "", "context_files": [],
+    "touched": [], "read_next": [], "focus_lines": {}, "recipes": [], "findings": [], "learned": "",
+    "summary_log": [], "next_action": "", "pending_question": "", "stopped": False,
     "feedback": "", "model_key": "", "proposal": {}, "changes": [], "diff_text": "", "warnings": [],
     "checks_plan": [], "approved": False, "cancelled": False, "applied_all": [], "backup_dirs": [],
     "check_results": [], "need_repair": False, "last_errors": [], "notes": [], "done": False, "error": "",
 }
+
+
+class LLMBudgetExceeded(RuntimeError):
+    pass
 
 
 def _last_user_text(state) -> str:
@@ -61,10 +73,14 @@ def _settings(state) -> CodeSettings:
 
 
 def choose_model_key(strategy: str, attempt: int, kind: str, explicit_files: int) -> str:
-    """cheap -> "code"; strong -> "code_strong"; hybrid upgrades only when the task needs it."""
+    """cheap -> "code"; strong -> "code_strong"; hybrid upgrades only when the task needs it.
+
+    hybrid: refactor/debug requests, tasks touching >= 3 files, or the SECOND repair attempt
+    (the first repair usually only needs the error output, which the cheap model handles).
+    """
     if strategy == "strong":
         return "code_strong"
-    if strategy == "hybrid" and (attempt > 0 or kind in {"refactor", "debug"} or explicit_files >= 3):
+    if strategy == "hybrid" and (attempt >= 2 or kind in {"refactor", "debug"} or explicit_files >= 3):
         return "code_strong"
     return "code"
 
@@ -85,6 +101,10 @@ def _follow_up_request(state, goal: str, extra: str = "") -> str:
         parts.append(extra)
     parts.append(f"[Việc cần làm ở vòng {state.get('round', 1)}]\n{goal}")
     return "\n\n".join(parts)
+
+
+def _checks_ok(state) -> bool:
+    return all(r.get("ok") for r in state.get("check_results") or [])
 
 
 def build_code_graph(llm_factory=None, backup_root: Path | None = None):
@@ -117,9 +137,14 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None):
         if not in_workspace(root):
             return {"error": f"Project nằm ngoài HUB_WORKSPACE_ROOTS: {root}. Code Agent chỉ sửa code trong "
                              "các workspace đã khai báo (đặt HUB_WORKSPACE_ROOTS trong .env)."}
-        return {"project_root": str(root), "active_project_root": str(root)}
+        recipes = find_recipes(root, state["request"])
+        notes = list(state.get("notes", []))
+        if recipes:
+            notes.append("Dùng công thức đã học: " + ", ".join(r["name"] for r in recipes))
+        return {"project_root": str(root), "active_project_root": str(root), "recipes": recipes, "notes": notes}
 
     def gather(state: CodeState) -> dict:
+        """Pure Python: no LLM call. Repairs get a slim context focused on the failure."""
         update: dict = {}
         attempts = state.get("repair_attempts", 0)
         if state.get("need_repair"):
@@ -129,60 +154,73 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None):
         settings = _settings(state)
         root = Path(state["project_root"])
         budget = ToolBudget(settings.max_tool_calls, state.get("tool_calls", 0))
-        explore = settings.explore_rounds > 0 and not state.get("feedback")   # repairs reuse what is known
-        limit = int(settings.max_context_chars * (0.75 if explore else 1.0))
-        context, shown, notes = build_context(root, state["request"], state.get("touched", []), limit, budget,
-                                              extra=state.get("read_next", []))
-        if explore:
-            for _ in range(settings.explore_rounds):
-                if not budget.try_spend():
-                    break
-                try:
-                    wanted = ask_model("code", Explore, build_explore_prompt(state["request"], context)).read
-                except Exception as exc:  # exploring is optional: never fatal
-                    notes.append(f"Bỏ qua bước khám phá ({type(exc).__name__}).")
-                    break
-                wanted = [w for w in dict.fromkeys(wanted) if w not in shown][:4]
-                if not wanted:
-                    break
-                added, got = read_more(root, wanted, settings.max_context_chars - len(context), budget)
-                if not got:
-                    break
-                context += "\n\n" + added
-                shown += got
+        repair = bool(state.get("feedback"))
+        focus = {rel: set(lines) for rel, lines in (state.get("focus_lines") or {}).items()}
+        context, shown, notes = build_context(
+            root, state["request"], state.get("touched", []), settings.max_context_chars, budget,
+            extra=state.get("read_next", []), slim=repair, focus_lines=focus,
+            recipes=[] if repair else state.get("recipes", []))
         update.update({"context": context, "context_files": shown, "tool_calls": budget.used,
-                       "read_next": [], "notes": [*state.get("notes", []), *notes]})
+                       "read_next": [], "focus_lines": {}, "notes": [*state.get("notes", []), *notes]})
         return update
 
     def propose(state: CodeState) -> dict:
         settings = _settings(state)
+        root = Path(state["project_root"])
         budget = ToolBudget(settings.max_tool_calls, state.get("tool_calls", 0))
-        if not budget.try_spend():
-            return {"error": f"Vượt giới hạn max_tool_calls={settings.max_tool_calls}; dừng để tránh tốn token."}
         key = choose_model_key(settings.model_strategy, state.get("repair_attempts", 0),
                                state.get("kind", ""), len(state.get("context_files", [])))
-        prompt = build_prompt(state["request"], state.get("kind", ""), state.get("context", ""),
-                              state.get("feedback", ""), state.get("repair_attempts", 0))
-        try:
-            proposal = ask_model(key, Proposal, prompt)
-        except RuntimeError as exc:  # ModelRouter: quota / no model available
-            return {"error": f"Gemini không khả dụng: {exc}", "tool_calls": budget.used}
-        except Exception as exc:
-            return {"error": f"Không nhận được đề xuất hợp lệ từ Gemini ({type(exc).__name__}: {exc})",
-                    "tool_calls": budget.used}
-        return {"proposal": proposal.model_dump(), "model_key": key, "tool_calls": budget.used}
+        context = state.get("context", "")
+        shown = list(state.get("context_files", []))
+        llm_calls = state.get("llm_calls", 0)
+        reads = 0
+        while True:
+            if llm_calls >= settings.max_llm_calls:
+                return {"error": f"Đã dùng hết max_llm_calls={settings.max_llm_calls} lần gọi Gemini cho tác vụ này; "
+                                 "dừng để giữ quota (đổi bằng /code config max_llm_calls <số>).",
+                        "tool_calls": budget.used, "llm_calls": llm_calls}
+            if not budget.try_spend():
+                return {"error": f"Vượt giới hạn max_tool_calls={settings.max_tool_calls}; dừng để tránh tốn token.",
+                        "llm_calls": llm_calls}
+            prompt = build_prompt(state["request"], state.get("kind", ""), context,
+                                  state.get("feedback", ""), state.get("repair_attempts", 0))
+            llm_calls += 1
+            try:
+                proposal = ask_model(key, Proposal, prompt)
+            except RuntimeError as exc:  # ModelRouter: quota / no model available
+                return {"error": f"Gemini không khả dụng: {exc}", "tool_calls": budget.used, "llm_calls": llm_calls}
+            except Exception as exc:
+                return {"error": f"Không nhận được đề xuất hợp lệ từ Gemini ({type(exc).__name__}: {exc})",
+                        "tool_calls": budget.used, "llm_calls": llm_calls}
+            wanted = [normalize_rel(w) for w in dict.fromkeys(proposal.need_files or []) if w][:4]
+            wanted = [w for w in wanted if w not in shown]
+            if proposal.edits or not wanted or reads >= settings.explore_rounds:
+                break
+            room = max(6000, int(settings.max_context_chars * 1.3) - len(context))
+            added, got = read_more(root, wanted, room, budget, focus_terms(state["request"]))
+            if not got:
+                break
+            context += "\n\n" + added
+            shown += got
+            reads += 1
+        return {"proposal": proposal.model_dump(), "model_key": key, "tool_calls": budget.used,
+                "llm_calls": llm_calls, "context": context, "context_files": shown}
 
     def validate(state: CodeState) -> dict:
         proposal = state.get("proposal") or {}
         edits = proposal.get("edits") or []
         if not edits:
             reason = proposal.get("analysis") or "Gemini không đề xuất chỉnh sửa nào."
+            if proposal.get("need_files"):
+                reason += f" (vẫn muốn đọc thêm: {', '.join(proposal['need_files'][:4])})"
             return {"error": f"Không có chỉnh sửa để áp dụng. {reason}"}
         root = Path(state["project_root"])
         changes, errors, warnings = build_changes(root, edits)
         if errors:
             feedback = "Patch bị Python từ chối:\n" + "\n".join(f"- {e}" for e in errors)
-            return {"need_repair": True, "feedback": feedback, "last_errors": errors, "changes": []}
+            involved = [normalize_rel(e.get("path", "")) for e in edits if e.get("path")]
+            return {"need_repair": True, "feedback": feedback, "last_errors": errors, "changes": [],
+                    "read_next": list(dict.fromkeys(involved))[:6]}
         settings = _settings(state)
         budget = ToolBudget(settings.max_tool_calls, state.get("tool_calls", 0))
         if budget.try_spend():
@@ -210,31 +248,56 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None):
             break
         return {"approved": False, "cancelled": True}
 
-    def review(state: CodeState, settings: CodeSettings, budget: ToolBudget, update: dict) -> None:
-        """Look for related work still missing; sets update['next_action'] and the next round's request."""
+    def continue_with(state, update: dict, goal: str, read: list[str]) -> None:
+        next_round = state.get("round", 1) + 1
+        update.update({"next_action": "continue", "round": next_round, "repair_attempts": 0, "feedback": "",
+                       "read_next": read[:4], "round_goal": goal[:400]})
+        update["request"] = _follow_up_request({**state, **update}, goal)
+
+    def plan_next(state: CodeState, settings: CodeSettings, budget: ToolBudget, update: dict) -> None:
+        """Decide the next step after a successful patch. Python first; one LLM review only when needed."""
         if state.get("round", 1) >= settings.max_rounds or state.get("passes", 0) >= _pass_cap(settings):
             return
-        if not budget.try_spend():
+        root = Path(state["project_root"])
+        proposal = state.get("proposal") or {}
+        remaining = [r.strip() for r in proposal.get("remaining") or [] if str(r).strip()]
+        question = str(proposal.get("question") or "").strip()
+        if remaining:          # the model already said what is left: no review call needed
+            goal = "; ".join(remaining[:3])
+            continue_with(state, update, goal, extract_paths(root, goal))
             return
+        if question:
+            update.update({"next_action": "ask", "pending_question": question[:600]})
+            return
+        findings = unregistered(root, state.get("changes") or [])
+        update["findings"] = findings
+        if not findings:
+            return
+        llm_calls = update.get("llm_calls", state.get("llm_calls", 0))
+        if llm_calls >= settings.max_llm_calls or not budget.try_spend():
+            return
+        files = files_in_notes(findings, root)
+        symbols = [s for c in state.get("changes") or [] for s in [*c.get("added_symbols", []), *c.get("siblings", [])[:6]]]
+        review_context, _ = read_more(root, files, 8000, budget, [s.casefold() for s in symbols])
         checks = "\n".join(f"[{'bỏ qua' if c.get('skipped') else ('OK' if c['ok'] else 'LỖI')}] {c['cmd']}"
                            for c in update.get("check_results", [])) or "(không chạy kiểm tra)"
-        summary = (state.get("proposal") or {}).get("analysis", "")[:300]
-        prompt = build_review_prompt(state["base_request"], summary, state.get("diff_text", "")[:6000], checks,
-                                     state.get("context", ""))
+        summary = (proposal.get("analysis") or "")[:300]
+        prompt = build_review_prompt(state["base_request"], summary, state.get("diff_text", "")[:5000], checks,
+                                     review_context, findings)
+        update["llm_calls"] = llm_calls + 1
         try:
             result = ask_model("code", Review, prompt)
         except Exception as exc:  # review is optional: never fatal
             update["notes"] = [*update.get("notes", state.get("notes", [])), f"Bỏ qua bước rà soát ({type(exc).__name__})."]
             return
         update["summary_log"][-1]["summary"] = (result.summary or summary or "đã áp dụng patch")[:200]
-        read = [r for r in result.read if r][:4]
-        next_round = state.get("round", 1) + 1
+        read = [r for r in result.read if r][:4] or files
         if result.status == "continue" and result.next_task.strip():
-            update.update({"next_action": "continue", "round": next_round, "repair_attempts": 0, "feedback": "",
-                           "read_next": read, "round_goal": result.next_task.strip()[:400]})
-            update["request"] = _follow_up_request({**state, **update}, result.next_task.strip())
+            continue_with(state, update, result.next_task.strip(), read)
         elif result.status == "ask" and result.question.strip():
             update.update({"next_action": "ask", "pending_question": result.question.strip()[:600], "read_next": read})
+        else:
+            update["findings"] = []          # the model judged them intentional
 
     def execute(state: CodeState) -> dict:
         settings = _settings(state)
@@ -258,7 +321,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None):
         update = {"applied_all": list(merged.values()), "tool_calls": budget.used, "summary_log": log,
                   "touched": list(dict.fromkeys([*state.get("touched", []), *merged])),
                   "backup_dirs": [*state.get("backup_dirs", []), *([result.backup_dir] if result.backup_dir else [])],
-                  "approved": False, "check_results": [], "need_repair": False, "next_action": ""}
+                  "approved": False, "check_results": [], "need_repair": False, "next_action": "", "findings": []}
         if settings.auto_run_tests:
             checks = run_checks(root, state.get("checks_plan") or plan_checks(root, [i["path"] for i in result.applied],
                                                                               settings.python_path),
@@ -266,11 +329,14 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None):
             update["check_results"] = checks
             update["tool_calls"] = budget.used
             if any(not c["ok"] for c in checks):
-                update.update({"need_repair": True, "feedback": "Kiểm tra thất bại sau khi áp dụng patch:\n"
-                                                               + summarize_failures(checks),
-                               "last_errors": ["Kiểm tra thất bại"]})
+                failures = summarize_failures(checks)
+                locations = error_locations(root, failures)
+                update.update({"need_repair": True, "feedback": "Kiểm tra thất bại sau khi áp dụng patch:\n" + failures,
+                               "last_errors": ["Kiểm tra thất bại"],
+                               "focus_lines": {rel: sorted(lines) for rel, lines in locations.items()},
+                               "read_next": list(locations)[:6]})
                 return update
-        review(state, settings, budget, update)
+        plan_next(state, settings, budget, update)
         update["tool_calls"] = budget.used
         return update
 
@@ -288,8 +354,19 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None):
 
     def report(state: CodeState) -> dict:
         root = state.get("project_root")
-        stat = git_stat(Path(root), [a["path"] for a in state.get("applied_all", [])]) if root else None
-        update: dict = {"done": True, "messages": [AIMessage(content=render_report(state, stat), name="code")]}
+        update: dict = {"done": True}
+        applied = state.get("applied_all") or []
+        succeeded = (applied and not state.get("error") and not state.get("need_repair")
+                     and not state.get("cancelled") and _checks_ok(state))
+        if root and succeeded and (state.get("settings") or {}).get("learn_skills", True):
+            path = save_recipe(Path(root), state.get("base_request", ""), state.get("kind", ""),
+                               [a["path"] for a in applied],
+                               [display_command(c) for c in state.get("checks_plan") or []],
+                               state.get("summary_log") or [], files_in_notes(state.get("findings") or [], Path(root)))
+            if path:
+                update["learned"] = Path(path).relative_to(Path(root)).as_posix()
+        stat = git_stat(Path(root), [a["path"] for a in applied]) if root else None
+        update["messages"] = [AIMessage(content=render_report({**state, **update}, stat), name="code")]
         if root:
             update["active_project_root"] = root
         return update
@@ -298,7 +375,8 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None):
     def can_repair(state) -> bool:
         settings = _settings(state)
         return (state.get("repair_attempts", 0) < settings.max_repair_attempts
-                and state.get("passes", 0) < _pass_cap(settings))
+                and state.get("passes", 0) < _pass_cap(settings)
+                and state.get("llm_calls", 0) < settings.max_llm_calls)
 
     def after_entry(state):
         return END if state.get("done") else "resolve"
@@ -349,4 +427,3 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None):
     g.add_conditional_edges("ask", after_ask, {"report": "report", "gather": "gather"})
     g.add_edge("report", END)
     return g.compile()
-
