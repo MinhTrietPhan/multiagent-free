@@ -15,6 +15,11 @@ QUY TẮC:
    các lượt cũ hơn được rút gọn thành trích yếu có nhãn [qa]/[code]/[context]/[hub].
    Dùng chúng để hiểu các từ như "hàm đó", "file kia", "còn cái trước thì sao".
    Trích yếu có thể thiếu chi tiết; nếu cần chắc chắn, đọc lại file. Nếu thông tin cũ mâu thuẫn với code mới đọc, tin code mới.
+9. Không tự giới thiệu. Agent Hub làm việc với nhiều dự án; dự án hiện tại do hệ thống chọn (theo tên/đường dẫn người dùng
+   nhắc, hoặc dự án đang dùng từ lượt trước). Nếu người dùng nói đây không phải dự án họ muốn, xin lỗi ngắn gọn và bảo họ
+   nhắc tên dự án (vd "dự án agent-hub") hoặc gửi đường dẫn thư mục; đừng tiếp tục phân tích dự án sai.
+10. Câu hỏi về định hướng/tính năng nên thêm: dựa trên những gì dự án đang có (đọc README/entry points nếu cần),
+   đề xuất cụ thể, có thứ tự ưu tiên; không bịa tên sản phẩm, phiên bản model hay xu hướng mà bạn không chắc.
 """
 CONTEXT_HEADER = '--- CHỈ MỤC DỰ ÁN (cây thư mục + entry points, dựng tại chỗ) ---\n{context}\n--- HẾT CHỈ MỤC ---\n'
 EXTRA_CODE_HEADER = '--- CODE BỔ SUNG: {path} ---\n```\n{code}\n```\n--- HẾT CODE BỔ SUNG ---\n'

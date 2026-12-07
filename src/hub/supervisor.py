@@ -10,6 +10,7 @@ import re
 from pydantic import BaseModel, Field
 from .agents.base import AgentSpec
 from .model_router import get_llm, TRACKER
+from .progress import report
 
 PROMPT = """Bạn là bộ điều phối của Agent Hub.
 Chọn agent phù hợp nhất. Chỉ giao nhiều agent khi yêu cầu thực sự có các phần việc độc lập;
@@ -48,6 +49,7 @@ _CODE_NOUNS = (
     "lỗi", "bug", "code", "source", "script", "decorator", "biến", "tham số", "argument", "import",
 )
 _CODE_FILE = re.compile(r"\b[\w/.-]+\.(?:py|js|ts|tsx|jsx|go|rs|java|kt|cs|cpp|c|h|rb|php|sql|toml|ya?ml|json)\b")
+_URL = re.compile(r"https?://\S+", re.IGNORECASE)
 _SEARCH_PREFIXES = ("tìm hàm", "tìm class", "tìm chỗ", "tìm nơi", "tìm file", "tìm chuỗi", "find ", "where is ")
 _FOLLOW_UPS = {"tiếp", "tiếp tục", "làm tiếp", "sửa tiếp", "thêm nữa", "continue", "go on", "tiếp đi",
                "làm tiếp đi", "ok tiếp", "tiếp tục đi"}
@@ -69,8 +71,8 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None)
     if text.rstrip(" .!") in _FOLLOW_UPS and last_agent in names:
         return last_agent
     kinds: set[str] = set()
-    if "research" in names and _has(text, _RESEARCH_MARKERS):
-        kinds.add("research")
+    if "research" in names and (_has(text, _RESEARCH_MARKERS) or _URL.search(text)):
+        kinds.add("research")           # a pasted link is read and summarized by the research agent
     if "search" in names and text.startswith(_SEARCH_PREFIXES):
         kinds.add("search")
     code_like = _has(text, _CODE_NOUNS) or bool(_CODE_FILE.search(text))
@@ -127,6 +129,7 @@ def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
             if chosen:
                 return {"next": chosen, "delegated": []}
         prompt = PROMPT.format(catalog=catalog, request=request, default=names[0])
+        report("Đang chọn agent phù hợp…")
         try:
             router = llm_factory("supervisor")
         except TypeError:  # backward compatibility for injected test/custom factories

@@ -5,6 +5,7 @@ description = "Multi-agent hub (LangGraph supervisor + Gemini) with a repo-conte
 requires-python = ">=3.11"
 dependencies = [
   "langgraph>=0.2",
+  "langgraph-checkpoint-sqlite>=2",   # durable checkpoints: pending approvals survive restarts
   "langchain-core",
   "langchain-google-genai",
   "python-dotenv",
@@ -18,6 +19,7 @@ mcp = ["langchain-mcp-adapters"]
 research = ["ddgs>=9.0", "requests>=2.31", "trafilatura>=2.0", "beautifulsoup4>=4.12"]
 research-browser = ["playwright>=1.45"]  # Optional JS-rendered page fallback
 telegram = ["python-telegram-bot>=21,<23"]
+docs = ["pypdf>=4", "python-docx>=1.1"]   # /doc and Telegram file questions (PDF, DOCX)
 
 [project.scripts]
 hub = "hub.cli:main"                                # chat with the multi-agent hub

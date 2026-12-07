@@ -11,8 +11,9 @@ import re
 from pathlib import Path
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from ...model_router import get_llm
+from ...progress import report as progress
 from .prompts import SYSTEM_PROMPT, CONTEXT_HEADER, EXTRA_CODE_HEADER, NEED_MORE_CODE_INSTRUCTION
-from .project import resolve_project_root
+from .project import resolve_project
 from .history import history_messages
 from ...memory import MemoryStore
 from ...memory.store import recall_text, relevant_memory, wants_recall
@@ -125,15 +126,18 @@ def qa_node(state) -> dict:
 
     # Its embedded root wins; otherwise its parent directory is treated as the project root.
     project_root = context_path.parent.resolve() if context_path else None
+    project_source = "context"
     if project_root is None:
         try:
-            project_root = resolve_project_root(state, question, allow_interrupt=not state.get("_parallel_execution", False))
+            project_root, project_source = resolve_project(
+                state, question, allow_interrupt=not state.get("_parallel_execution", False))
         except InterruptedError:
             return {"messages": [AIMessage("Đã huỷ chọn dự án.", name=QA_NAME)]}
         except FileNotFoundError as exc:
             return {"messages": [AIMessage(f"⚠️ {exc}", name=QA_NAME)]}
 
     if context_text is None:
+        progress("Dựng chỉ mục dự án…")
         # Navigation index only: tree, entry points, counts. No file is created or read.
         context_text = build_mini_map(project_root)
 
@@ -195,6 +199,7 @@ def qa_node(state) -> dict:
             break
 
         reads += 1
+        progress(f"Đọc thêm code ({reads}/{MAX_EXTRA_READS})…")
         if need.get("search"):
             label = f"search::{need['search']}"
             extra = tool_registry.execute(
@@ -237,6 +242,9 @@ def qa_node(state) -> dict:
     else:
         sources = "🗂️ Chỉ mục dự án: dựng trực tiếp từ source (không dùng file PROJECT_CONTEXT)"
     sources = f"{sources}\n📂 Project: `{project_root}`"
+    if project_source == "active":
+        # Chosen from an earlier turn, not from this message: say so, and how to switch.
+        sources += " (dự án đang chọn từ trước; muốn đổi thì nhắc tên dự án, vd \"dự án agent-hub\", hoặc gửi đường dẫn)"
     if extra_labels:
         sources += f"\ncode bổ sung đã đọc: {', '.join(extra_labels)}"
 

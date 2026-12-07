@@ -25,6 +25,7 @@ from functools import lru_cache
 from .config import MODEL_POOL
 from .llm import get_llm_models
 from .privacy import Redactor
+from .progress import detail as progress_detail
 from .usage import (LIMITER, TTLCache, UsageLedger, cache_key, estimate_tokens, llm_cache_ttl, log_egress,
                     max_wait_seconds, seconds_until_quota_reset)
 
@@ -303,6 +304,7 @@ class ModelRouter:
                 return redactor.restore_obj(hit)
 
         errors = []
+        attempted = False
         for model in self.models:
             model_name = model.model
             if self.tracker.is_cooling(model_name):
@@ -316,7 +318,11 @@ class ModelRouter:
                     f"{model_name}: cần chờ {wait:.0f}s cho RPM/TPM (> HUB_RATE_MAX_WAIT) → chuyển model kế tiếp")
                 continue
             if wait > 0:
+                progress_detail(f"chờ lượt RPM/TPM của {model_name} ~{wait:.0f}s")
                 time.sleep(wait)
+            progress_detail(f"đổi sang {model_name}, chờ Gemini" if attempted
+                            else f"chờ Gemini ({model_name})")
+            attempted = True
             try:
                 logger.info('Trying model: %s', model_name)
                 result, usage = self._call(model, safe_input, structured_schema, **kwargs)

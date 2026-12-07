@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import difflib
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -16,6 +17,7 @@ from pathlib import Path
 
 from ...project_files import iter_project_files
 from ...privacy import has_placeholder
+from ...progress import report as progress
 from ..context.tools.pyparse import analyze
 from .explore import focus_terms, related_files, slice_python, slice_text, top_symbols
 from .security import PathDenied, check_read, check_write, is_allowed_command, is_private_path, normalize_rel
@@ -624,8 +626,26 @@ def _atomic_write(target: Path, data: bytes) -> None:
     os.replace(tmp, target)
 
 
-def apply_changes(root: Path, changes: list[dict], backup_root: Path) -> ApplyResult:
-    """All-or-nothing: verify nothing changed since validation, back up originals, write, roll back on error."""
+MANIFEST = ".hub-undo-manifest.json"   # unusual name: never collides with a backed-up project file
+
+
+def _write_manifest(backup_dir: Path, root: Path, written: list[tuple[dict, Path]], note: str) -> None:
+    """What /undo needs: which files changed, how, and their hash right after the change."""
+    data = {
+        "root": str(root), "created": datetime.now().isoformat(timespec="seconds"), "note": " ".join(note.split())[:300],
+        "changes": [{"path": change["path"], "action": change["action"], "after_sha256": _sha256(target)}
+                    for change, target in written],
+    }
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    (backup_dir / MANIFEST).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def apply_changes(root: Path, changes: list[dict], backup_root: Path, note: str = "") -> ApplyResult:
+    """All-or-nothing: verify nothing changed since validation, back up originals, write, roll back on error.
+
+    Every successful apply leaves ``<backup_root>/<time>/.hub-undo-manifest.json`` (plus copies of the modified
+    originals), so ``/undo`` can restore modified files and remove created ones later.
+    """
     root = Path(root).resolve()
     targets: list[tuple[dict, Path]] = []
     for change in changes:
@@ -667,12 +687,19 @@ def apply_changes(root: Path, changes: list[dict], backup_root: Path) -> ApplyRe
         return ApplyResult(False, f"Ghi file thất bại, đã hoàn tác: {type(exc).__name__}: {exc}")
     applied = [{"path": c["path"], "action": c["action"], "added": c["added"], "removed": c["removed"]}
                for c, _ in written]
+    try:
+        _write_manifest(backup_dir, root, written, note)
+    except OSError:          # the change itself succeeded; only /undo loses this entry
+        pass
     return ApplyResult(True, applied=applied, backup_dir=str(backup_dir) if backup_dir.exists() else "")
 
 
 # --------------------------------------------------------------------------- git (read-only)
+GIT_READ_ONLY = {"diff", "rev-parse", "ls-files"}
+
+
 def _git(root: Path, args: list[str], timeout: int = 20) -> str | None:
-    if not args or args[0] not in {"diff", "rev-parse"}:
+    if not args or args[0] not in GIT_READ_ONLY:
         raise ValueError(f"git subcommand không nằm trong allowlist: {args[:1]}")
     try:
         done = subprocess.run(["git", "-C", str(root), "--no-pager", *args], capture_output=True, text=True,
@@ -796,6 +823,7 @@ def run_checks(root: Path, commands: list[list[str]], timeout: int, budget: Tool
         if not budget.try_spend():
             results.append({"cmd": label, "ok": True, "skipped": True, "output": "Bỏ qua: đạt giới hạn tool calls."})
             break
+        progress(f"Chạy kiểm tra: {label}")
         try:
             done = subprocess.run(argv, cwd=root, capture_output=True, text=True, timeout=timeout,
                                   env=_clean_env(), encoding="utf-8", errors="replace")

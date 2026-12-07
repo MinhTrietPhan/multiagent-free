@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from pathlib import Path
 
 from langgraph.types import interrupt
@@ -20,6 +21,8 @@ _PROJECT_MARKERS = {
     "Gemfile", "mix.exs", "*.sln",
 }
 _MAX_PROJECTS = 300
+_SCAN_TTL = 30.0          # seconds a workspace scan is reused (it now runs for every question)
+_SCANS: dict[tuple, tuple[float, list[Path]]] = {}
 
 
 def _is_project_dir(path: Path) -> bool:
@@ -72,6 +75,11 @@ def discover_projects(roots: list[Path] | None = None) -> list[Path]:
     except ValueError:
         max_depth = 4
 
+    key = (tuple(str(r) for r in roots), max_depth)
+    cached = _SCANS.get(key)
+    if cached and time.monotonic() - cached[0] < _SCAN_TTL and all(p.is_dir() for p in cached[1]):
+        return list(cached[1])
+
     for root in roots:
         if _is_project_dir(root):
             found[str(root).casefold()] = root
@@ -94,7 +102,9 @@ def discover_projects(roots: list[Path] | None = None) -> list[Path]:
         if len(found) >= _MAX_PROJECTS:
             break
 
-    return sorted(found.values(), key=lambda p: str(p).casefold())
+    result = sorted(found.values(), key=lambda p: str(p).casefold())
+    _SCANS[key] = (time.monotonic(), result)
+    return list(result)
 
 
 def _extract_explicit_path(text: str) -> tuple[str, Path] | None:
@@ -120,22 +130,45 @@ def _extract_explicit_path(text: str) -> tuple[str, Path] | None:
     return None
 
 
+_DEICTIC = ("này", "kia", "đó", "hiện tại", "hiện giờ", "của tôi", "của mình", "tôi", "mình", "đang mở",
+            "đang làm", "this", "current")
+# Words that end a project name inside a sentence: "dự án agent hub cần thêm gì" -> "agent hub".
+_HINT_STOP = re.compile(
+    r"\s+(?:của tôi|của mình|này|kia|hiện tại|đó|trong|với|thì|là|đang|cần|có|nên|bị|được|để|gì|như|thế|"
+    r"nào|sao|nè|ơi|à|hả|nhé|nha|và|ra|làm|giúp|cho|ở|tại|về|đi|tìm|xem|sửa|thêm|viết|chạy|tạo|giải thích|"
+    r"phân tích|hàm|file|class)\b",
+    re.IGNORECASE,
+)
+_CURRENT = re.compile(r"\b(?:dự\s+án|project|repo)\s+(?:này|hiện tại|của tôi|của mình|đang mở)\b|\bthis\s+(?:project|repo)\b",
+                      re.IGNORECASE)
+_CANCEL = {"0", "q", "quit", "cancel", "hủy", "huỷ", "thôi", "bỏ qua"}
+_ANSWER_PREFIX = re.compile(r"^(?:dự\s+án|project|repo|thư\s+mục|folder)\s*[:\-]?\s*", re.IGNORECASE)
+# Single-word folder names that are too common to count as "the user named this project".
+_GENERIC_NAMES = {"python", "project", "projects", "source", "server", "client", "models", "scripts", "utils",
+                  "tests", "notebooks", "frontend", "backend", "data", "demo", "docs", "train", "model", "agent"}
+_MAX_ASK_ATTEMPTS = 3
+
+
+def _is_deictic(hint: str) -> bool:
+    folded = hint.casefold()
+    return any(folded == word or folded.startswith(word + " ") for word in _DEICTIC)
+
+
 def _extract_project_hint(text: str) -> str | None:
+    """'dự án agent hub cần thêm gì' -> 'agent hub'; 'dự án này ...' -> None (= the current project)."""
     match = re.search(
-        r"\b(?:project|repo(?:sitory)?|dự\s+án)\s+(?:là\s+)?[\"'`]?([\w .-]{2,80})",
+        r"\b(?:project|repo(?:sitory)?|dự\s+án)\s+(?:là\s+|tên\s+(?:là\s+)?)?[\"'`]?([\w .-]{2,80})",
         text,
         re.IGNORECASE,
     )
     if not match:
         return None
     hint = match.group(1).strip().strip(" .,:;!?\"'`")
-    hint = re.split(
-        r"\s+(?:của tôi|này|kia|hiện tại|đó|trong|với|thì|là|đang)\b",
-        hint,
-        maxsplit=1,
-        flags=re.IGNORECASE,
-    )[0].strip()
-    if hint.casefold() in {"của tôi", "này", "kia", "hiện tại", "đó", "tôi", "root", "code", "project", "repo"}:
+    if not hint or _is_deictic(hint):
+        return None
+    hint = _HINT_STOP.split(hint, maxsplit=1)[0].strip(" .,:;!?\"'`")
+    hint = " ".join(hint.split()[:4])
+    if hint.casefold() in {"root", "code", "project", "repo", "khác", "mới"}:
         return None
     return hint or None
 
@@ -154,74 +187,160 @@ def _match_projects(hint: str, projects: list[Path]) -> list[Path]:
     ]
 
 
+def _name_pattern(name: str) -> re.Pattern | None:
+    """'agent-hub' / 'AgentHub' / 'Bearing_GAF_HybridDL' -> regex that also matches 'agent hub', 'agenthub'."""
+    tokens = [t.casefold() for t in re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", name)]
+    if not tokens:
+        return None
+    if len(tokens) == 1 and (len(tokens[0]) < 5 or tokens[0] in _GENERIC_NAMES):
+        return None
+    if sum(map(len, tokens)) < 4:
+        return None
+    return re.compile(r"(?<!\w)" + r"[\s_.\-]*".join(map(re.escape, tokens)) + r"(?!\w)")
+
+
+def mentioned_projects(text: str, projects: list[Path]) -> list[Path]:
+    """Projects whose folder name appears in the message ('agent hub nè' -> agent-hub)."""
+    folded = (text or "").casefold()
+    patterns = {}
+    for project in projects:
+        pattern = _name_pattern(project.name)
+        if pattern and pattern.search(folded):
+            patterns[project] = pattern
+    # 'hub-core' inside 'agent-hub-core': keep the longest name only.
+    return [p for p, pattern in patterns.items()
+            if not any(q != p and len(q.name) > len(p.name) and pattern.search(q.name.casefold()) for q in patterns)]
+
+
+def _answer_to_path(answer: str, candidates: list[Path]) -> Path | None:
+    """Understand '2', 'agent hub', 'dự án .', 'D:\\code\\x' as an answer to a project question."""
+    value = answer.strip().strip("\"'`")
+    stripped = _ANSWER_PREFIX.sub("", value).strip().strip("\"'`")
+    value = stripped or value
+    if not value:
+        return None
+    if value.isdigit() and candidates and 1 <= int(value) <= len(candidates):
+        return candidates[int(value) - 1]
+    path = Path(value).expanduser()
+    try:
+        if path.is_dir():
+            return path.resolve()
+    except OSError:
+        pass
+    pool = candidates or discover_projects()
+    matches = mentioned_projects(value, pool) or _match_projects(value, pool)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _ask(prompt: str, candidates: list[Path]) -> Path:
+    """Ask until the answer names a project (a few attempts); '0' cancels."""
+    answer = ""
+    for _ in range(_MAX_ASK_ATTEMPTS):
+        answer = str(interrupt(prompt)).strip()
+        if answer.strip("\"'`").casefold() in _CANCEL:
+            raise InterruptedError("Người dùng đã huỷ chọn dự án.")
+        chosen = _answer_to_path(answer, candidates)
+        if chosen is not None:
+            return chosen
+        prompt = (f"Không hiểu `{answer}` là dự án nào. Nhập số trong danh sách, tên dự án, đường dẫn đầy đủ "
+                  r"(vd D:\Projects\abc) hoặc `.` cho thư mục hiện tại; 0 để huỷ:")
+    raise FileNotFoundError(f"Không tìm thấy thư mục dự án: {answer}")
+
+
+def _project_list(projects: list[Path], limit: int = 10) -> list[str]:
+    lines = [f"{i}. {path.name} — {path}" for i, path in enumerate(projects[:limit], 1)]
+    if len(projects) > limit:
+        lines.append(f"… và {len(projects) - limit} dự án khác (nhập tên hoặc đường dẫn)")
+    return lines
+
+
 def _ask_for_path(reason: str = "", *, allow_interrupt: bool = True) -> Path:
     if not allow_interrupt:
         raise FileNotFoundError(
             reason or "Chưa xác định được project root; cần chọn dự án trước khi chạy song song."
         )
-    prompt = (
-        (reason + "\n\n") if reason else ""
-    ) + "Không xác định được dự án trong HUB_WORKSPACE_ROOTS. Nhập đường dẫn thư mục dự án (0 để huỷ):"
-    answer = str(interrupt(prompt)).strip().strip('"').strip("'")
-    if answer.casefold() in {"0", "q", "quit", "cancel", "hủy", "huỷ"}:
-        raise InterruptedError("Người dùng đã huỷ chọn dự án.")
-    path = Path(answer).expanduser()
-    if not path.is_dir():
-        raise FileNotFoundError(f"Không tìm thấy thư mục dự án: {answer}")
-    return path.resolve()
+    projects = discover_projects()
+    lines = [reason, ""] if reason else []
+    if projects:
+        lines.append("Các dự án trong workspace:")
+        lines += _project_list(projects)
+        lines.append("Nhập số, tên dự án, đường dẫn thư mục hoặc `.` (thư mục hiện tại); 0 để huỷ:")
+    else:
+        lines.append("Không tìm thấy dự án nào trong HUB_WORKSPACE_ROOTS. Nhập đường dẫn thư mục dự án (0 để huỷ):")
+    return _ask("\n".join(lines), projects[:10])
 
 
 def _choose_project(candidates: list[Path], *, allow_interrupt: bool = True) -> Path:
-    lines = ["Tìm thấy nhiều dự án phù hợp. Chọn số dự án cần phân tích:"]
-    lines.extend(f"{i}. {path}" for i, path in enumerate(candidates, 1))
-    lines.append("Hoặc nhập đường dẫn khác; 0 để huỷ.")
     if not allow_interrupt:
         raise FileNotFoundError("Có nhiều dự án phù hợp; hãy chọn project root trước khi yêu cầu phối hợp agent.")
-    answer = str(interrupt("\n".join(lines))).strip().strip('"').strip("'")
-    if answer.casefold() in {"0", "q", "quit", "cancel", "hủy", "huỷ"}:
-        raise InterruptedError("Người dùng đã huỷ chọn dự án.")
-    if answer.isdigit() and 1 <= int(answer) <= len(candidates):
-        return candidates[int(answer) - 1]
-    path = Path(answer).expanduser()
-    if path.is_dir():
-        return path.resolve()
-    matches = _match_projects(answer, candidates)
-    if len(matches) == 1:
-        return matches[0]
-    raise FileNotFoundError(f"Lựa chọn không hợp lệ: {answer}")
+    lines = ["Tìm thấy nhiều dự án phù hợp. Chọn dự án cần làm việc:"]
+    lines += _project_list(candidates, limit=len(candidates))
+    lines.append("Nhập số, tên dự án hoặc đường dẫn khác; 0 để huỷ.")
+    return _ask("\n".join(lines), candidates)
 
 
-def resolve_project_root(state: dict, question: str, *, allow_interrupt: bool = True) -> Path:
-    """Resolve explicit path/name first, then remembered project, then unique workspace match."""
+def _cwd_project(projects: list[Path]) -> Path | None:
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        return None
+    return next((p for p in projects if p == cwd), None)
+
+
+def resolve_project(state: dict, question: str, *, allow_interrupt: bool = True) -> tuple[Path, str]:
+    """Pick the project and say why: 'path', 'name', 'mention', 'active', 'current', 'only' or 'chosen'.
+
+    Order: explicit path > 'dự án <tên>' > a project name mentioned anywhere > the project already in
+    use > 'dự án này' = the folder the hub runs in > the only project > ask (with a numbered list).
+    """
     explicit = _extract_explicit_path(question)
     if explicit:
-        return explicit[1]
+        return explicit[1], "path"
 
     hint = _extract_project_hint(question)
     if hint:
         projects = discover_projects()
-        matches = _match_projects(hint, projects)
+        matches = mentioned_projects(hint, projects) or _match_projects(hint, projects)
         if len(matches) == 1:
-            return matches[0]
+            return matches[0], "name"
         if len(matches) > 1:
-            return _choose_project(matches, allow_interrupt=allow_interrupt)
+            return _choose_project(matches, allow_interrupt=allow_interrupt), "chosen"
         return _ask_for_path(
             f"Không tìm thấy dự án `{hint}` trong các workspace đã cấu hình.",
             allow_interrupt=allow_interrupt,
-        )
-
-    active = state.get("active_project_root")
-    if active:
-        active_path = Path(active).expanduser()
-        if active_path.is_dir():
-            return active_path.resolve()
+        ), "chosen"
 
     projects = discover_projects()
+    active = state.get("active_project_root")
+    active_path = Path(active).expanduser() if active else None
+    if active_path is not None and not active_path.is_dir():
+        active_path = None
+
+    mentioned = mentioned_projects(question, projects)
+    if active_path is not None and any(p == active_path.resolve() for p in mentioned):
+        return active_path.resolve(), "active"
+    if len(mentioned) == 1:
+        return mentioned[0], "mention"
+    if len(mentioned) > 1:
+        return _choose_project(mentioned, allow_interrupt=allow_interrupt), "chosen"
+
+    if active_path is not None:
+        return active_path.resolve(), "active"
+
+    if _CURRENT.search(question or ""):
+        here = _cwd_project(projects)
+        if here is not None:
+            return here, "current"
     if len(projects) == 1:
-        return projects[0]
+        return projects[0], "only"
     if len(projects) > 1:
-        return _choose_project(projects, allow_interrupt=allow_interrupt)
-    return _ask_for_path(allow_interrupt=allow_interrupt)
+        return _choose_project(projects, allow_interrupt=allow_interrupt), "chosen"
+    return _ask_for_path(allow_interrupt=allow_interrupt), "chosen"
+
+
+def resolve_project_root(state: dict, question: str, *, allow_interrupt: bool = True) -> Path:
+    """Resolve explicit path/name first, then remembered project, then unique workspace match."""
+    return resolve_project(state, question, allow_interrupt=allow_interrupt)[0]
 
 
 def load_project_context(project_root: str | Path) -> tuple[str | None, Path | None]:

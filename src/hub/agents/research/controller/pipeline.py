@@ -40,6 +40,7 @@ from ..processors.synthesize import ArticleSummarizer, SummaryItem
 from ..ranking.engine import coverage, query_terms, rank_articles, tokens
 from ..reporting.formatter import format_report
 from ..state import Article, ResearchState
+from ....progress import report
 from ....usage import TTLCache, cache_key
 from .planner import ResearchPlan, ResearchPlanner
 from .policy import (
@@ -411,6 +412,7 @@ class ResearchPipeline:
     def _gap_check(self, state: ResearchState) -> None:
         """One LLM call after the first useful round: which aspects are still missing?"""
         state.gap_checked = True
+        report("Tìm phần còn thiếu…")
         ask = getattr(self.planner, "gap_queries", None)
         usable = usable_articles(state)
         if not callable(ask) or not usable:
@@ -429,6 +431,7 @@ class ResearchPipeline:
     # -- run --------------------------------------------------------------
     def run(self, query: str, deep: bool = False) -> tuple[ResearchState, list[SummaryItem], list[dict]]:
         query = " ".join((query or "").split())
+        report("Lập kế hoạch tìm kiếm…")
         # Injected planners in tests may only accept ``plan(query)``.
         plan = self.planner.plan(query, force_llm=True) if deep else self.planner.plan(query)
         state = ResearchState(
@@ -472,10 +475,12 @@ class ResearchPipeline:
             next_query = self._next_query(state, plan, terms)
             if not next_query:
                 break
+            report(f"Tìm kiếm vòng {state.search_rounds + 1}: “{next_query[:60]}”")
             self._search(state, next_query)
             selected = self._select_urls(state, terms, plan)
             if not selected:
                 continue
+            report(f"Đọc {len(selected)} trang (đã đọc {state.fetched_count}/{state.max_pages})…")
             self._fetch_many(state, selected)
             self._annotate_corroboration(state)
             rank_articles(state.articles, terms, intent=plan.intent,
@@ -502,6 +507,7 @@ class ResearchPipeline:
             state.stop_reason = (f"{state.stop_reason} · {shortfall}"
                                  if state.stop_reason else f"chỉ có {shortfall}")
         finalize_evidence(state, state.stop_reason or reason)
+        report(f"Tóm tắt {min(len(ranked), 10)} bài…")
         if deep:
             items, dropped = self.summarizer.summarize(query, ranked, deep=True)
             state.answer = str(getattr(self.summarizer, "answer", "") or "")

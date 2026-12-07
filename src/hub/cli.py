@@ -2,7 +2,7 @@
 """Chat loop. Handles agent questions (interrupts) transparently.
 
 Chọn agent thẳng:  /qa <câu hỏi>   /context <yêu cầu>   -> bỏ qua bước LLM điều phối (đỡ tốn request).
-Lệnh:              /help  /agents  /models  /reset
+Lệnh:              /help  /agents  /models  /reset  /review  /undo  /doc  /doctor
 """
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
@@ -11,11 +11,19 @@ import re
 import shutil
 import sys
 import textwrap
+import threading
+import time
 from pathlib import Path
+from .agents.code.undo import undo_command
+from .checkpoint import compact_thread, delete_thread, has_state, pending_interrupt
 from .config import MODEL_POOL
+from .doctor import run_doctor
+from .documents import ask_file
 from .graph import build_hub
 from .model_router import TRACKER
+from .progress import listening
 from .registry import AGENTS
+from .review import run_review
 from .memory import MemoryStore
 from .memory.store import recall_report
 from .skills import SkillRegistry
@@ -55,6 +63,144 @@ def _paint(text: str, color: str, enabled: bool = True, *, bold: bool = False) -
         return text
     prefix = (_ANSI["bold"] if bold else "") + _ANSI[color]
     return f"{prefix}{text}{_ANSI['reset']}"
+
+
+def spinner_enabled() -> bool:
+    return os.getenv("HUB_SPINNER", "true").strip().lower() not in {"0", "false", "no", "off"}
+
+
+class Spinner:
+    """"Đang trả lời… <bước> · 12s" while a turn runs, so the CLI never looks frozen.
+
+    Interactive terminals get one self-updating line on stderr (cleared before anything else is
+    printed); pipes and logs get one plain line per new step instead. Steps come from
+    ``hub.progress.report`` (agents) and ``hub.progress.detail`` (LLM gateway).
+    """
+
+    FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+    ASCII_FRAMES = "|/-\\"
+
+    def __init__(self, stream=None, enabled: bool | None = None, interval: float = 0.1,
+                 label: str = "Đang trả lời…"):
+        self.stream = stream or sys.stderr
+        self.enabled = spinner_enabled() if enabled is None else enabled
+        try:
+            self.tty = bool(self.stream.isatty())
+        except (AttributeError, OSError):
+            self.tty = False
+        self.interval = interval
+        self.label = label
+        self.stage = ""
+        self._printed = ""
+        self._width = 0
+        self._frames = self.FRAMES
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._started = 0.0
+        self.running = False
+
+    def _write(self, text: str) -> None:
+        try:
+            self.stream.write(text)
+        except UnicodeEncodeError:            # legacy code page: keep the line readable
+            self._frames = self.ASCII_FRAMES
+            encoding = getattr(self.stream, "encoding", None) or "ascii"
+            self.stream.write(text.encode(encoding, "replace").decode(encoding, "replace"))
+        self.stream.flush()
+
+    def update(self, stage: str) -> None:
+        """Progress listener: remember the step; non-TTY streams print each new step once."""
+        with self._lock:
+            self.stage = stage
+            if not (self.running and self.enabled and not self.tty) or stage == self._printed:
+                return
+            self._printed = stage
+        self._write(f"  … {stage}\n")
+
+    def line(self, tick: int = 0) -> str:
+        elapsed = int(time.monotonic() - self._started) if self._started else 0
+        with self._lock:
+            stage = self.stage
+        frame = self._frames[tick % len(self._frames)]
+        text = f"{frame} {self.label}" + (f" {stage}" if stage else "") + f" · {elapsed}s"
+        width = max(20, shutil.get_terminal_size((100, 24)).columns - 1)
+        return text if len(text) <= width else text[: width - 1] + "…"
+
+    def _loop(self) -> None:
+        tick = 0
+        while not self._stop.wait(self.interval):
+            text = self.line(tick)
+            pad = max(0, self._width - len(text))
+            self._width = len(text)
+            self._write("\r" + _paint(text, "dim", _color_enabled(self.stream)) + " " * pad)
+            tick += 1
+
+    def start(self) -> "Spinner":
+        if not self.enabled or self.running:
+            return self
+        self._started = time.monotonic()
+        self._stop.clear()
+        self.running = True
+        if self.tty:
+            first = self.line()
+            self._write(_paint(first, "dim", _color_enabled(self.stream)))
+            self._width = len(first)
+            self._thread = threading.Thread(target=self._loop, name="hub-spinner", daemon=True)
+            self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        if not self.running:
+            return
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1)
+            self._thread = None
+        if self.tty:
+            self._write("\r" + " " * self._width + "\r")
+        self.running = False
+        self._printed = ""
+
+    def __enter__(self) -> "Spinner":
+        return self.start()
+
+    def __exit__(self, *exc) -> None:
+        self.stop()
+
+
+def call_with_progress(fn, *args, spinner: Spinner | None = None, **kwargs):
+    """Run ``fn`` with the "đang trả lời" line; it is cleared before the caller prints anything."""
+    spinner = spinner or Spinner()
+    with listening(spinner.update), spinner:
+        return fn(*args, **kwargs)
+
+
+def invoke_with_progress(app, payload, config, spinner: Spinner | None = None):
+    return call_with_progress(app.invoke, payload, config, spinner=spinner)
+
+
+DOC_USAGE = ("Cách dùng: /doc <đường dẫn> | <câu hỏi>   (bỏ câu hỏi để tóm tắt)\n"
+             "  Ví dụ: /doc D:/tai-lieu/hop-dong.pdf | thời hạn thanh toán là bao lâu?\n"
+             "  Đường dẫn có dấu cách: /doc \"D:/Tài liệu/báo cáo.docx\" tóm tắt số liệu chính")
+
+
+def parse_doc_args(raw: str) -> tuple[str, str]:
+    """'<path> | <question>', '"<path with spaces>" <question>' or '<path>' -> (path, question)."""
+    value = raw.strip()
+    if not value:
+        return "", ""
+    if value[0] in "\"'":
+        end = value.find(value[0], 1)
+        if end > 0:
+            return value[1:end].strip(), value[end + 1:].strip().lstrip("|").strip()
+    if "|" in value:
+        path, _, question = value.partition("|")
+        return path.strip().strip("\"'"), question.strip()
+    if Path(value).expanduser().exists():
+        return value, ""
+    path, _, question = value.partition(" ")
+    return path, question.strip()
 
 
 def input_prompt(label: str = "Bạn") -> str:
@@ -167,10 +313,10 @@ def _chat_input(_prompt: str = "") -> str:
 
 
 def _turn(app, text: str, config: dict, ask, say, forced: str | None) -> tuple[str, str | None]:
-    result = app.invoke({'messages': [HumanMessage(text)], 'forced': forced}, config)
+    result = invoke_with_progress(app, {'messages': [HumanMessage(text)], 'forced': forced}, config)
     while '__interrupt__' in result:
         say(result['__interrupt__'][0].value)
-        result = app.invoke(Command(resume=ask('')), config)
+        result = invoke_with_progress(app, Command(resume=ask('')), config)
     last = result['messages'][-1]
     return (last.content, result.get('next') or getattr(last, 'name', None))
 
@@ -185,7 +331,13 @@ def help_text() -> str:
         lines.append(f"  /{a.name} <nội dung>   {a.description.split(':')[0]}")
     lines += ['Không có prefix -> Python định tuyến theo từ khoá; chỉ câu mơ hồ mới tốn 1 request LLM điều phối.',
               '/research deep <câu hỏi> -> research sâu: kế hoạch LLM + tìm phần còn thiếu + câu trả lời có trích dẫn (≤3 request).',
-'Lệnh: /models · /usage · /privacy · /agents · /skills · /tools · /tool <name> <JSON> · /history · /recall <từ khoá> · /memory · /remember · /reset · /help · exit']
+              'Câu có link https://… -> tóm tắt/trả lời theo trang đó (1 request).',
+              '/doc <đường dẫn> | <câu hỏi> -> hỏi file PDF/DOCX/TXT/MD/code (1 request; bỏ câu hỏi để tóm tắt).',
+              '/review [đường dẫn] -> review thay đổi chưa commit của project (1 request).',
+              '/undo · /undo list · /undo <id> · /undo yes <id> -> xem/hoàn tác lần sửa code của /code (0 request).',
+              '/doctor [ping] -> kiểm tra cài đặt; ping gọi thử Gemini 1 request (không in giá trị key).',
+              'Lệnh: /models · /usage · /privacy · /doctor · /agents · /skills · /tools · /tool <name> <JSON> · /history · '
+              '/recall <từ khoá> · /memory · /remember · /review · /undo · /doc · /reset · /help · exit']
     return '\n'.join(lines)
 
 
@@ -243,6 +395,40 @@ def _new_thread_id(store: MemoryStore):
     return thread_id
 
 
+def _resume_pending_at_start(app, config: dict, store: MemoryStore, thread_id: str) -> None:
+    """A question asked before the last exit (patch approval, project choice) can be answered now."""
+    question = pending_interrupt(app, config)
+    if not question:
+        return
+    color = _color_enabled()
+    print(_paint("CÓ YÊU CẦU ĐANG CHỜ TỪ LẦN TRƯỚC", "yellow", color, bold=True))
+    print(question)
+    try:
+        answer = input(input_prompt("Trả lời (Enter để bỏ qua)")).strip()
+    except (EOFError, KeyboardInterrupt):
+        return
+    if not answer:
+        print(_paint("Đã bỏ qua: yêu cầu này sẽ bị bỏ khi bạn gửi câu mới.", "dim", color))
+        return
+    TRACKER.begin_turn()
+    try:
+        result = invoke_with_progress(app, Command(resume=answer), config)
+        while "__interrupt__" in result:
+            print(_paint("\nCẦN BẠN CHỌN", "yellow", color, bold=True))
+            print(str(result["__interrupt__"][0].value))
+            result = invoke_with_progress(app, Command(resume=input(input_prompt("Lựa chọn"))), config)
+    except Exception as exc:
+        _print_turn_notes()
+        print(_paint(f"\nLỖI · {type(exc).__name__}: {exc}", "red", color, bold=True))
+        return
+    _print_turn_notes()
+    last = result["messages"][-1]
+    agent = result.get("next") or getattr(last, "name", None)
+    print_agent_reply(agent or "hub", last.content, model=" → ".join(TRACKER.turn_models) or None)
+    store.save_turn(thread_id, f"(trả lời yêu cầu đang chờ) {answer}", last.content, agent)
+    compact_thread(app.checkpointer, thread_id)
+
+
 def main():
     app = build_hub()
     names = [a.name for a in AGENTS]
@@ -259,9 +445,15 @@ def main():
     if not thread_id:
         thread_id = _new_thread_id(store)
     config = {"configurable": {"thread_id": thread_id}}
-    restore_pending = True
+    # With the durable checkpointer the thread is still there: replaying SQLite history would duplicate it.
+    restore_pending = not has_state(app, config)
     print("Agent Hub · /help để xem lệnh · exit để thoát")
     print(_paint("─" * min(72, shutil.get_terminal_size((100, 24)).columns), "dim", _color_enabled()))
+    remembered = _current_project(app, config) or store.get_active_project(thread_id)
+    if remembered and Path(remembered).is_dir():
+        print(_paint(f"📂 Dự án đang chọn: {remembered}  (nhắc tên dự án khác để đổi · /reset để bắt đầu lại)",
+                     "dim", _color_enabled()))
+    _resume_pending_at_start(app, config, store, thread_id)
     while True:
         try:
             text = input(input_prompt()).strip()
@@ -345,7 +537,45 @@ def main():
             path = MemoryStore.append_project_memory(root, note)
             print(f"Đã lưu vào {path}")
             continue
+        if cmd == "/undo":
+            root = _current_project(app, config) or store.get_active_project(thread_id)
+            print(undo_command(text[len("/undo"):].strip(), root))
+            continue
+        if cmd == "/doctor":
+            if "ping" in text.lower().split()[1:]:
+                TRACKER.begin_turn()
+                report_text = call_with_progress(run_doctor, ping=True)
+                _print_turn_notes()
+            else:
+                report_text = run_doctor()
+            print(report_text)
+            continue
+        if cmd in {"/review", "/doc"}:
+            arg = text[len(cmd):].strip()
+            if cmd == "/doc":
+                doc_path, question = parse_doc_args(arg)
+                if not doc_path:
+                    print(DOC_USAGE)
+                    continue
+                agent, asked = "docs", f"[tài liệu {Path(doc_path).name}] {question or 'tóm tắt'}"
+                work = lambda: ask_file(doc_path, question)  # noqa: E731
+            else:
+                root = _current_project(app, config) or store.get_active_project(thread_id)
+                agent, asked = "review", text
+                work = lambda: run_review(arg, root)  # noqa: E731
+            TRACKER.begin_turn()
+            try:
+                reply = call_with_progress(work)
+            except Exception as exc:
+                _print_turn_notes()
+                print(_paint(f"\nLỖI · {type(exc).__name__}: {exc}", "red", _color_enabled(), bold=True))
+                continue
+            _print_turn_notes()
+            print_agent_reply(agent, reply, model=" → ".join(TRACKER.turn_models) or None)
+            store.save_turn(thread_id, asked, reply, agent)
+            continue
         if cmd == "/reset":
+            delete_thread(app.checkpointer, thread_id)       # readable history stays in MemoryStore
             thread_id = _new_thread_id(store)
             config = {"configurable": {"thread_id": thread_id}}
             restore_pending = True
@@ -366,12 +596,12 @@ def main():
                 saved_root = store.get_active_project(thread_id)
                 if saved_root and Path(saved_root).is_dir():
                     seed["active_project_root"] = saved_root
-                result = app.invoke(seed, config)
+                result = invoke_with_progress(app, seed, config)
                 while "__interrupt__" in result:
                     print(_paint("\nCẦN BẠN CHỌN", "yellow", _color_enabled(), bold=True))
                     print(str(result["__interrupt__"][0].value))
                     answer = input(input_prompt("Lựa chọn"))
-                    result = app.invoke(Command(resume=answer), config)
+                    result = invoke_with_progress(app, Command(resume=answer), config)
                 last = result["messages"][-1]
                 reply, agent = last.content, result.get("next") or getattr(last, "name", None)
                 restore_pending = False
@@ -394,6 +624,7 @@ def main():
         project_root = _current_project(app, config)
         if project_root:
             store.set_active_project(thread_id, project_root)
+        compact_thread(app.checkpointer, thread_id)
 
 
 if __name__ == "__main__":

@@ -27,7 +27,14 @@ from ...model_router import TRACKER
 from ...registry import AGENTS
 from ...tools.builtin import register_builtin_tools
 from ...tools.mcp import load_mcp_tools
+from ...checkpoint import compact_thread, delete_thread, has_state, pending_interrupt
 from ...memory.store import recall_report
+from ...progress import listening
+from ...agents.code.undo import undo_command
+from ...doctor import run_doctor
+from ...documents import DocumentError, answer_document, check_name, extract_text, max_upload_bytes
+from ...review import run_review
+from .status import run_with_status
 from ...usage import privacy_report, usage_report
 from .schedule import HELP as SCHEDULE_HELP
 from .schedule import ScheduleStore, format_schedules, parse_schedule_args
@@ -187,14 +194,18 @@ class TelegramSessionStore:
 
 
 class TelegramHub:
-    """Adapter that reuses the project's graph, agents, and SQLite history."""
+    """Adapter that reuses the project's graph, agents, and SQLite history.
+
+    With the durable checkpointer (``hub.checkpoint``) an agent question survives a bot restart:
+    "is this chat waiting for an answer?" is read from the graph state, not from process memory.
+    """
 
     def __init__(self, app: Any, store: MemoryStore, sessions: TelegramSessionStore):
         self.app = app
         self.store = store
         self.sessions = sessions
         self.agent_names = {agent.name for agent in AGENTS}
-        self._initialized_threads: set[str] = set()
+        # Original question per chat while an agent waits for an answer (for the saved history).
         self._pending_questions: dict[str, str] = {}
         # One graph invocation at a time avoids overlapping checkpoint writes.
         self._invoke_lock = threading.Lock()
@@ -205,8 +216,8 @@ class TelegramHub:
 
     def reset(self, user_id: int, chat_id: int) -> None:
         key = self._chat_key(user_id, chat_id)
-        thread_id = self.sessions.reset_thread(key)
-        self._initialized_threads.discard(thread_id)
+        delete_thread(getattr(self.app, "checkpointer", None), self.sessions.get_thread(key))
+        self.sessions.reset_thread(key)
         self._pending_questions.pop(key, None)
 
     def _restore_messages(self, thread_id: str):
@@ -220,15 +231,47 @@ class TelegramHub:
                 )
         return messages
 
+    def waiting_question(self, user_id: int, chat_id: int) -> str | None:
+        """The question an agent is still waiting for in this chat (also after a restart)."""
+        config = {"configurable": {"thread_id": self.sessions.get_thread(self._chat_key(user_id, chat_id))}}
+        return pending_interrupt(self.app, config)
+
+    def active_project(self, user_id: int, chat_id: int) -> str | None:
+        """Project this chat works on (graph state first, then the saved thread state)."""
+        thread_id = self.sessions.get_thread(self._chat_key(user_id, chat_id))
+        try:
+            root = self.app.get_state({"configurable": {"thread_id": thread_id}}).values.get("active_project_root")
+        except Exception:
+            root = None
+        return root or self.store.get_active_project(thread_id)
+
+    def run_exclusive(self, user_id: int, chat_id: int, work, on_progress=None,
+                      history: tuple[str, str] | None = None) -> str:
+        """Run non-graph LLM work (documents, review, doctor ping) under the same lock and progress
+        channel as graph turns; optionally save it to the chat history as ``(question, agent)``."""
+        with self._invoke_lock, listening(on_progress):
+            TRACKER.begin_turn()
+            try:
+                reply = work()
+            except Exception as exc:
+                LOGGER.exception("Agent Hub Telegram command failed")
+                return f"Agent Hub gặp lỗi: {type(exc).__name__}: {exc}"
+            if history:
+                thread_id = self.sessions.get_thread(self._chat_key(user_id, chat_id))
+                self.store.save_turn(thread_id, history[0], reply, history[1])
+            summary = TRACKER.turn_summary()
+            return f"{reply}\n\n{summary}" if summary else reply
+
     def run_scheduled(self, user_id: int, chat_id: int, text: str) -> str:
         """Run a /schedule command in its own thread so it never answers a pending chat question."""
         key = f"{self._chat_key(user_id, chat_id)}:schedule"
-        reply = self.run_message(user_id, chat_id, text, session_key=key)
+        reply = self.run_message(user_id, chat_id, text, session_key=key, allow_resume=False)
         if self._pending_questions.pop(key, None) is not None:
             reply += "\n\n(Lịch chạy không hỗ trợ bước hỏi lại; hãy gửi lệnh trực tiếp để trả lời.)"
         return reply
 
-    def run_message(self, user_id: int, chat_id: int, text: str, session_key: str | None = None) -> str:
+    def run_message(self, user_id: int, chat_id: int, text: str, session_key: str | None = None,
+                    on_progress=None, allow_resume: bool = True) -> str:
         key = session_key or self._chat_key(user_id, chat_id)
         thread_id = self.sessions.get_thread(key)
         config = {"configurable": {"thread_id": thread_id}}
@@ -238,29 +281,27 @@ class TelegramHub:
         if forced and not body:
             return f"Thêm nội dung sau /{forced}. Ví dụ: /{forced} ..."
 
-        with self._invoke_lock:
+        with self._invoke_lock, listening(on_progress):
             TRACKER.begin_turn()
             try:
-                original_question = self._pending_questions.get(key, body)
-                if key in self._pending_questions:
-                    # The next Telegram message is the answer to an agent interrupt.
+                # A plain message answers the agent that is waiting; an explicit /agent command
+                # starts a new request instead (the waiting one is dropped by the new run).
+                waiting = allow_resume and forced is None and (
+                    key in self._pending_questions or pending_interrupt(self.app, config) is not None)
+                if waiting:
+                    original_question = self._pending_questions.get(key) or f"(trả lời yêu cầu đang chờ) {body}"
                     result = self.app.invoke(Command(resume=body), config)
-                elif thread_id not in self._initialized_threads:
-                    # MemorySaver is process-local, so restore durable SQLite history
-                    # once when this bot process first sees a Telegram thread.
-                    history = self._restore_messages(thread_id)
-                    result = self.app.invoke(
-                        {"messages": history + [HumanMessage(content=body)], "forced": forced},
-                        config,
-                    )
-                    self._initialized_threads.add(thread_id)
                 else:
-                    result = self.app.invoke(
-                        {"messages": [HumanMessage(content=body)], "forced": forced},
-                        config,
-                    )
+                    original_question = body
+                    self._pending_questions.pop(key, None)
+                    messages = [HumanMessage(content=body)]
+                    if not has_state(self.app, config):
+                        # Empty checkpoint (new bot database, HUB_CHECKPOINT=memory): replay the
+                        # durable SQLite history once so the agents keep the conversation context.
+                        messages = self._restore_messages(thread_id) + messages
+                    result = self.app.invoke({"messages": messages, "forced": forced}, config)
 
-                while "__interrupt__" in result:
+                if "__interrupt__" in result:
                     prompt = str(result["__interrupt__"][0].value)
                     self._pending_questions[key] = original_question
                     return f"{prompt}\n\nTrả lời tin nhắn này để tiếp tục."
@@ -269,6 +310,7 @@ class TelegramHub:
                 reply = clean_agent_output(str(result["messages"][-1].content))
                 agent = result.get("next") or forced
                 self.store.save_turn(thread_id, original_question, reply, agent)
+                compact_thread(getattr(self.app, "checkpointer", None), thread_id)
                 summary = TRACKER.turn_summary()
                 return f"{reply}\n\n{summary}" if summary else reply
             except Exception as exc:
@@ -287,6 +329,40 @@ def _allowed_user_id() -> int:
         return int(raw)
     except ValueError as exc:
         raise RuntimeError("HUB_TELEGRAM_ALLOWED_USER_ID phải là số nguyên.") from exc
+
+
+def uploads_dir(store: MemoryStore, chat_id: int) -> Path:
+    return store.directory / "uploads" / str(chat_id)
+
+
+def safe_upload_name(name: str) -> str:
+    base = Path(name or "document").name
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", base).strip(" .") or "document"
+    return cleaned[-120:]
+
+
+def latest_upload(store: MemoryStore, chat_id: int) -> Path | None:
+    folder = uploads_dir(store, chat_id)
+    files = [p for p in folder.glob("*") if p.is_file()] if folder.is_dir() else []
+    return max(files, key=lambda p: p.stat().st_mtime) if files else None
+
+
+def clear_uploads(store: MemoryStore, chat_id: int, keep: int = 0) -> int:
+    """Delete uploaded files of a chat, newest ``keep`` files excepted; returns how many were removed."""
+    folder = uploads_dir(store, chat_id)
+    files = [p for p in folder.glob("*") if p.is_file()] if folder.is_dir() else []
+    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for path in files[keep:]:
+        path.unlink(missing_ok=True)
+    return max(0, len(files) - keep)
+
+
+def document_answer(path: Path, question: str, name: str | None = None) -> str:
+    """Extract + answer one uploaded document (runs in a worker thread)."""
+    try:
+        return answer_document(name or path.name, extract_text(path), question)
+    except DocumentError as exc:
+        return f"Không đọc được tài liệu: {exc}"
 
 
 async def _send_to_chat(bot, chat_id: int, text: str) -> None:
@@ -386,7 +462,9 @@ def main() -> None:
         await _send_text(
             update.effective_message,
             "Agent Hub đã kết nối. Gửi câu hỏi bình thường để Supervisor định tuyến.\n"
-            "Lệnh: /qa, /research, /search, /context, /agents, /reset, /help",
+            "Gửi một link để tóm tắt, gửi file PDF/DOCX/TXT (caption là câu hỏi) để hỏi tài liệu.\n"
+            "Lệnh: /qa, /research, /search, /context, /code, /review, /undo, /doc, /doctor, "
+            "/agents, /reset, /help",
         )
 
     async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -399,6 +477,12 @@ def main() -> None:
                       "/recall <từ khoá> — tìm lại hội thoại cũ (không gọi LLM)",
                       "/schedule HH:MM <lệnh> · list · del <id> — chạy lệnh mỗi ngày",
                       "/research deep <câu hỏi> — research sâu (tối đa 3 lần gọi LLM)",
+                      "Gửi link (https://…) — tóm tắt trang đó (1 lần gọi LLM)",
+                      "Gửi file PDF/DOCX/TXT/MD/code — caption là câu hỏi (1 lần gọi LLM)",
+                      "/doc <câu hỏi> — hỏi tiếp file vừa gửi · /doc clear — xoá file đã tải",
+                      "/review [đường dẫn] — review thay đổi chưa commit (1 lần gọi LLM)",
+                      "/undo · /undo list · /undo yes <id> — hoàn tác lần sửa code",
+                      "/doctor [ping] — kiểm tra cài đặt (không in giá trị key)",
                       "/reset — tạo thread mới", "/help — trợ giúp"])
         await _send_text(update.effective_message, "\n".join(lines))
 
@@ -461,23 +545,127 @@ def main() -> None:
         hub.reset(user.id, chat.id)
         await _send_text(update.effective_message, "Đã tạo thread Telegram mới. Lịch sử thread cũ vẫn được giữ.")
 
+    async def answer_with_status(update: Update, work) -> None:
+        """Show a live "⏳ <bước> · Ns" status while ``work(on_progress)`` runs, then send the answer."""
+        reply = await run_with_status(update.effective_message, work)
+        await _send_text(update.effective_message, reply)
+
     async def agent_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None:
             return
         text = update.effective_message.text or ""
         user, chat = update.effective_user, update.effective_chat
-        await update.effective_message.chat.send_action("typing")
-        reply = await asyncio.to_thread(hub.run_message, user.id, chat.id, text)
-        await _send_text(update.effective_message, reply)
+        await answer_with_status(
+            update, lambda progress: hub.run_message(user.id, chat.id, text, on_progress=progress))
 
     async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None:
             return
         text = update.effective_message.text or ""
         user, chat = update.effective_user, update.effective_chat
-        await update.effective_message.chat.send_action("typing")
-        reply = await asyncio.to_thread(hub.run_message, user.id, chat.id, text)
+        await answer_with_status(
+            update, lambda progress: hub.run_message(user.id, chat.id, text, on_progress=progress))
+
+    async def undo_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await authorized(update) or update.effective_message is None:
+            return
+        user, chat = update.effective_user, update.effective_chat
+        args = " ".join(context.args or [])
+
+        def work() -> str:
+            return undo_command(args, hub.active_project(user.id, chat.id))
+
+        # Under the hub lock: never restore files while a code-agent turn is writing them.
+        reply = await asyncio.to_thread(hub.run_exclusive, user.id, chat.id, work)
         await _send_text(update.effective_message, reply)
+
+    async def doctor_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await authorized(update) or update.effective_message is None:
+            return
+        ping = any(arg.lower() == "ping" for arg in context.args or [])
+        if ping:
+            user, chat = update.effective_user, update.effective_chat
+            reply = await asyncio.to_thread(hub.run_exclusive, user.id, chat.id, lambda: run_doctor(ping=True))
+        else:
+            reply = await asyncio.to_thread(run_doctor)
+        await _send_text(update.effective_message, reply)
+
+    async def review_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await authorized(update) or update.effective_message is None:
+            return
+        user, chat = update.effective_user, update.effective_chat
+        args = " ".join(context.args or [])
+
+        def work(progress) -> str:
+            return hub.run_exclusive(
+                user.id, chat.id, lambda: run_review(args, hub.active_project(user.id, chat.id)),
+                on_progress=progress, history=(f"/review {args}".strip(), "review"))
+
+        await answer_with_status(update, work)
+
+    def ask_document(update: Update, path: Path, question: str, name: str):
+        user, chat = update.effective_user, update.effective_chat
+        label = f"[tài liệu {name}] {question or 'tóm tắt'}"
+
+        def work(progress) -> str:
+            return hub.run_exclusive(user.id, chat.id, lambda: document_answer(path, question, name),
+                                     on_progress=progress, history=(label, "docs"))
+
+        return answer_with_status(update, work)
+
+    async def doc_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await authorized(update) or update.effective_message is None:
+            return
+        chat = update.effective_chat
+        args = " ".join(context.args or []).strip()
+        if args.lower() in {"clear", "xoá", "xóa"}:
+            removed = clear_uploads(store, chat.id)
+            await _send_text(update.effective_message,
+                             f"Đã xoá {removed} file đã tải lên." if removed else "Không có file nào để xoá.")
+            return
+        path = latest_upload(store, chat.id)
+        if path is None:
+            await _send_text(update.effective_message,
+                             "Chưa có tài liệu nào. Gửi file PDF/DOCX/TXT (caption là câu hỏi), "
+                             "sau đó dùng /doc <câu hỏi> để hỏi tiếp.")
+            return
+        await ask_document(update, path, args, path.name)
+
+    async def document_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await authorized(update) or update.effective_message is None:
+            return
+        message, chat = update.effective_message, update.effective_chat
+        document = message.document
+        if document is None:
+            return
+        name = document.file_name or "document"
+        try:
+            check_name(name)                 # secret-looking names are refused before any download
+        except DocumentError as exc:
+            await _send_text(message, str(exc))
+            return
+        limit = max_upload_bytes()
+        too_big = (f"File quá lớn. Giới hạn {limit / 1048576:.0f} MB (HUB_DOC_MAX_MB, tối đa 20 MB "
+                   "vì Telegram không cho bot tải file lớn hơn).")
+        if document.file_size and document.file_size > limit:
+            await _send_text(message, too_big)
+            return
+        folder = uploads_dir(store, chat.id)
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / safe_upload_name(name)
+        try:
+            telegram_file = await document.get_file()
+            await telegram_file.download_to_drive(custom_path=target)
+        except Exception as exc:
+            LOGGER.exception("Telegram document download failed")
+            await _send_text(message, f"Không tải được file từ Telegram: {type(exc).__name__}: {exc}")
+            return
+        if target.stat().st_size > limit:
+            target.unlink(missing_ok=True)
+            await _send_text(message, too_big)
+            return
+        clear_uploads(store, chat.id, keep=5)       # keep only the newest few uploads per chat
+        await ask_document(update, target, (message.caption or "").strip(), name)
 
     application = Application.builder().token(token).post_init(start_scheduler).build()
     application.add_handler(CommandHandler("start", start))
@@ -488,8 +676,13 @@ def main() -> None:
     application.add_handler(CommandHandler("reset", reset_command))
     application.add_handler(CommandHandler("usage", usage_command))
     application.add_handler(CommandHandler("privacy", privacy_command))
+    application.add_handler(CommandHandler("undo", undo_cmd))
+    application.add_handler(CommandHandler("doctor", doctor_cmd))
+    application.add_handler(CommandHandler("review", review_cmd))
+    application.add_handler(CommandHandler("doc", doc_cmd))
     for name in agent_names:
         application.add_handler(CommandHandler(name, agent_command))
+    application.add_handler(MessageHandler(filters.Document.ALL, document_message))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_message))
 
     LOGGER.info("Starting private Agent Hub Telegram bot; allowed user_id=%s", allowed_user_id)

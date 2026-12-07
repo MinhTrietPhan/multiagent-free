@@ -30,6 +30,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from ...memory.store import data_dir
+from ...progress import report as progress
 from ..qa.project import resolve_project_root
 from .explore import error_locations, files_in_notes, find_recipes, focus_terms, save_recipe, unregistered
 from .prompts import Proposal, Review, build_prompt, build_review_prompt
@@ -130,6 +131,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None):
                 "settings": asdict(settings), "notes": warnings}
 
     def resolve(state: CodeState) -> dict:
+        progress("Xác định project…")
         try:
             root = resolve_project_root(state, state["request"])
         except (InterruptedError, FileNotFoundError, OSError) as exc:
@@ -155,6 +157,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None):
         root = Path(state["project_root"])
         budget = ToolBudget(settings.max_tool_calls, state.get("tool_calls", 0))
         repair = bool(state.get("feedback"))
+        progress("Đọc code quanh chỗ lỗi…" if repair else "Đọc code liên quan…")
         focus = {rel: set(lines) for rel, lines in (state.get("focus_lines") or {}).items()}
         context, shown, notes = build_context(
             root, state["request"], state.get("touched", []), settings.max_context_chars, budget,
@@ -184,6 +187,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None):
                         "llm_calls": llm_calls}
             prompt = build_prompt(state["request"], state.get("kind", ""), context,
                                   state.get("feedback", ""), state.get("repair_attempts", 0))
+            progress("Đề xuất patch sửa lỗi…" if state.get("feedback") else "Đề xuất patch…")
             llm_calls += 1
             try:
                 proposal = ask_model(key, Proposal, prompt)
@@ -197,6 +201,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None):
             if proposal.edits or not wanted or reads >= settings.explore_rounds:
                 break
             room = max(6000, int(settings.max_context_chars * 1.3) - len(context))
+            progress(f"Đọc thêm {', '.join(wanted)}…")
             added, got = read_more(root, wanted, room, budget, focus_terms(state["request"]))
             if not got:
                 break
@@ -285,6 +290,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None):
         prompt = build_review_prompt(state["base_request"], summary, state.get("diff_text", "")[:5000], checks,
                                      review_context, findings)
         update["llm_calls"] = llm_calls + 1
+        progress("Rà soát patch (Python thấy symbol chưa đăng ký)…")
         try:
             result = ask_model("code", Review, prompt)
         except Exception as exc:  # review is optional: never fatal
@@ -305,7 +311,9 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None):
         budget = ToolBudget(settings.max_tool_calls, state.get("tool_calls", 0))
         if not budget.try_spend():
             return {"error": f"Vượt giới hạn max_tool_calls={settings.max_tool_calls} trước khi áp dụng patch; chưa sửa file nào."}
-        result = apply_changes(root, state["changes"], backup_root or data_dir() / "code-agent" / "backups")
+        progress("Áp dụng patch…")
+        result = apply_changes(root, state["changes"], backup_root or data_dir() / "code-agent" / "backups",
+                               note=state.get("base_request") or state.get("request", ""))
         if not result.ok:
             return {"error": result.error, "tool_calls": budget.used}
         merged = {a["path"]: dict(a) for a in state.get("applied_all", [])}

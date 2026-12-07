@@ -1,7 +1,11 @@
-"""Top-level graph: START -> supervisor -> agent/orchestrator -> END."""
-from langgraph.checkpoint.memory import MemorySaver
+"""Top-level graph: START -> supervisor -> agent/orchestrator -> END.
+
+The default checkpointer is durable (SQLite in HUB_DATA_DIR, see ``hub.checkpoint``), so an agent
+that is waiting for the user (patch approval, project choice) can be answered after a restart.
+"""
 from langgraph.graph import END, START, StateGraph
 from .agents.base import AgentSpec
+from .checkpoint import make_checkpointer
 from .model_router import get_llm
 from .registry import AGENTS
 from .state import HubState
@@ -22,4 +26,4 @@ def build_hub(agents: list[AgentSpec] | None = None, llm_factory=get_llm, checkp
     routes = {a.name: a.name for a in agents}
     routes["orchestrator"] = "orchestrator"
     g.add_conditional_edges("supervisor", lambda s: s["next"], routes)
-    return g.compile(checkpointer=checkpointer or MemorySaver())
+    return g.compile(checkpointer=checkpointer if checkpointer is not None else make_checkpointer())

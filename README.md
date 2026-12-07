@@ -47,7 +47,7 @@ Yêu cầu Python 3.11+ (khuyến nghị 3.12) và [Conda](https://docs.conda.io
 ```powershell
 conda create -n agent-hub python=3.12 -y
 conda activate agent-hub
-pip install -e ".[research,telegram,dev]"
+pip install -e ".[research,telegram,docs,dev]"
 copy .env.example .env      # macOS/Linux: cp .env.example .env
 ```
 
@@ -57,6 +57,7 @@ Các extra (cài thêm khi cần):
 |---|---|
 | `research` | Research Agent (ddgs, requests, trafilatura, beautifulsoup4) |
 | `telegram` | Telegram Bot (`python-telegram-bot`) |
+| `docs` | Hỏi file PDF/DOCX bằng `/doc` và file gửi qua Telegram (`pypdf`, `python-docx`); file văn bản/code không cần extra này |
 | `dev` | `pytest` |
 | `tokens` | Đếm token chính xác (`tiktoken`); mặc định ước lượng chars/4 |
 | `mcp` | MCP bridge (`langchain-mcp-adapters`) |
@@ -108,6 +109,10 @@ hub
 /usage
 /privacy
 /recall train_model
+/review
+/undo
+/doc D:/tai-lieu/hop-dong.pdf | thời hạn thanh toán?
+/doctor
 /agents
 /models
 /help
@@ -120,7 +125,15 @@ Các lệnh khác trong CLI:
 - `/usage`: request và token hôm nay, so với `HUB_LIMITS`.
 - `/privacy`: những gì đã gửi lên Gemini gần đây.
 - `/recall <từ khoá>`: tìm trong hội thoại cũ bằng SQLite FTS5, không dấu, không gọi LLM.
+- `/review [đường dẫn]`: review các thay đổi chưa commit của project đang chọn (1 request). Xem [Tiện ích](#tiện-ích).
+- `/undo`, `/undo list`, `/undo <id>`, `/undo yes <id>`: xem hoặc hoàn tác một lần sửa code của `/code` (0 request).
+- `/doc <đường dẫn> | <câu hỏi>`: hỏi một file PDF/DOCX/văn bản/code; bỏ câu hỏi để tóm tắt (1 request).
+- `/doctor [ping]`: kiểm tra cài đặt; `ping` gọi thử Gemini 1 request. Không bao giờ in giá trị key.
 - `/skills`, `/tools`, `/tool <name> <JSON>`, `/history`, `/memory`, `/remember`, `/reset`, `exit`.
+
+Trong lúc chờ, CLI hiện một dòng `⠋ Đang trả lời… <bước> · 12s` (ví dụ "Tìm: tin AI (vòng 1)", "chờ Gemini (gemini-2.5-flash)", "Chạy kiểm tra: pytest"). Dòng này được xoá trước khi in câu hỏi hoặc câu trả lời. Tắt bằng `HUB_SPINNER=false`.
+
+Phiên làm việc được lưu bền trong `<HUB_DATA_DIR>/checkpoints.sqlite3`. Nếu bạn thoát khi Code Agent đang chờ duyệt patch hoặc đang hỏi chọn project, lần mở `hub` sau sẽ hỏi lại đúng câu đó (Enter để bỏ qua). `HUB_CHECKPOINT=memory` quay về cách cũ (mất khi thoát).
 
 Chạy độc lập Context Agent (không dùng LLM):
 
@@ -142,7 +155,13 @@ conda activate agent-hub
 hub-telegram
 ```
 
-Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <từ khoá>` và một lệnh cho mỗi agent (`/qa`, `/search`, `/context`, `/research`, `/code`).
+Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <từ khoá>`, `/review`, `/undo`, `/doctor`, `/doc` và một lệnh cho mỗi agent (`/qa`, `/search`, `/context`, `/research`, `/code`).
+
+- **Tin nhắn trạng thái:** ngay khi bạn gửi, bot trả lời `⏳ Đang xử lý… · 0s` rồi sửa tin nhắn đó theo từng bước (`⏳ Đọc trang 2/4 · 9s`), đồng thời giữ trạng thái "đang nhập…". Có câu trả lời thì tin nhắn trạng thái được xoá.
+- **Gửi link:** tin nhắn có `https://…` được tóm tắt theo trang đó, hoặc trả lời câu hỏi kèm theo link (1 request).
+- **Gửi file:** PDF, DOCX hoặc file văn bản/code (cần extra `docs` cho PDF/DOCX). Caption là câu hỏi; không có caption thì bot tóm tắt. Hỏi tiếp bằng `/doc <câu hỏi>`, xoá file đã tải bằng `/doc clear`.
+  - File được lưu ở `<HUB_DATA_DIR>/uploads/<chat>/`; bot chỉ giữ 5 file gần nhất mỗi chat.
+  - Tên file giống file bí mật (`.env`, `id_rsa`, `credentials.json`…) bị từ chối **trước khi tải về**. File lớn hơn `HUB_DOC_MAX_MB` (mặc định 10, tối đa 20 MB) cũng bị từ chối.
 
 **Lịch chạy hằng ngày** (tương tự lịch của Hermes, chạy bằng Python, không cần thêm extra):
 
@@ -154,7 +173,9 @@ Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <
 
 - Lịch lưu trong `<HUB_DATA_DIR>/schedules.json`, tối đa 10 lịch, và chỉ chạy cho user được phép.
 - Lần chạy bị lỡ khi bot tắt chỉ được chạy bù trong `HUB_SCHEDULE_CATCHUP_MINUTES` phút (mặc định 30).
-- Mỗi lịch chạy trong một thread riêng, nên không bao giờ bị hiểu nhầm là câu trả lời cho một câu hỏi đang chờ trong chat. Khi agent cần hỏi lại (chọn project, duyệt patch, câu hỏi của Code Agent), hãy **trả lời tin nhắn tiếp theo**; tin nhắn đó được dùng làm câu trả lời. Trạng thái chờ nằm trong bộ nhớ của tiến trình bot, nên restart bot sẽ mất yêu cầu đang chờ duyệt (không có file nào bị ghi trước khi bạn duyệt).
+- Mỗi lịch chạy trong một thread riêng, nên không bao giờ bị hiểu nhầm là câu trả lời cho một câu hỏi đang chờ trong chat. Lịch chạy không có tin nhắn trạng thái.
+
+Khi agent cần hỏi lại (chọn project, duyệt patch, câu hỏi của Code Agent), hãy **trả lời bằng tin nhắn tiếp theo**; tin nhắn đó được dùng làm câu trả lời. Câu hỏi đang chờ được lưu trong checkpoint SQLite, nên restart bot vẫn trả lời tiếp được. Gửi một lệnh agent (`/qa …`, `/code …`) thay vì trả lời thì yêu cầu đang chờ bị bỏ (không có file nào bị ghi trước khi bạn duyệt).
 
 ## Code Agent
 
@@ -215,7 +236,8 @@ Nếu kiểm tra thất bại, agent đề xuất patch sửa lỗi (tối đa `
 - Không sửa `.git`, `.venv`, `node_modules`... và không đi ra ngoài project root (chặn `..`, đường dẫn tuyệt đối, symlink, tên thiết bị Windows).
 - Không tự sửa các file bảo vệ của chính Code Agent (`src/hub/agents/code/*`), lớp bảo mật (`src/hub/privacy.py`) và gateway (`src/hub/model_router.py`).
 - Chỉ chạy lệnh trong allowlist; Gemini không thực thi shell tuỳ ý.
-- Patch được kiểm tra hash trước khi áp dụng: file đổi giữa lúc đề xuất và áp dụng thì bị từ chối. Ghi file theo kiểu tất cả hoặc không gì (hoàn tác nếu lỗi), bản gốc được backup tại `<HUB_DATA_DIR>/code-agent/backups/<thời gian>/`.
+- Patch được kiểm tra hash trước khi áp dụng: file đổi giữa lúc đề xuất và áp dụng thì bị từ chối. Ghi file theo kiểu tất cả hoặc không gì (hoàn tác nếu lỗi), bản gốc được backup tại `<HUB_DATA_DIR>/code-agent/backups/<thời gian>/` cùng một manifest (file nào được sửa/tạo, hash sau khi ghi).
+- `/undo` hoàn tác một lần áp dụng: khôi phục file đã sửa, xoá file đã tạo. Nếu bạn đã sửa tay file đó sau lần áp dụng, lệnh từ chối và liệt kê xung đột (`/undo force <id>` để vẫn hoàn tác). Trạng thái trước khi hoàn tác được lưu lại trong `.hub-before-undo/` của backup đó. Xem [Tiện ích](#tiện-ích).
 - Chế độ `auto` không bỏ qua bất kỳ giới hạn bảo mật nào ở trên.
 
 ### Cấu hình
@@ -324,6 +346,8 @@ HUB_RESEARCH_DEADLINE_SECONDS=90
 HUB_RESEARCH_DEBUG=false
 ```
 
+**Tóm tắt link:** câu có `https://…` (không có `deep`) không chạy tìm kiếm mà tải đúng trang đó (cùng lớp chặn localhost/IP nội bộ và cache 24 giờ), giữ câu mở đầu và các câu khớp câu hỏi (`HUB_LINK_CHARS`, mặc định 6000 ký tự), rồi gọi Gemini **1 lần**. Gemini chỉ thấy domain, không thấy URL. LLM tắt hoặc lỗi thì trả về các câu đầu của bài.
+
 `benchmarks/README.md` mô tả cách tạo bộ nhãn tay để đánh giá chất lượng báo cáo (độ liên quan, trùng lặp, độ phủ nguồn).
 
 ## QA / Search / Code: chọn project
@@ -347,6 +371,19 @@ HUB_PROJECT_SCAN_DEPTH=4
 - **Nhớ lại hội thoại cũ:** câu hỏi có "hôm trước / lần trước / như trước…" thì QA tìm các lượt cũ liên quan bằng SQLite FTS5 ngay trên máy, rồi chỉ gửi vài dòng khớp (`HUB_QA_RECALL_CHARS`, mặc định 1200), không gửi cả lịch sử. Tự tra bằng `/recall <từ khoá>`.
 - Context Agent và lệnh `repo-context <project-path>` lưu `PROJECT_CONTEXT_<mode>.md` ngay trong thư mục project (QA không tự nạp). Không dùng `HUB_CONTEXT_FILE` làm context toàn cục.
 
+## Tiện ích
+
+| Lệnh | Làm gì | Gọi LLM |
+|---|---|---|
+| `/review [đường dẫn]` | Review `git diff HEAD` cộng file chưa theo dõi của project đang chọn (hoặc đường dẫn trong `HUB_WORKSPACE_ROOTS`). Dùng skill `code-review` nếu có. | 1 |
+| `/undo …` | Xem/hoàn tác lần sửa code của `/code` (manifest + hash, từ chối khi có xung đột) | 0 |
+| `/doc <file> \| <câu hỏi>` | Hỏi một tài liệu PDF/DOCX/văn bản/code | 1 |
+| `/doctor [ping]` | Kiểm tra key (chỉ báo "đã đặt"), `HUB_LIMITS`, thư viện, thư mục dữ liệu, FTS5, checkpoint, workspace, che dữ liệu, Telegram, và **`.env` có bị git theo dõi không** | 0 (`ping`: 1) |
+
+- **`/review`:** file bí mật, file khớp `.hubignore`/`HUB_PRIVATE_GLOBS` và file nhị phân không bao giờ được gửi. Diff bị cắt theo `HUB_REVIEW_MAX_CHARS` (mặc định 20000), mỗi file có trần riêng để một file lớn không chiếm hết; file bị bỏ được ghi cuối báo cáo. Kết quả: lỗi theo mức độ kèm `file:dòng`, rủi ro bảo mật, phần thiếu test.
+- **`/doc`:** Python trích chữ (PDF ghi `[Trang n]`), giữ phần mở đầu cộng các đoạn khớp câu hỏi nhất theo đúng thứ tự (`HUB_DOC_CHARS`, mặc định 12000), rồi gửi qua gateway (khoá/email/số điện thoại trong tài liệu vẫn bị che). File có tên bí mật hoặc nằm trong `.ssh`/`.aws`/`.gnupg`/`.kube` bị từ chối.
+- **`/doctor`:** mỗi mục có ✅ ⚠️ ❌ và cuối cùng là "Kết luận: N lỗi · M cảnh báo". Nên chạy sau khi cài đặt hoặc khi bot không trả lời.
+
 ## Other components
 
 - **Supervisor:** chọn agent phù hợp và chỉ delegate nhiều agent `parallel_safe`.
@@ -354,6 +391,8 @@ HUB_PROJECT_SCAN_DEPTH=4
   - LLM chỉ được gọi khi câu mơ hồ hoặc trộn nhiều loại việc.
 - **Orchestrator:** chạy các subagent độc lập song song và tổng hợp kết quả.
 - **ModelRouter (LLM Gateway):** preferred model theo agent, Gemini fallback pool, che dữ liệu, cache, rate limit, usage ledger và egress log.
+- **Checkpoint:** `SqliteSaver` trong `<HUB_DATA_DIR>/checkpoints.sqlite3` (`HUB_CHECKPOINT=sqlite|memory`). Mỗi thread chỉ giữ checkpoint mới nhất sau mỗi lượt; `/reset` xoá checkpoint của thread cũ, lịch sử đọc được vẫn nằm trong MemoryStore.
+- **Progress:** `hub.progress.report()` từ agent và `detail()` từ gateway; CLI hiện spinner, Telegram sửa tin nhắn trạng thái.
 - **MemoryStore:** SQLite conversation history có chỉ mục FTS5 (không dấu; dùng LIKE nếu SQLite không có FTS5), cùng user/project Markdown memory.
 - **SkillRegistry:** nạp `SKILL.md`.
 - **ToolRegistry:** shared tools; tool có side effect yêu cầu xác nhận.
