@@ -13,8 +13,9 @@ nodes (deterministic, no LLM), so resume replays only them and the approved patc
 Free-tier budget: a typical task costs ONE Gemini call.
 * `gather` is pure Python: related files come from the import graph and symbol index, long files are
   sliced by structure, learned recipes preload the files that mattered last time.
-* `propose` is the only routine LLM call. The model may answer `need_files` instead of edits
-  (bounded by explore_rounds), and states the work that is still `remaining`.
+* `propose` is the only routine LLM call. It is a tool loop (loop.py): instead of edits the model may
+  return a batch of read-only `tool_calls` (read/grep/glob/ls/outline/run_tests); Python runs them and
+  asks again with the results, at most `explore_rounds` tool turns. It states the work still `remaining`.
 * After a patch, Python decides: remaining work -> next round, a question -> ask the user, a new
   definition nobody registers while its siblings are registered -> only then one review call.
 * Repairs send the failing output and the involved files sliced around the error lines, not the
@@ -33,7 +34,8 @@ from ...memory.store import data_dir
 from ...progress import report as progress
 from ..qa.project import resolve_project_root
 from .explore import error_locations, files_in_notes, find_recipes, focus_terms, save_recipe, unregistered
-from .prompts import Proposal, Review, build_prompt, build_review_prompt
+from .loop import MAX_TEST_RUNS, Scratchpad, call_signature, describe_call, normalize_calls, run_tool
+from .prompts import AgentStep, Review, build_prompt, build_review_prompt
 from .report import parse_approval, render_approval_prompt, render_diff_page, render_report
 from .security import in_workspace, normalize_rel
 from .settings import CodeSettings, handle_config_command, load_settings_checked
@@ -49,7 +51,7 @@ MAX_PASSES_APPROVE = 8
 STOP_WORDS = {"n", "no", "dừng", "dung", "stop", "thôi", "thoi", "kết thúc", "ket thuc", "0", "huỷ", "huy", "cancel"}
 RESET = {
     "request": "", "base_request": "", "round_goal": "", "kind": "", "project_root": "", "tool_calls": 0,
-    "llm_calls": 0, "repair_attempts": 0, "round": 1, "passes": 0, "context": "", "context_files": [],
+    "llm_calls": 0, "repair_attempts": 0, "round": 1, "passes": 0, "context": "", "context_files": [], "explore_log": [],
     "touched": [], "read_next": [], "focus_lines": {}, "recipes": [], "findings": [], "learned": "",
     "summary_log": [], "next_action": "", "pending_question": "", "stopped": False,
     "feedback": "", "model_key": "", "proposal": {}, "changes": [], "diff_text": "", "warnings": [],
@@ -108,7 +110,7 @@ def _checks_ok(state) -> bool:
     return all(r.get("ok") for r in state.get("check_results") or [])
 
 
-def build_code_graph(llm_factory=None, backup_root: Path | None = None):
+def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpointer=None):
     def make_llm(key: str):
         factory = llm_factory or _default_llm_factory
         try:
@@ -175,41 +177,67 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None):
                                state.get("kind", ""), len(state.get("context_files", [])))
         context = state.get("context", "")
         shown = list(state.get("context_files", []))
+        trace = list(state.get("explore_log", []))
         llm_calls = state.get("llm_calls", 0)
-        reads = 0
+        scratch = Scratchpad(max(8000, int(settings.max_context_chars * 1.5)))
+        focus = focus_terms(state["request"])
+        seen: set[tuple] = set()
+        turns = tests_run = 0
         while True:
             if llm_calls >= settings.max_llm_calls:
                 return {"error": f"Đã dùng hết max_llm_calls={settings.max_llm_calls} lần gọi Gemini cho tác vụ này; "
                                  "dừng để giữ quota (đổi bằng /code config max_llm_calls <số>).",
-                        "tool_calls": budget.used, "llm_calls": llm_calls}
+                        "tool_calls": budget.used, "llm_calls": llm_calls, "explore_log": trace}
             if not budget.try_spend():
                 return {"error": f"Vượt giới hạn max_tool_calls={settings.max_tool_calls}; dừng để tránh tốn token.",
-                        "llm_calls": llm_calls}
+                        "llm_calls": llm_calls, "explore_log": trace}
+            tools_left = max(0, settings.explore_rounds - turns)
             prompt = build_prompt(state["request"], state.get("kind", ""), context,
-                                  state.get("feedback", ""), state.get("repair_attempts", 0))
-            progress("Đề xuất patch sửa lỗi…" if state.get("feedback") else "Đề xuất patch…")
+                                  state.get("feedback", ""), state.get("repair_attempts", 0),
+                                  scratch=scratch.render() if scratch else "", tools_left=tools_left)
+            if turns:
+                progress(f"Suy luận sau lượt công cụ {turns}…")
+            else:
+                progress("Đề xuất patch sửa lỗi…" if state.get("feedback") else "Đề xuất patch…")
             llm_calls += 1
             try:
-                proposal = ask_model(key, Proposal, prompt)
+                step = ask_model(key, AgentStep, prompt)
             except RuntimeError as exc:  # ModelRouter: quota / no model available
-                return {"error": f"Gemini không khả dụng: {exc}", "tool_calls": budget.used, "llm_calls": llm_calls}
+                return {"error": f"Gemini không khả dụng: {exc}", "tool_calls": budget.used, "llm_calls": llm_calls,
+                        "explore_log": trace}
             except Exception as exc:
                 return {"error": f"Không nhận được đề xuất hợp lệ từ Gemini ({type(exc).__name__}: {exc})",
-                        "tool_calls": budget.used, "llm_calls": llm_calls}
-            wanted = [normalize_rel(w) for w in dict.fromkeys(proposal.need_files or []) if w][:4]
-            wanted = [w for w in wanted if w not in shown]
-            if proposal.edits or not wanted or reads >= settings.explore_rounds:
+                        "tool_calls": budget.used, "llm_calls": llm_calls, "explore_log": trace}
+            calls = normalize_calls(step)
+            if step.edits or not calls or tools_left <= 0:
                 break
-            room = max(6000, int(settings.max_context_chars * 1.3) - len(context))
-            progress(f"Đọc thêm {', '.join(wanted)}…")
-            added, got = read_more(root, wanted, room, budget, focus_terms(state["request"]))
-            if not got:
+            turns += 1
+            ran = 0
+            for call in calls:
+                header = describe_call(call)
+                sig = call_signature(call)
+                if sig in seen:
+                    scratch.add(turns, header, "(đã gọi ở lượt trước: xem kết quả phía trên)")
+                    continue
+                if call.get("tool") == "run_tests" and tests_run >= MAX_TEST_RUNS:
+                    scratch.add(turns, header, f"BỊ CHẶN: tối đa {MAX_TEST_RUNS} lần run_tests mỗi lượt đề xuất.")
+                    continue
+                if not budget.try_spend():
+                    scratch.add(turns, header, f"BỊ CHẶN: hết max_tool_calls={settings.max_tool_calls}.")
+                    break
+                seen.add(sig)
+                progress(f"Công cụ: {header}")
+                tests_run += call.get("tool") == "run_tests"
+                result, read_path = run_tool(root, call, settings, budget, focus)
+                scratch.add(turns, header, result)
+                trace.append(header)
+                ran += 1
+                if read_path and read_path not in shown:
+                    shown.append(read_path)
+            if not ran:          # only repeats or nothing allowed: another turn would see nothing new
                 break
-            context += "\n\n" + added
-            shown += got
-            reads += 1
-        return {"proposal": proposal.model_dump(), "model_key": key, "tool_calls": budget.used,
-                "llm_calls": llm_calls, "context": context, "context_files": shown}
+        return {"proposal": step.model_dump(exclude={"tool_calls"}), "model_key": key, "tool_calls": budget.used,
+                "llm_calls": llm_calls, "context": context, "context_files": shown, "explore_log": trace}
 
     def validate(state: CodeState) -> dict:
         proposal = state.get("proposal") or {}
@@ -434,4 +462,5 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None):
     g.add_conditional_edges("execute", after_execute, {"report": "report", "gather": "gather", "ask": "ask"})
     g.add_conditional_edges("ask", after_ask, {"report": "report", "gather": "gather"})
     g.add_edge("report", END)
-    return g.compile()
+    # As a hub node the parent graph's checkpointer is used; standalone runs (evals) pass their own.
+    return g.compile(checkpointer=checkpointer)

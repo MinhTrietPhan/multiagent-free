@@ -33,7 +33,11 @@ from ...progress import listening
 from ...agents.code.undo import undo_command
 from ...doctor import run_doctor
 from ...documents import DocumentError, answer_document, check_name, extract_text, max_upload_bytes
+from ...images import (PRIVACY_NOTE, ImageError, answer_images, describe_images, images_enabled, is_image_path,
+                       load_image, max_image_bytes, with_image_text)
+from ...privacy import is_secret_name
 from ...review import run_review
+from .buttons import buttons_for, decode, encode, question_token
 from .status import run_with_status
 from ...usage import privacy_report, usage_report
 from .schedule import HELP as SCHEDULE_HELP
@@ -271,7 +275,7 @@ class TelegramHub:
         return reply
 
     def run_message(self, user_id: int, chat_id: int, text: str, session_key: str | None = None,
-                    on_progress=None, allow_resume: bool = True) -> str:
+                    on_progress=None, allow_resume: bool = True, new_turn: bool = True) -> str:
         key = session_key or self._chat_key(user_id, chat_id)
         thread_id = self.sessions.get_thread(key)
         config = {"configurable": {"thread_id": thread_id}}
@@ -282,7 +286,8 @@ class TelegramHub:
             return f"Thêm nội dung sau /{forced}. Ví dụ: /{forced} ..."
 
         with self._invoke_lock, listening(on_progress):
-            TRACKER.begin_turn()
+            if new_turn:        # run_image already began the turn (its vision call is counted too)
+                TRACKER.begin_turn()
             try:
                 # A plain message answers the agent that is waiting; an explicit /agent command
                 # starts a new request instead (the waiting one is dropped by the new run).
@@ -316,6 +321,37 @@ class TelegramHub:
             except Exception as exc:
                 LOGGER.exception("Agent Hub Telegram turn failed")
                 return f"Agent Hub gặp lỗi: {type(exc).__name__}: {exc}"
+
+    def run_image(self, user_id: int, chat_id: int, path: Path, caption: str = "", on_progress=None,
+                  name: str | None = None) -> str:
+        """Photo / image file with an optional caption.
+
+        Plain caption (or none): one vision request answers it. Caption `/code ...`, `/qa ...`: one vision
+        request turns the image into text, then that agent runs on the caption + image text.
+        """
+        caption = (caption or "").strip()
+        forced, body = parse_agent_message(caption, self.agent_names)
+        if caption.startswith("/") and forced is None:
+            return ("Caption của ảnh chỉ nhận câu hỏi thường hoặc /" + ", /".join(sorted(self.agent_names))
+                    + " (ví dụ: /code sửa lỗi này).")
+        try:
+            images = [load_image(path)]
+        except ImageError as exc:
+            return f"Không đọc được ảnh: {exc}"
+        label = name or path.name
+        if forced is None:
+            return self.run_exclusive(user_id, chat_id, lambda: answer_images(images, caption), on_progress,
+                                      history=(f"[ảnh {label}] {caption or 'ảnh này có gì?'}", "vision"))
+        with self._invoke_lock, listening(on_progress):
+            TRACKER.begin_turn()
+            try:
+                description = describe_images(images, body)
+            except Exception as exc:
+                LOGGER.exception("Reading an image for an agent failed")
+                return f"Không đọc được nội dung ảnh: {type(exc).__name__}: {exc}"
+        request = with_image_text(body or "Xem nội dung ảnh đính kèm và xử lý.", images, description)
+        reply = self.run_message(user_id, chat_id, f"/{forced} {request}", on_progress=on_progress, new_turn=False)
+        return f"{reply}\n\n{PRIVACY_NOTE}"
 
 
 def _allowed_user_id() -> int:
@@ -358,7 +394,12 @@ def clear_uploads(store: MemoryStore, chat_id: int, keep: int = 0) -> int:
 
 
 def document_answer(path: Path, question: str, name: str | None = None) -> str:
-    """Extract + answer one uploaded document (runs in a worker thread)."""
+    """Extract + answer one uploaded document or image (runs in a worker thread)."""
+    if is_image_path(path):
+        try:
+            return answer_images([load_image(path)], question)
+        except ImageError as exc:
+            return f"Không đọc được ảnh: {exc}"
     try:
         return answer_document(name or path.name, extract_text(path), question)
     except DocumentError as exc:
@@ -392,20 +433,22 @@ async def run_due_schedules(hub, schedules: ScheduleStore, bot, allowed_user_id:
     return ran
 
 
-async def _send_text(message, text: str) -> None:
+async def _send_text(message, text: str, reply_markup=None) -> None:
     # Split before formatting so Telegram never receives a partial HTML tag.
-    for chunk in split_telegram_text(clean_agent_output(text)):
+    chunks = split_telegram_text(clean_agent_output(text))
+    for index, chunk in enumerate(chunks):
+        markup = reply_markup if index == len(chunks) - 1 else None   # buttons under the last part
         rendered = render_telegram_html(chunk)
         try:
             await message.reply_text(
-                rendered, parse_mode="HTML", disable_web_page_preview=True
+                rendered, parse_mode="HTML", disable_web_page_preview=True, reply_markup=markup
             )
         except Exception as exc:
             # A malformed/unsupported entity must not make the whole reply disappear.
             if exc.__class__.__name__ not in {"BadRequest", "TelegramError"}:
                 raise
             LOGGER.warning("Telegram HTML rendering failed; sending plain text: %s", exc)
-            await message.reply_text(chunk, disable_web_page_preview=True)
+            await message.reply_text(chunk, disable_web_page_preview=True, reply_markup=markup)
 
 
 def main() -> None:
@@ -417,9 +460,10 @@ def main() -> None:
     allowed_user_id = _allowed_user_id()
 
     try:
-        from telegram import Update
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
         from telegram.ext import (
             Application,
+            CallbackQueryHandler,
             CommandHandler,
             ContextTypes,
             MessageHandler,
@@ -462,7 +506,7 @@ def main() -> None:
         await _send_text(
             update.effective_message,
             "Agent Hub đã kết nối. Gửi câu hỏi bình thường để Supervisor định tuyến.\n"
-            "Gửi một link để tóm tắt, gửi file PDF/DOCX/TXT (caption là câu hỏi) để hỏi tài liệu.\n"
+            "Gửi một link để tóm tắt, gửi file PDF/DOCX/TXT hoặc ảnh (caption là câu hỏi) để hỏi.\n"
             "Lệnh: /qa, /research, /search, /context, /code, /review, /undo, /doc, /doctor, "
             "/agents, /reset, /help",
         )
@@ -479,6 +523,8 @@ def main() -> None:
                       "/research deep <câu hỏi> — research sâu (tối đa 3 lần gọi LLM)",
                       "Gửi link (https://…) — tóm tắt trang đó (1 lần gọi LLM)",
                       "Gửi file PDF/DOCX/TXT/MD/code — caption là câu hỏi (1 lần gọi LLM)",
+                      "Gửi ảnh — caption là câu hỏi (1 lần gọi LLM); caption /code … hoặc /qa … để agent "
+                      "dùng nội dung ảnh (+1 lần gọi). Chữ trong ảnh không được che.",
                       "/doc <câu hỏi> — hỏi tiếp file vừa gửi · /doc clear — xoá file đã tải",
                       "/review [đường dẫn] — review thay đổi chưa commit (1 lần gọi LLM)",
                       "/undo · /undo list · /undo yes <id> — hoàn tác lần sửa code",
@@ -545,10 +591,49 @@ def main() -> None:
         hub.reset(user.id, chat.id)
         await _send_text(update.effective_message, "Đã tạo thread Telegram mới. Lịch sử thread cũ vẫn được giữ.")
 
+    def question_markup(question: str | None):
+        rows = buttons_for(question or "")
+        if not rows:
+            return None
+        token = question_token(question)
+        return InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=encode(answer, token))
+                                      for label, answer in row] for row in rows])
+
     async def answer_with_status(update: Update, work) -> None:
-        """Show a live "⏳ <bước> · Ns" status while ``work(on_progress)`` runs, then send the answer."""
+        """Show a live "⏳ <bước> · Ns" status while ``work(on_progress)`` runs, then send the answer.
+        When the answer is an agent question (approve patch, choose project...), buttons are attached."""
         reply = await run_with_status(update.effective_message, work)
-        await _send_text(update.effective_message, reply)
+        user, chat = update.effective_user, update.effective_chat
+        markup = None
+        try:
+            question = await asyncio.to_thread(hub.waiting_question, user.id, chat.id)
+            if question and question in reply:
+                markup = question_markup(question)
+        except Exception:
+            LOGGER.exception("Could not build answer buttons")
+        await _send_text(update.effective_message, reply, markup)
+
+    async def button_pressed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        query = update.callback_query
+        if query is None:
+            return
+        if not await authorized(update):
+            await query.answer()
+            return
+        user, chat = update.effective_user, update.effective_chat
+        parsed = decode(query.data or "")
+        question = await asyncio.to_thread(hub.waiting_question, user.id, chat.id)
+        stale = parsed is None or question is None or question_token(question) != parsed[0]
+        await query.answer("Nút này thuộc yêu cầu đã xong hoặc đã đổi; dùng tin nhắn mới nhất." if stale else None)
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)    # one tap per question
+        except Exception:
+            pass
+        if stale:
+            return
+        answer = parsed[1]
+        await answer_with_status(update, lambda progress: hub.run_message(user.id, chat.id, answer,
+                                                                          on_progress=progress))
 
     async def agent_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None:
@@ -639,6 +724,9 @@ def main() -> None:
         if document is None:
             return
         name = document.file_name or "document"
+        if is_image_path(name):              # image sent "as file" (uncompressed): same flow as a photo
+            await image_message(update, document, name, getattr(document, "file_size", None))
+            return
         try:
             check_name(name)                 # secret-looking names are refused before any download
         except DocumentError as exc:
@@ -667,6 +755,39 @@ def main() -> None:
         clear_uploads(store, chat.id, keep=5)       # keep only the newest few uploads per chat
         await ask_document(update, target, (message.caption or "").strip(), name)
 
+    async def image_message(update: Update, telegram_object, name: str, size: int | None) -> None:
+        message, chat, user = update.effective_message, update.effective_chat, update.effective_user
+        if not images_enabled():
+            await _send_text(message, "Gửi ảnh đang tắt (HUB_IMAGES=false).")
+            return
+        if is_secret_name(name):
+            await _send_text(message, f"Từ chối {name}: tên file giống file bí mật.")
+            return
+        limit = max_image_bytes()
+        if size and size > limit:
+            await _send_text(message, f"Ảnh quá lớn. Giới hạn {limit / 1048576:.0f} MB (HUB_IMAGE_MAX_MB).")
+            return
+        folder = uploads_dir(store, chat.id)
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / safe_upload_name(name)
+        try:
+            telegram_file = await telegram_object.get_file()
+            await telegram_file.download_to_drive(custom_path=target)
+        except Exception as exc:
+            LOGGER.exception("Telegram image download failed")
+            await _send_text(message, f"Không tải được ảnh từ Telegram: {type(exc).__name__}: {exc}")
+            return
+        clear_uploads(store, chat.id, keep=5)
+        caption = (message.caption or "").strip()
+        await answer_with_status(update, lambda progress: hub.run_image(
+            user.id, chat.id, target, caption, on_progress=progress, name=name))
+
+    async def photo_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await authorized(update) or update.effective_message is None or not update.effective_message.photo:
+            return
+        photo = update.effective_message.photo[-1]          # largest size Telegram kept
+        await image_message(update, photo, f"photo-{photo.file_unique_id}.jpg", photo.file_size)
+
     application = Application.builder().token(token).post_init(start_scheduler).build()
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("recall", recall_command))
@@ -682,6 +803,8 @@ def main() -> None:
     application.add_handler(CommandHandler("doc", doc_cmd))
     for name in agent_names:
         application.add_handler(CommandHandler(name, agent_command))
+    application.add_handler(CallbackQueryHandler(button_pressed))
+    application.add_handler(MessageHandler(filters.PHOTO, photo_message))
     application.add_handler(MessageHandler(filters.Document.ALL, document_message))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_message))
 

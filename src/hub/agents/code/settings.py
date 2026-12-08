@@ -18,7 +18,7 @@ MODEL_STRATEGIES = ("cheap", "hybrid", "strong")
 INT_BOUNDS = {
     "max_repair_attempts": (0, 3),
     "max_rounds": (1, 3),
-    "explore_rounds": (0, 3),
+    "explore_rounds": (0, 10),
     "max_tool_calls": (1, 200),
     "max_llm_calls": (1, 30),
     "max_context_chars": (2_000, 200_000),
@@ -33,9 +33,9 @@ class CodeSettings:
     model_strategy: str = "hybrid"
     max_repair_attempts: int = 2
     max_rounds: int = 3          # work rounds: after each applied patch Python checks what is left and may continue/ask
-    explore_rounds: int = 1      # times the model may answer "need_files" (read more) before proposing (0 = off)
-    max_tool_calls: int = 40
-    max_llm_calls: int = 6       # hard cap of Gemini requests for one /code task (free-tier friendly)
+    explore_rounds: int = 4      # tool-loop turns (read/grep/glob/ls/outline/run_tests) per proposal (0 = off)
+    max_tool_calls: int = 60
+    max_llm_calls: int = 8       # hard cap of Gemini requests for one /code task (free-tier friendly)
     max_context_chars: int = 24_000
     auto_run_tests: bool = True
     command_timeout: int = 300

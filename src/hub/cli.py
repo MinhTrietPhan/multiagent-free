@@ -2,7 +2,8 @@
 """Chat loop. Handles agent questions (interrupts) transparently.
 
 Chọn agent thẳng:  /qa <câu hỏi>   /context <yêu cầu>   -> bỏ qua bước LLM điều phối (đỡ tốn request).
-Lệnh:              /help  /agents  /models  /reset  /review  /undo  /doc  /doctor
+Lệnh:              /help  /agents  /models  /reset  /review  /undo  /doc  /doctor  /paste
+Ảnh:               kéo file ảnh vào terminal hoặc /paste (ảnh trong clipboard); xem hub.images.
 """
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
@@ -20,6 +21,7 @@ from .config import MODEL_POOL
 from .doctor import run_doctor
 from .documents import ask_file
 from .graph import build_hub
+from .images import PRIVACY_NOTE, ImageError
 from .model_router import TRACKER
 from .progress import listening
 from .registry import AGENTS
@@ -203,6 +205,47 @@ def parse_doc_args(raw: str) -> tuple[str, str]:
     return path, question.strip()
 
 
+IMAGE_USAGE = ("Ảnh trong terminal: kéo file ảnh vào cửa sổ (đường dẫn được dán vào), hoặc chụp Win+Shift+S rồi gõ "
+               "/paste [câu hỏi]. Thêm /code, /qa... để agent đó dùng nội dung ảnh, ví dụ: /paste /code sửa lỗi này")
+
+
+def take_images(text: str, agent_names: list[str]) -> tuple[str, list[Path]]:
+    """'/paste <rest>' -> clipboard image + rest; image paths dragged into the message are pulled out.
+
+    /doc keeps its own path argument. Raises ImageError (clipboard empty, images used with a command
+    that cannot take them)."""
+    from .images import ImageError, grab_clipboard, split_image_paths
+    paths: list[Path] = []
+    head = text.split()[0].lower() if text.split() else ""
+    if head == "/paste":
+        paths.append(grab_clipboard())
+        text = text[len("/paste"):].strip()
+        head = text.split()[0].lower() if text.split() else ""
+    if head == "/doc":
+        return text, paths
+    found, rest = split_image_paths(text)
+    if found:
+        paths += found
+        text = rest
+        head = text.split()[0].lower() if text.split() else ""
+    if paths and head.startswith("/") and head[1:] not in agent_names:
+        raise ImageError(f"Ảnh không dùng được với {head}. " + IMAGE_USAGE)
+    return text, paths
+
+
+def image_turn(text: str, paths: list[Path], agent_names: list[str], llm_factory=None) -> tuple[str | None, str]:
+    """Images + message -> (direct answer, '') when no agent is named, else (None, agent request with
+    the image content as text). One vision request either way."""
+    from .images import answer_images, describe_images, load_all, with_image_text
+    kwargs = {"llm_factory": llm_factory} if llm_factory else {}
+    images = load_all(paths)
+    forced, body = parse_route(text, agent_names)
+    if forced is None:
+        return call_with_progress(answer_images, images, text, **kwargs), ""
+    description = call_with_progress(describe_images, images, body, **kwargs)
+    return None, f"/{forced} " + with_image_text(body or "Xem nội dung ảnh đính kèm và xử lý.", images, description)
+
+
 def input_prompt(label: str = "Bạn") -> str:
     """Distinct prompt so user input is visually separated from agent output."""
     color = _color_enabled()
@@ -332,7 +375,9 @@ def help_text() -> str:
     lines += ['Không có prefix -> Python định tuyến theo từ khoá; chỉ câu mơ hồ mới tốn 1 request LLM điều phối.',
               '/research deep <câu hỏi> -> research sâu: kế hoạch LLM + tìm phần còn thiếu + câu trả lời có trích dẫn (≤3 request).',
               'Câu có link https://… -> tóm tắt/trả lời theo trang đó (1 request).',
-              '/doc <đường dẫn> | <câu hỏi> -> hỏi file PDF/DOCX/TXT/MD/code (1 request; bỏ câu hỏi để tóm tắt).',
+              '/doc <đường dẫn> | <câu hỏi> -> hỏi file PDF/DOCX/TXT/MD/code hoặc ảnh (1 request; bỏ câu hỏi để tóm tắt).',
+              'Ảnh: kéo file ảnh vào terminal, hoặc Win+Shift+S rồi /paste [câu hỏi] (1 request). '
+              'Kèm /code, /qa... (vd /paste /code sửa lỗi này) để agent dùng nội dung ảnh (+1 request).',
               '/review [đường dẫn] -> review thay đổi chưa commit của project (1 request).',
               '/undo · /undo list · /undo <id> · /undo yes <id> -> xem/hoàn tác lần sửa code của /code (0 request).',
               '/doctor [ping] -> kiểm tra cài đặt; ping gọi thử Gemini 1 request (không in giá trị key).',
@@ -463,6 +508,28 @@ def main():
             continue
         if text.lower() in {"exit", "quit"}:
             break
+        try:
+            text, image_paths = take_images(text, names)
+            if image_paths:
+                print(_paint(f"  🖼 {', '.join(p.name for p in image_paths)} · {PRIVACY_NOTE}", "dim", _color_enabled()))
+                TRACKER.begin_turn()
+                answer, routed = image_turn(text, image_paths, names)
+                if answer is not None:
+                    _print_turn_notes()
+                    print_agent_reply("vision", answer, model=" → ".join(TRACKER.turn_models) or None)
+                    store.save_turn(thread_id, f"[ảnh {', '.join(p.name for p in image_paths)}] {text}", answer, "vision")
+                    continue
+                print(_paint("  ↳ Đã đọc nội dung ảnh, chuyển cho agent", "dim", _color_enabled()))
+                text = routed
+        except ImageError as exc:
+            print(_paint(f"Ảnh: {exc}", "yellow", _color_enabled()))
+            continue
+        except Exception as exc:
+            _print_turn_notes()
+            print(_paint(f"\nLỖI · đọc ảnh: {type(exc).__name__}: {exc}", "red", _color_enabled(), bold=True))
+            continue
+        if not text:
+            continue
         cmd = text.split()[0].lower()
         if cmd in {"/help", "/agents"}:
             print(help_text())

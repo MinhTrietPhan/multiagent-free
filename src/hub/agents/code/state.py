@@ -28,6 +28,7 @@ class CodeState(TypedDict, total=False):
 
     context: str            # text sent to Gemini
     context_files: list[str]
+    explore_log: list[str]  # tool calls the model made in the tool loop (shown in approval/report)
     touched: list[str]      # files already changed in this run (re-read first when repairing)
     feedback: str           # why the previous proposal was rejected / failed
     model_key: str

@@ -48,6 +48,12 @@ def _preview(diff_text: str, budget: int) -> tuple[str, int]:
     return "\n".join(out), 0
 
 
+def explored_line(state: dict, limit: int = 240) -> str:
+    """'Đã tự xem (5): grep `foo`; read src/a.py; …' or '' when the model used no tool."""
+    log = state.get("explore_log") or []
+    return f"Đã tự xem ({len(log)}): " + _clip("; ".join(log), limit) if log else ""
+
+
 def render_approval_prompt(state: dict) -> str:
     proposal = state.get("proposal") or {}
     attempt = state.get("repair_attempts", 0)
@@ -67,6 +73,8 @@ def render_approval_prompt(state: dict) -> str:
     if risks:
         head.append("Rủi ro: " + _clip("; ".join(risks[:4]), 300))
         head.append("")
+    if explored := explored_line(state):
+        head += [explored, ""]
     head.append("File bị ảnh hưởng:")
     for change in (state.get("changes") or [])[:12]:
         mark = "+" if change["action"] == "create" else "~"
@@ -171,6 +179,8 @@ def render_report(state: dict, git_stat: str | None = None) -> str:
         lines.append(f"Python nhận thấy: {_clip(finding, 240)}")
     if state.get("learned"):
         lines.append(f"Đã lưu công thức cho lần sau: {state['learned']} (sửa/xoá tuỳ ý)")
+    if explored := explored_line(state, 300):
+        lines.append(explored)
     settings = state.get("settings") or {}
     lines.append(f"Gemini: {state.get('llm_calls', 0)}/{settings.get('max_llm_calls', '?')} lần gọi · "
                  f"Tool calls: {state.get('tool_calls', 0)}/{settings.get('max_tool_calls', '?')}")

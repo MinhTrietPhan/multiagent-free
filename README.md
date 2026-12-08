@@ -33,7 +33,7 @@ Research Agent
 
 Code Agent (LangGraph subgraph)
   entry -> resolve project (+ công thức đã học) -> gather (Python: import graph, symbol, AST slice)
-        -> propose (need_files / remaining / question trong 1 lần gọi) -> validate
+        -> propose (vòng gọi tool: read/grep/glob/ls/outline/run_tests; rồi edits / remaining / question) -> validate
         -> approval (human) -> execute (apply + checks + Python review) -> report (+ lưu công thức)
               ^---- repair loop (context gọn) ----|      ^---- next round / ask user ----|
 ```
@@ -47,7 +47,7 @@ Yêu cầu Python 3.11+ (khuyến nghị 3.12) và [Conda](https://docs.conda.io
 ```powershell
 conda create -n agent-hub python=3.12 -y
 conda activate agent-hub
-pip install -e ".[research,telegram,docs,dev]"
+pip install -e ".[research,telegram,docs,images,dev]"
 copy .env.example .env      # macOS/Linux: cp .env.example .env
 ```
 
@@ -58,9 +58,10 @@ Các extra (cài thêm khi cần):
 | `research` | Research Agent (ddgs, requests, trafilatura, beautifulsoup4) |
 | `telegram` | Telegram Bot (`python-telegram-bot`) |
 | `docs` | Hỏi file PDF/DOCX bằng `/doc` và file gửi qua Telegram (`pypdf`, `python-docx`); file văn bản/code không cần extra này |
+| `images` | `/paste` ảnh từ clipboard và thu nhỏ ảnh lớn (`pillow`); ảnh PNG/JPG/WebP kéo vào terminal vẫn dùng được khi thiếu extra này |
 | `dev` | `pytest` |
 | `tokens` | Đếm token chính xác (`tiktoken`); mặc định ước lượng chars/4 |
-| `mcp` | MCP bridge (`langchain-mcp-adapters`) |
+| `mcp` | MCP: dùng tool MCP bên ngoài (`langchain-mcp-adapters`) và chạy Agent Hub làm MCP server `hub-mcp` (`mcp`) |
 
 Điền `GOOGLE_API_KEY` trong `.env` nếu dùng QA, Supervisor hoặc Code Agent. Research Agent dùng Gemini cho planner/summarizer; đặt `HUB_RESEARCH_LLM=false` để chạy hoàn toàn bằng Python mà không cần API key.
 
@@ -127,7 +128,13 @@ Các lệnh khác trong CLI:
 - `/recall <từ khoá>`: tìm trong hội thoại cũ bằng SQLite FTS5, không dấu, không gọi LLM.
 - `/review [đường dẫn]`: review các thay đổi chưa commit của project đang chọn (1 request). Xem [Tiện ích](#tiện-ích).
 - `/undo`, `/undo list`, `/undo <id>`, `/undo yes <id>`: xem hoặc hoàn tác một lần sửa code của `/code` (0 request).
-- `/doc <đường dẫn> | <câu hỏi>`: hỏi một file PDF/DOCX/văn bản/code; bỏ câu hỏi để tóm tắt (1 request).
+- `/doc <đường dẫn> | <câu hỏi>`: hỏi một file PDF/DOCX/văn bản/code hoặc ảnh; bỏ câu hỏi để tóm tắt (1 request).
+- **Ảnh trong terminal** (Gemini đọc ảnh trực tiếp, không cần model khác):
+  - Kéo file ảnh vào cửa sổ terminal (đường dẫn được dán vào tin nhắn), hoặc chụp bằng `Win+Shift+S` rồi gõ `/paste [câu hỏi]`.
+  - Không có tên agent: Gemini trả lời thẳng về ảnh (1 request). Ví dụ: `/paste lỗi này là gì?`.
+  - Có tên agent (`/code`, `/qa`, `/research`…): Gemini chép nội dung ảnh thành chữ (log, traceback, code được chép nguyên văn; sơ đồ thành danh sách khối/mũi tên), rồi agent chạy như bình thường với phần chữ đó (+1 request). Ví dụ: `/paste /code sửa lỗi này trong dự án "D:\proj"`.
+  - Tối đa 4 ảnh/lần, mỗi ảnh ≤ `HUB_IMAGE_MAX_MB` (mặc định 8); ảnh lớn được thu nhỏ còn cạnh dài 1568 px. Ảnh dán từ clipboard lưu ở `<HUB_DATA_DIR>/uploads/cli/` (giữ 10 ảnh gần nhất).
+  - **Chữ trong ảnh không che được** (key, email, đường dẫn…): mỗi lần gửi đều có cảnh báo, egress log ghi `[ảnh <mime> sha256:…]` thay cho nội dung. Tắt hẳn bằng `HUB_IMAGES=false`.
 - `/doctor [ping]`: kiểm tra cài đặt; `ping` gọi thử Gemini 1 request. Không bao giờ in giá trị key.
 - `/skills`, `/tools`, `/tool <name> <JSON>`, `/history`, `/memory`, `/remember`, `/reset`, `exit`.
 
@@ -159,6 +166,7 @@ Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <
 
 - **Tin nhắn trạng thái:** ngay khi bạn gửi, bot trả lời `⏳ Đang xử lý… · 0s` rồi sửa tin nhắn đó theo từng bước (`⏳ Đọc trang 2/4 · 9s`), đồng thời giữ trạng thái "đang nhập…". Có câu trả lời thì tin nhắn trạng thái được xoá.
 - **Gửi link:** tin nhắn có `https://…` được tóm tắt theo trang đó, hoặc trả lời câu hỏi kèm theo link (1 request).
+- **Gửi ảnh:** gửi ảnh thường (photo) hoặc gửi ảnh dạng file (giữ nguyên chất lượng). Caption là câu hỏi; không có caption thì bot mô tả ảnh (1 request). Caption `/code …`, `/qa …`, `/research …`: Gemini chép nội dung ảnh thành chữ rồi agent đó xử lý (+1 request), ví dụ chụp traceback rồi caption `/code sửa lỗi này`. Hỏi tiếp bằng `/doc <câu hỏi>`. Chữ trong ảnh không được che; tắt bằng `HUB_IMAGES=false`.
 - **Gửi file:** PDF, DOCX hoặc file văn bản/code (cần extra `docs` cho PDF/DOCX). Caption là câu hỏi; không có caption thì bot tóm tắt. Hỏi tiếp bằng `/doc <câu hỏi>`, xoá file đã tải bằng `/doc clear`.
   - File được lưu ở `<HUB_DATA_DIR>/uploads/<chat>/`; bot chỉ giữ 5 file gần nhất mỗi chat.
   - Tên file giống file bí mật (`.env`, `id_rsa`, `credentials.json`…) bị từ chối **trước khi tải về**. File lớn hơn `HUB_DOC_MAX_MB` (mặc định 10, tối đa 20 MB) cũng bị từ chối.
@@ -175,7 +183,57 @@ Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <
 - Lần chạy bị lỡ khi bot tắt chỉ được chạy bù trong `HUB_SCHEDULE_CATCHUP_MINUTES` phút (mặc định 30).
 - Mỗi lịch chạy trong một thread riêng, nên không bao giờ bị hiểu nhầm là câu trả lời cho một câu hỏi đang chờ trong chat. Lịch chạy không có tin nhắn trạng thái.
 
-Khi agent cần hỏi lại (chọn project, duyệt patch, câu hỏi của Code Agent), hãy **trả lời bằng tin nhắn tiếp theo**; tin nhắn đó được dùng làm câu trả lời. Câu hỏi đang chờ được lưu trong checkpoint SQLite, nên restart bot vẫn trả lời tiếp được. Gửi một lệnh agent (`/qa …`, `/code …`) thay vì trả lời thì yêu cầu đang chờ bị bỏ (không có file nào bị ghi trước khi bạn duyệt).
+Khi agent cần hỏi lại (chọn project, duyệt patch, câu hỏi của Code Agent), bot gắn **nút bấm** dưới câu hỏi: `✅ Áp dụng` / `❌ Huỷ` / `📄 Diff` cho patch, số thứ tự khi chọn dự án, `1 · map`… cho menu context, `⏹ Dừng` cho câu hỏi của Code Agent. Nút chỉ gửi đúng chữ bạn có thể gõ (`y`, `n`, `diff 2`, `1`…). Mỗi nút gắn với đúng câu hỏi đã hiện: bấm nút của một câu hỏi cũ (patch trước, trang diff đã qua) bị từ chối, nên không thể duyệt nhầm patch khác. Vẫn có thể **trả lời bằng tin nhắn tiếp theo**; tin nhắn đó được dùng làm câu trả lời. Câu hỏi đang chờ được lưu trong checkpoint SQLite, nên restart bot vẫn trả lời tiếp được. Gửi một lệnh agent (`/qa …`, `/code …`) thay vì trả lời thì yêu cầu đang chờ bị bỏ (không có file nào bị ghi trước khi bạn duyệt).
+
+## MCP server: dùng Agent Hub từ Claude Code, Claude Desktop, Cursor…
+
+`hub-mcp` chạy Agent Hub như một MCP server (stdio). Công cụ AI khác gọi được các agent của bạn, và mọi request Gemini vẫn đi qua cùng gateway (che dữ liệu, giới hạn tốc độ, egress log).
+
+| Tool | Làm gì | Request Gemini |
+|---|---|---|
+| `research(query, deep=false)` | Research có nguồn | 1–3 |
+| `ask_project(question, project_path)` | Hỏi về code của một dự án (QA Agent) | 1 |
+| `search_code(query, project_path, max_results=30)` | Tìm hàm/class/chuỗi trong dự án | 0 |
+| `project_context(project_path, mode="map")` | Bản đồ dự án `map`/`balanced`/`full`, trả về dạng chữ (không ghi file) | 0 |
+| `ask_document(path, question="")` | Hỏi file PDF/DOCX/văn bản/code hoặc ảnh | 1 |
+| `review_changes(project_path)` | Review thay đổi chưa commit | 1 |
+
+- `project_path` phải là đường dẫn tuyệt đối nằm trong `HUB_WORKSPACE_ROOTS`; file bí mật và `.hubignore` không bao giờ được đọc.
+- **Không** có tool nào ghi vào dự án. Code Agent không được đưa ra MCP vì nó cần bước duyệt patch của con người.
+- Mỗi lần gọi chạy trong thread riêng trong bộ nhớ. Nếu agent cần hỏi lại (ví dụ chọn dự án), câu hỏi được trả về dạng chữ để bạn gọi lại rõ hơn.
+
+Cài và đăng ký với Claude Code (dùng python của môi trường conda để server đọc đúng `.env` của Agent Hub):
+
+```powershell
+conda activate agent-hub
+pip install -e ".[mcp]"
+claude mcp add agent-hub -- "$((Get-Command python).Source)" -m hub.mcp_server   # ghi đường dẫn đầy đủ của python trong env
+```
+
+Với Claude Desktop/Cursor, thêm vào cấu hình MCP (`command` là python.exe của env `agent-hub`, `cwd` là thư mục agent-hub để đọc `.env`):
+
+```json
+{ "mcpServers": { "agent-hub": { "command": "C:/…/envs/agent-hub/python.exe", "args": ["-m", "hub.mcp_server"], "cwd": "D:/…/agent-hub" } } }
+```
+
+## Đánh giá Code Agent (`hub-eval`)
+
+Test trong `tests/` kiểm tra code đúng; `hub-eval` đo **agent làm việc tốt đến đâu và tốn bao nhiêu** với model thật.
+
+- `benchmarks/code_tasks.json`: 6 dự án nhỏ + yêu cầu (thêm hàm, sửa test fail mà không nêu tên file, đăng ký vào factory, đổi tên khắp dự án, thêm cấu hình, sửa lỗi từ traceback).
+- `benchmarks/code_tasks_hard.json` (`--hard`): 5 task khó, dự án lớn hơn ngân sách context mặc định: lỗi nằm sâu trong dự án lớn, tính năng phải sửa 4 file, lỗi chỉ lộ ra khi chạy test, module cũ trùng tên hàm (bẫy), đổi khoá cấu hình ở 8 nơi. Sinh bằng `python benchmarks/build_hard_tasks.py`.
+- Mỗi task chạy Code Agent ở `approval_mode=auto` trong thư mục tạm, rồi thêm **test ẩn** agent không thấy và chạy pytest. Chỉ pass khi test ẩn pass.
+- Ghi lại: pass/fail, số request, token, tool calls, số lệnh công cụ của vòng gọi tool, thời gian. Kết quả JSONL trong `benchmarks/results/` (không commit).
+
+```powershell
+hub-eval --check-tasks                    # kiểm tra bộ task (0 request)
+hub-eval                                  # chạy tất cả (~6–20 request)
+hub-eval --set explore_rounds=0           # so sánh: tắt vòng gọi tool
+hub-eval --hard                           # bộ task khó (dùng để đo vòng gọi tool)
+hub-eval --only fix-failing-test-unnamed-file --repeat 3
+```
+
+Mỗi lần chạy tốn request thật của bạn; dùng `--only` khi chỉ cần đo một thay đổi.
 
 ## Code Agent
 
@@ -200,7 +258,10 @@ Code Agent thao tác trực tiếp trên source code của một dự án theo y
    - Dựng import graph và chỉ mục symbol, rồi chọn file liên quan: file được nêu tên, file import nó hoặc được nó import, và nơi đăng ký/factory dùng symbol đó. Mỗi file kèm lý do được chọn.
    - File dài được **cắt theo AST**: giữ import, thân đầy đủ của hàm/class liên quan, và chỉ chữ ký của phần còn lại. Đoạn giữa file không còn bị mất.
    - Agent cũng đọc `CONTRIBUTING.md`/`AGENTS.md`/`CLAUDE.md` nếu có.
-3. **Đề xuất, trong một lần gọi Gemini.** Model hoặc trả về chỉnh sửa, hoặc xin đọc thêm file (`need_files`, tối đa `explore_rounds` lần). Model cũng có thể nêu sẵn việc cho vòng sau (`remaining`) hoặc một câu hỏi (`question`). Python kiểm tra đề xuất rồi hiển thị kế hoạch, danh sách file, các lệnh sẽ chạy và diff.
+3. **Đề xuất, có vòng gọi tool.** Nếu context Python dựng sẵn là đủ, model trả chỉnh sửa ngay (1 lần gọi). Nếu thiếu, model tự gọi công cụ **chỉ đọc**, gom tối đa 6 lệnh vào một lượt:
+   - `read` (cả file hoặc đoạn `start`–`end`), `grep` (regex trong project), `glob` (vd `src/**/*.py`), `ls`, `outline` (class/hàm kèm số dòng), `run_tests` (pytest của project, để tái hiện lỗi trước khi sửa; tối đa 2 lần).
+   - Python chạy các lệnh với cùng luật bảo mật như mọi chỗ khác (không đọc `.env`/secret/`.hubignore`, không ra ngoài project) rồi gửi kết quả lại. Mỗi lượt công cụ tốn 1 request; tối đa `explore_rounds` lượt, gọi trùng lệnh thì vòng lặp dừng.
+   - Model cũng có thể nêu sẵn việc cho vòng sau (`remaining`) hoặc một câu hỏi (`question`). Python kiểm tra đề xuất rồi hiển thị kế hoạch, những gì agent đã tự xem (`Đã tự xem (N): …`), danh sách file, các lệnh sẽ chạy và diff.
 4. **Bạn trả lời:** `y` = áp dụng · `n` = huỷ · `diff [số file]` = xem diff đầy đủ. Mọi nội dung khác đều được coi là huỷ.
 5. **Áp dụng và kiểm tra.** Agent áp dụng patch (có backup) rồi chạy kiểm tra. Sau đó Python tự rà soát: nếu có class/hàm mới chưa được đăng ký ở đâu, agent mới gọi thêm **một** lần review. Nếu còn `remaining`, agent sang vòng sau mà không cần review (vẫn xin duyệt). Nếu cần bạn quyết định, agent hỏi đúng một câu (trả lời bằng chữ, hoặc gõ `dừng` để kết thúc).
 6. **Báo cáo:**
@@ -256,10 +317,10 @@ Lưu tại `<HUB_DATA_DIR>/code-agent.json` (mặc định `~/.agent-hub/code-ag
 | `approval_mode` | `approve` | `approve`: xin duyệt trước khi sửa; `auto`: tự áp dụng trong phạm vi cho phép (chỉ bật bằng cách sửa tay file JSON) |
 | `model_strategy` | `hybrid` | `cheap`: luôn dùng model `code`; `hybrid`: model `code_strong` khi sửa lỗi, refactor/debug hoặc chạm từ 3 file; `strong`: luôn `code_strong` |
 | `max_rounds` | `3` (1–3) | Số vòng làm việc (sau mỗi patch, agent rà soát và có thể làm tiếp/hỏi bạn); `1` = chỉ một patch |
-| `explore_rounds` | `1` (0–3) | Số lần model được trả `need_files` (xin đọc thêm) trước khi đề xuất; `0` = tắt |
-| `max_llm_calls` | `6` (1–30) | Giới hạn cứng số request Gemini cho một tác vụ `/code` |
+| `explore_rounds` | `4` (0–10) | Số lượt gọi công cụ (read/grep/glob/ls/outline/run_tests) trước khi phải đề xuất; mỗi lượt 1 request; `0` = tắt |
+| `max_llm_calls` | `8` (1–30) | Giới hạn cứng số request Gemini cho một tác vụ `/code` |
 | `max_repair_attempts` | `2` (0–3) | Số lần sửa lại khi patch bị từ chối hoặc kiểm tra thất bại |
-| `max_tool_calls` | `40` | Giới hạn thao tác (đọc, tìm, gọi model, chạy lệnh) mỗi lần chạy |
+| `max_tool_calls` | `60` | Giới hạn thao tác (đọc, tìm, gọi model, chạy lệnh) mỗi lần chạy |
 | `max_context_chars` | `24000` | Giới hạn context gửi cho Gemini |
 | `auto_run_tests` | `true` | Tự chạy kiểm tra sau khi áp dụng |
 | `learn_skills` | `true` | Sau khi thành công, ghi công thức vào `<project>/.hub/skills/` (không tốn lần gọi) |
@@ -396,7 +457,7 @@ HUB_PROJECT_SCAN_DEPTH=4
 - **MemoryStore:** SQLite conversation history có chỉ mục FTS5 (không dấu; dùng LIKE nếu SQLite không có FTS5), cùng user/project Markdown memory.
 - **SkillRegistry:** nạp `SKILL.md`.
 - **ToolRegistry:** shared tools; tool có side effect yêu cầu xác nhận.
-- **MCP:** tùy chọn, cấu hình bằng `HUB_MCP_SERVERS`.
+- **MCP:** client tùy chọn (`HUB_MCP_SERVERS`) và server `hub-mcp` (xem [MCP server](#mcp-server-dùng-agent-hub-từ-claude-code-claude-desktop-cursor)).
 
 ## Tests
 
@@ -405,4 +466,4 @@ conda activate agent-hub
 pytest -q
 ```
 
-Test không cần Internet, không cần Gemini và không cần model local (dùng fake). `tests/conftest.py` cô lập test khỏi `.env` thật của bạn (ví dụ `HUB_WORKSPACE_ROOTS`, `HUB_DATA_DIR`). Riêng `tests/test_gateway_privacy.py` kiểm tra rằng secret trong prompt không bao giờ lọt ra ngoài: không vào model, không vào ledger hay egress log, và không qua công cụ QA. MCP cần kiểm thử riêng với server thật. Không commit `.env`, API keys hoặc dữ liệu memory cá nhân.
+Test không cần Internet, không cần Gemini và không cần model local (dùng fake). `tests/conftest.py` cô lập test khỏi `.env` thật của bạn (ví dụ `HUB_WORKSPACE_ROOTS`, `HUB_DATA_DIR`). Riêng `tests/test_gateway_privacy.py` kiểm tra rằng secret trong prompt không bao giờ lọt ra ngoài: không vào model, không vào ledger hay egress log, và không qua công cụ QA. MCP server được test với agent giả; phần đăng ký tool FastMCP chỉ chạy khi đã cài extra `mcp`. CI (`.github/workflows/tests.yml`) chạy toàn bộ test trên Ubuntu và Windows (Python 3.11/3.12) mỗi lần push/PR. Không commit `.env`, API keys hoặc dữ liệu memory cá nhân.

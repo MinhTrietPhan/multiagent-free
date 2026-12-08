@@ -1,0 +1,126 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "add-function",
+      "tags": [
+        "simple"
+      ],
+      "request": "thêm hàm sub(a, b) trả về a - b vào calc.py",
+      "files": {
+        "calc.py": "def add(a, b):\n    return a + b\n",
+        "tests/test_calc.py": "from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
+      },
+      "hidden_tests": {
+        "tests/test_eval_hidden.py": "from calc import add, sub\n\n\ndef test_sub():\n    assert sub(5, 3) == 2\n\n\ndef test_add_kept():\n    assert add(2, 2) == 4\n"
+      },
+      "reference": {
+        "calc.py": "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n"
+      }
+    },
+    {
+      "id": "fix-failing-test-unnamed-file",
+      "tags": [
+        "debug",
+        "explore"
+      ],
+      "request": "test tests/test_cart.py đang fail. Tìm nguyên nhân trong code và sửa; không sửa file test.",
+      "files": {
+        "shop/__init__.py": "",
+        "shop/pricing.py": "def apply_discount(price: float, percent: float) -> float:\n    \"\"\"Giảm giá theo phần trăm.\"\"\"\n    return price - price * percent\n",
+        "shop/cart.py": "from shop.pricing import apply_discount\n\n\nclass Cart:\n    def __init__(self):\n        self.items = []\n\n    def add(self, price: float):\n        self.items.append(price)\n\n    def total(self, discount_percent: float = 0) -> float:\n        return apply_discount(sum(self.items), discount_percent)\n",
+        "tests/test_cart.py": "from shop.cart import Cart\n\n\ndef test_total_with_10_percent_discount():\n    cart = Cart()\n    cart.add(100)\n    cart.add(100)\n    assert cart.total(10) == 180\n"
+      },
+      "hidden_tests": {
+        "tests/test_eval_hidden.py": "from shop.cart import Cart\nfrom shop.pricing import apply_discount\n\n\ndef test_no_discount():\n    assert apply_discount(50, 0) == 50\n\n\ndef test_half():\n    assert apply_discount(80, 50) == 40\n\n\ndef test_cart_total():\n    c = Cart()\n    c.add(10)\n    assert c.total(10) == 9\n"
+      },
+      "reference": {
+        "shop/pricing.py": "def apply_discount(price: float, percent: float) -> float:\n    \"\"\"Giảm giá theo phần trăm.\"\"\"\n    return price - price * percent / 100\n"
+      }
+    },
+    {
+      "id": "register-in-factory",
+      "tags": [
+        "multi-file"
+      ],
+      "request": "thêm model Tiny giống Small nhưng size = 1, và đăng ký để get_model('tiny') chạy được",
+      "files": {
+        "models/__init__.py": "",
+        "models/nets.py": "class Small:\n    size = 8\n\n    def describe(self):\n        return f\"{type(self).__name__}({self.size})\"\n\n\nclass Large:\n    size = 64\n\n    def describe(self):\n        return f\"{type(self).__name__}({self.size})\"\n",
+        "models/factory.py": "from models.nets import Large, Small\n\nMODELS = {\"small\": Small, \"large\": Large}\n\n\ndef get_model(name: str):\n    return MODELS[name]()\n",
+        "tests/test_factory.py": "from models.factory import get_model\n\n\ndef test_small():\n    assert get_model('small').size == 8\n"
+      },
+      "hidden_tests": {
+        "tests/test_eval_hidden.py": "from models.factory import get_model\n\n\ndef test_tiny():\n    m = get_model('tiny')\n    assert m.size == 1 and m.describe() == 'Tiny(1)'\n\n\ndef test_existing_kept():\n    assert get_model('large').size == 64\n"
+      },
+      "reference": {
+        "models/nets.py": "class Small:\n    size = 8\n\n    def describe(self):\n        return f\"{type(self).__name__}({self.size})\"\n\n\nclass Large:\n    size = 64\n\n    def describe(self):\n        return f\"{type(self).__name__}({self.size})\"\n\n\nclass Tiny(Small):\n    size = 1\n",
+        "models/factory.py": "from models.nets import Large, Small, Tiny\n\nMODELS = {\"small\": Small, \"large\": Large, \"tiny\": Tiny}\n\n\ndef get_model(name: str):\n    return MODELS[name]()\n"
+      }
+    },
+    {
+      "id": "rename-across-files",
+      "tags": [
+        "refactor",
+        "explore"
+      ],
+      "request": "đổi tên hàm norm thành normalize_text ở mọi nơi trong dự án (định nghĩa và mọi chỗ gọi)",
+      "files": {
+        "utils/__init__.py": "",
+        "utils/text.py": "def norm(s: str) -> str:\n    return \" \".join(s.split()).casefold()\n",
+        "app/__init__.py": "",
+        "app/search.py": "from utils.text import norm\n\n\ndef matches(query: str, doc: str) -> bool:\n    return norm(query) in norm(doc)\n",
+        "app/tags.py": "from utils import text\n\n\ndef clean_tags(tags):\n    return sorted({text.norm(t) for t in tags if t.strip()})\n",
+        "tests/test_search.py": "from app.search import matches\n\n\ndef test_matches():\n    assert matches('Hello', '  hello   world ')\n"
+      },
+      "hidden_tests": {
+        "tests/test_eval_hidden.py": "import utils.text as t\nfrom app.search import matches\nfrom app.tags import clean_tags\n\n\ndef test_renamed():\n    assert t.normalize_text('  A  B ') == 'a b'\n    assert not hasattr(t, 'norm')\n\n\ndef test_callers():\n    assert matches('X', 'x y')\n    assert clean_tags([' B ', 'a', ' ']) == ['a', 'b']\n"
+      },
+      "reference": {
+        "utils/text.py": "def normalize_text(s: str) -> str:\n    return \" \".join(s.split()).casefold()\n",
+        "app/search.py": "from utils.text import normalize_text\n\n\ndef matches(query: str, doc: str) -> bool:\n    return normalize_text(query) in normalize_text(doc)\n",
+        "app/tags.py": "from utils import text\n\n\ndef clean_tags(tags):\n    return sorted({text.normalize_text(t) for t in tags if t.strip()})\n"
+      }
+    },
+    {
+      "id": "config-option",
+      "tags": [
+        "multi-file"
+      ],
+      "request": "thêm tuỳ chọn cấu hình timeout mặc định là 30, và cho Server có thuộc tính timeout lấy từ cấu hình",
+      "files": {
+        "app/__init__.py": "",
+        "app/config.py": "DEFAULTS = {\n    \"host\": \"127.0.0.1\",\n    \"port\": 8000,\n}\n\n\ndef load_config(overrides=None) -> dict:\n    config = dict(DEFAULTS)\n    config.update(overrides or {})\n    return config\n",
+        "app/server.py": "from app.config import load_config\n\n\nclass Server:\n    def __init__(self, overrides=None):\n        config = load_config(overrides)\n        self.host = config[\"host\"]\n        self.port = config[\"port\"]\n",
+        "tests/test_server.py": "from app.server import Server\n\n\ndef test_port():\n    assert Server({'port': 9000}).port == 9000\n"
+      },
+      "hidden_tests": {
+        "tests/test_eval_hidden.py": "from app.server import Server\n\n\ndef test_timeout_default():\n    assert Server().timeout == 30\n\n\ndef test_timeout_override():\n    assert Server({'timeout': 5}).timeout == 5\n"
+      },
+      "reference": {
+        "app/config.py": "DEFAULTS = {\n    \"host\": \"127.0.0.1\",\n    \"port\": 8000,\n    \"timeout\": 30,\n}\n\n\ndef load_config(overrides=None) -> dict:\n    config = dict(DEFAULTS)\n    config.update(overrides or {})\n    return config\n",
+        "app/server.py": "from app.config import load_config\n\n\nclass Server:\n    def __init__(self, overrides=None):\n        config = load_config(overrides)\n        self.host = config[\"host\"]\n        self.port = config[\"port\"]\n        self.timeout = config[\"timeout\"]\n"
+      }
+    },
+    {
+      "id": "debug-from-traceback",
+      "tags": [
+        "debug",
+        "explore"
+      ],
+      "request": "Chạy report.py bị lỗi:\nTraceback (most recent call last):\n  File \"report.py\", line 5, in <module>\n    print(summary([]))\n  File \"report.py\", line 2, in summary\n    return {\"mean\": mean(values)}\nZeroDivisionError: division by zero\nSửa để danh sách rỗng cho mean = 0.0 thay vì lỗi.",
+      "files": {
+        "stats/__init__.py": "",
+        "stats/basic.py": "def mean(values):\n    return sum(values) / len(values)\n",
+        "report.py": "from stats.basic import mean\ndef summary(values):\n    return {\"mean\": mean(values)}\n\n\nif __name__ == \"__main__\":\n    print(summary([1, 2, 3]))\n",
+        "tests/test_stats.py": "from stats.basic import mean\n\n\ndef test_mean():\n    assert mean([1, 2, 3]) == 2\n"
+      },
+      "hidden_tests": {
+        "tests/test_eval_hidden.py": "from report import summary\nfrom stats.basic import mean\n\n\ndef test_empty():\n    assert mean([]) == 0.0\n    assert summary([]) == {'mean': 0.0}\n\n\ndef test_normal():\n    assert mean([2, 4]) == 3\n"
+      },
+      "reference": {
+        "stats/basic.py": "def mean(values):\n    if not values:\n        return 0.0\n    return sum(values) / len(values)\n"
+      }
+    }
+  ]
+}

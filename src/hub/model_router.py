@@ -15,6 +15,7 @@ Order of operations for one call::
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -179,12 +180,29 @@ TRACKER = UsageTracker()
 
 
 # --------------------------------------------------------------------------- helpers
+def _image_marker(block: dict) -> str:
+    """'[ảnh image/png sha256:…]': images are counted and logged by hash, never by their bytes.
+    The hash also keeps cache keys distinct for different images with the same question."""
+    image = block.get("image_url") if block.get("type") == "image_url" else block.get("url") or block.get("data")
+    url = image.get("url", "") if isinstance(image, dict) else str(image or "")
+    mime = url[5:url.find(";")] if url.startswith("data:") and ";" in url else block.get("mime_type", "image")
+    digest = hashlib.sha256(url.encode("utf-8", "replace")).hexdigest()[:12]
+    return f"[ảnh {mime} sha256:{digest}]"
+
+
 def _content_text(content) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "\n".join(b if isinstance(b, str) else str(b.get("text", "")) if isinstance(b, dict) else str(b)
-                         for b in content)
+        parts = []
+        for b in content:
+            if isinstance(b, dict) and b.get("type") in {"image_url", "image", "media"}:
+                parts.append(_image_marker(b))
+            elif isinstance(b, dict):
+                parts.append(str(b.get("text", "")))
+            else:
+                parts.append(str(b))
+        return "\n".join(parts)
     return "" if content is None else str(content)
 
 

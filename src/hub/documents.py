@@ -188,7 +188,15 @@ def answer_document(name: str, text: str, question: str = "", llm_factory=get_ll
 
 
 def ask_file(path: str | Path, question: str = "", llm_factory=get_llm) -> str:
-    """CLI helper: one local file + one question → answer (errors are returned as text)."""
+    """CLI helper: one local file + one question → answer (errors are returned as text). Images go to vision."""
+    from .images import ImageError, answer_images, is_image_path, load_image
+    if is_image_path(path):
+        try:
+            return answer_images([load_image(path)], question, llm_factory)
+        except ImageError as exc:
+            return f"Không đọc được ảnh: {exc}"
+        except Exception as exc:
+            return f"Hỏi ảnh thất bại: {type(exc).__name__}: {exc}"
     try:
         text = extract_text(path)
         return answer_document(Path(path).name, text, question, llm_factory)

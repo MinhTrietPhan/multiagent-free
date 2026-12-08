@@ -134,7 +134,7 @@ def test_settings_invalid_values_fall_back_with_warnings(tmp_path):
     path.write_text(json.dumps({"approval_mode": "yolo", "max_tool_calls": -5, "auto_run_tests": "maybe",
                                 "max_repair_attempts": True, "bogus": 1, "model_strategy": "STRONG"}))
     loaded, warnings = cs.load_settings_checked(path)
-    assert loaded.approval_mode == "approve" and loaded.max_tool_calls == 40
+    assert loaded.approval_mode == "approve" and loaded.max_tool_calls == 60
     assert loaded.auto_run_tests is True and loaded.max_repair_attempts == 2
     assert loaded.model_strategy == "strong"
     assert len(warnings) == 5
@@ -588,7 +588,7 @@ def test_simple_task_costs_one_llm_call(project, tmp_path):
     llm = FakeLLM([proposal(ADD_SUB)])
     reply, _ = run(make_app(llm, tmp_path), "thêm hàm sub vào src/calc.py", ["y"])
     assert llm.calls == 1 and llm.explore_calls == 0 and llm.review_calls == 0
-    assert "Gemini: 1/6 lần gọi" in reply
+    assert "Gemini: 1/8 lần gọi" in reply
 
 
 def test_explore_can_be_switched_off(project, tmp_path):
@@ -802,3 +802,81 @@ def test_project_rules_survive_a_legacy_windows_encoding(project):
     (project / "CONTRIBUTING.md").write_bytes("Không dùng print(), dùng logging.\n".encode("cp1252"))  # not valid UTF-8
     rules = ct.project_rules(project)
     assert "<project_rules" in rules and "print()" in rules and "logging" in rules
+
+
+# ----------------------------------------------------------------------------- tool loop
+from hub.agents.code import loop as cl  # noqa: E402
+
+
+def tools(*calls, analysis="cần xem thêm"):
+    return {"analysis": analysis, "edits": [], "tool_calls": list(calls)}
+
+
+def test_tool_loop_batches_calls_and_feeds_results_back(project, tmp_path):
+    (project / "src" / "other.py").write_text(OTHER_PY)
+    llm = FakeLLM([tools({"tool": "grep", "pattern": "other-file-body"}, {"tool": "read", "path": "src/other.py"}),
+                   proposal(ADD_SUB)])
+    reply, said = run(make_app(llm, tmp_path), "thêm hàm sub vào src/calc.py", ["n"])
+    assert llm.calls == 2                                        # one tool turn = one extra request
+    second = llm.proposal_prompts[1]
+    assert "src/other.py:2: return 'other-file-body'" in second and '<file path="src/other.py">' in second
+    assert "KẾT QUẢ CÔNG CỤ" not in llm.proposal_prompts[0]
+    assert "Đã tự xem (2): grep `other-file-body`; read src/other.py" in said[0]
+
+
+def test_tool_loop_never_exposes_secrets(project, tmp_path):
+    (project / ".env").write_text("GOOGLE_API_KEY=TOPSECRET\n")
+    (project / ".hubignore").write_text("data/**\n")
+    (project / "data").mkdir()
+    (project / "data" / "private.txt").write_text("TOPSECRET in data\n")
+    llm = FakeLLM([tools({"tool": "grep", "pattern": "TOPSECRET"}, {"tool": "read", "path": ".env"},
+                         {"tool": "ls", "path": ""}, {"tool": "glob", "pattern": "**/*"},
+                         {"tool": "read", "path": "../outside.py"}), proposal(ADD_SUB)])
+    run(make_app(llm, tmp_path), "thêm hàm sub vào src/calc.py", ["n"])
+    second = llm.proposal_prompts[1]
+    assert all("GOOGLE_API_KEY" not in p and "TOPSECRET in data" not in p for p in llm.prompts)
+    assert "BỊ CHẶN" in second and "(không có kết quả)" in second
+    assert ".env" not in cl.tool_ls(project) and "data/private.txt" not in cl.tool_glob(project, "**/*")
+
+
+def test_tool_turns_are_bounded_by_explore_rounds(project, tmp_path):
+    write_settings(tmp_path, explore_rounds=2, max_llm_calls=10)
+    llm = FakeLLM([tools({"tool": "grep", "pattern": "add"}), tools({"tool": "grep", "pattern": "sub"}),
+                   tools({"tool": "grep", "pattern": "mul"}), proposal(ADD_SUB)])
+    reply, _ = run(make_app(llm, tmp_path), "thêm hàm sub vào src/calc.py", [])
+    assert llm.calls == 3 and "Lượt công cụ còn lại: 2" in llm.proposal_prompts[0]
+    assert "HẾT lượt công cụ" in llm.proposal_prompts[2] and "Không có chỉnh sửa" in reply
+
+
+def test_repeating_the_same_calls_ends_the_loop(project, tmp_path):
+    same = tools({"tool": "read", "path": "src/calc.py"})
+    llm = FakeLLM([same, same, same, proposal(ADD_SUB)])
+    run(make_app(llm, tmp_path), "thêm hàm sub vào src/calc.py", [])
+    assert llm.calls == 2
+
+
+def test_run_tests_tool_reproduces_before_editing(project, tmp_path):
+    llm = FakeLLM([tools({"tool": "run_tests", "path": "tests/test_calc.py"}), proposal(ADD_SUB)])
+    run(make_app(llm, tmp_path), "sửa lỗi trong src/calc.py", ["n"])
+    assert "[OK]" in llm.proposal_prompts[1] and "passed" in llm.proposal_prompts[1]
+    msg, _ = cl.run_tool(project, {"tool": "run_tests", "path": "src/calc.py"}, cs.CodeSettings(), ct.ToolBudget(5))
+    assert msg.startswith("LỖI: run_tests chỉ nhận một file test")                # not a test file: nothing runs
+    off = cs.CodeSettings(auto_run_tests=False)
+    assert "auto_run_tests=false" in cl.run_tool(project, {"tool": "run_tests"}, off, ct.ToolBudget(5))[0]
+
+
+def test_tool_unit_behaviour(project):
+    (project / "src" / "pkg").mkdir()
+    (project / "src" / "pkg" / "deep.py").write_text("X = 1\n")
+    rx = cl.glob_regex("src/**/*.py")
+    assert rx.match("src/calc.py") and rx.match("src/pkg/deep.py") and not rx.match("tests/test_calc.py")
+    assert cl.tool_glob(project, "*.py", "src") == "src/calc.py\nsrc/pkg/deep.py"
+    long = "\n".join(f"line {i}" for i in range(1, 101))
+    (project / "src" / "long.txt").write_text(long)
+    text, rel = cl.tool_read(project, "src/long.txt", 10, 12)
+    assert rel == "src/long.txt" and 'lines="10-12" total="100" next_start="13"' in text and "line 11" in text
+    assert "L1-2 def add(a, b)" in cl.tool_outline(project, "src/calc.py")
+    assert cl.tool_grep(project, "return a", "src") == "src/calc.py:2: return a + b"
+    assert cl.tool_grep(project, "(unclosed") == "(không có kết quả)"          # bad regex -> literal search
+    msg, _ = cl.run_tool(project, {"tool": "rm", "path": "x"}, cs.CodeSettings(), ct.ToolBudget(5))
+    assert msg.startswith("LỖI: không có công cụ")
