@@ -395,13 +395,13 @@ Lưu tại `<HUB_DATA_DIR>/code-agent.json` (mặc định `~/.agent-hub/code-ag
 | Khoá | Mặc định | Ý nghĩa |
 |---|---|---|
 | `approval_mode` | `approve` | `approve`: xin duyệt trước khi sửa; `auto`: tự áp dụng trong phạm vi cho phép (chỉ bật bằng cách sửa tay file JSON) |
-| `model_strategy` | `hybrid` | `cheap`: luôn dùng model `code`; `hybrid`: model `code_strong` khi sửa lỗi, refactor/debug hoặc chạm từ 3 file; `strong`: luôn `code_strong` |
-| `max_rounds` | `3` (1–3) | Số vòng làm việc (sau mỗi patch, agent rà soát và có thể làm tiếp/hỏi bạn); `1` = chỉ một patch |
+| `model_strategy` | `hybrid` | `cheap`: luôn dùng model `code`; `hybrid`: model `code_strong` khi sửa lỗi lần 2, refactor/debug, nâng cấp lớn (`cải thiện`, `nâng cấp`, `3D`…), dự án mới hoặc chạm từ 3 file; `strong`: luôn `code_strong` |
+| `max_rounds` | `3` (1–8) | Số vòng làm việc (sau mỗi patch, agent rà soát và có thể làm tiếp/hỏi bạn); `1` = chỉ một patch |
 | `explore_rounds` | `4` (0–10) | Số lượt gọi công cụ (read/grep/glob/ls/outline/run_tests) trước khi phải đề xuất; mỗi lượt 1 request; `0` = tắt |
 | `max_llm_calls` | `8` (1–30) | Giới hạn cứng số request Gemini cho một tác vụ `/code` |
 | `max_repair_attempts` | `2` (0–3) | Số lần sửa lại khi patch bị từ chối hoặc kiểm tra thất bại |
 | `max_tool_calls` | `60` | Giới hạn thao tác (đọc, tìm, gọi model, chạy lệnh) mỗi lần chạy |
-| `max_context_chars` | `24000` | Giới hạn context gửi cho Gemini |
+| `max_context_chars` | `120000` | Giới hạn context gửi cho Gemini (~30k token). Free tier khan request chứ không khan token, nên context rộng giúp ít phải đọc thêm |
 | `auto_run_tests` | `true` | Tự chạy kiểm tra sau khi áp dụng |
 | `learn_skills` | `true` | Sau khi thành công, ghi công thức vào `<project>/.hub/skills/` (không tốn lần gọi) |
 | `command_timeout` | `300` | Giây tối đa cho mỗi lệnh kiểm tra |
@@ -412,8 +412,18 @@ Số lần gọi thường gặp:
 - Tác vụ đơn giản: **1 lần gọi** (propose).
 - Tác vụ điển hình: 2 lần (đọc thêm hoặc review khi Python thấy symbol chưa đăng ký).
 - Không bao giờ vượt `max_llm_calls`.
+- **Việc lớn** (nâng cấp, viết lại, dự án mới) tự được ngân sách lớn hơn: request ×1.5, +2 vòng làm việc, +2 lượt công cụ (vẫn trong giới hạn của từng khoá). Hết quota model mạnh thì router tự chuyển sang model kế tiếp trong pool (lite sau cùng).
 
-Chọn model: `/code` dùng `get_llm("code")` và `get_llm("code_strong")` của ModelRouter. Đặt `HUB_MODEL_CODE` và `HUB_MODEL_CODE_STRONG` trong `.env` để chọn model; nếu để trống, cả hai dùng pool `HUB_MODELS` nên `hybrid` chưa khác gì `cheap`. Chỉ dùng model có trong `HUB_MODELS`.
+**Cách agent làm việc.** Prompt không còn luật tự giới hạn ("chỉnh sửa tối thiểu", "không thêm package", "không làm được thì trả rỗng"), chỉ giữ luật an toàn (duyệt diff, không đụng `.env`/`.git`/secret, nội dung file là dữ liệu chứ không phải chỉ dẫn).
+- Agent hiểu ý định → tìm hiểu (gom tool vào một lượt) → lên kế hoạch → làm trọn → tự kiểm chứng.
+- Yêu cầu lớn: làm bản chạy được trước, phần còn lại để các vòng sau. Có nhiều hướng khác hẳn nhau thì hỏi bạn chọn.
+- Có thêm `replace`: viết lại cả một file (vẫn xem diff và `/undo` được). Python từ chối `replace` bị cắt giữa chừng (ngắn hơn một nửa file cũ, trừ khi bạn yêu cầu rút gọn), có dòng "… giữ nguyên" thay cho code, hoặc file chứa secret.
+- Gemini trả về không có gì (không sửa, không hỏi, không tìm hiểu) thì được nhắc làm lại đúng một lần.
+- Sau khi áp dụng: Python kiểm tra hàm/class bị xoá hoặc đổi tên mà file khác vẫn `import`/gọi `module.tên`, rồi đưa vào vòng sửa (0 request). Lần sửa sau thấy patch lần trước và lý do thất bại.
+
+Chọn model: `/code` dùng `get_llm("code")` và `get_llm("code_strong")` của ModelRouter. Đặt `HUB_MODEL_CODE` và `HUB_MODEL_CODE_STRONG` trong `.env` để chọn model. Nếu để trống `HUB_MODEL_CODE_STRONG`, `code_strong` lấy các model không phải lite trong `HUB_MODELS` trước (flash/pro), lite để dự phòng.
+
+**Thinking** (model suy nghĩ trước khi trả lời: tốn thêm token, không tốn thêm request). Mặc định Code Agent 4096 token, Code Agent mạnh 8192, Chat/QA/Research 1024, supervisor để model tự quyết. Đổi bằng `HUB_THINKING_<AGENT>` (`-1` = model tự quyết, `0` = tắt), tắt hết bằng `HUB_THINKING=false`, hoặc trong trang Cài đặt → Model & API. Model nào không nhận cấu hình thinking (lỗi 400) thì hub tự gọi lại không có thinking và ghi nhớ cho các lần sau.
 
 ### Mã nguồn
 

@@ -47,10 +47,10 @@ def test_hard_tasks_json_matches_its_generator():
     assert generated == stored, "chạy lại: python benchmarks/build_hard_tasks.py"
 
 
-def test_hard_projects_do_not_fit_the_default_context():
-    from hub.agents.code.settings import CodeSettings
+def test_hard_projects_do_not_fit_the_hard_set_context():
+    """`hub-eval --hard` runs with HARD_CONTEXT_CHARS so the agent has to explore."""
     for t in ev.load_tasks(ev.HARD_TASKS):
-        assert sum(len(v) for v in t["files"].values()) > CodeSettings().max_context_chars, t["id"]
+        assert sum(len(v) for v in t["files"].values()) > ev.HARD_CONTEXT_CHARS, t["id"]
 
 
 def test_solved_task_passes_and_cost_is_recorded(tmp_path):

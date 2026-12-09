@@ -13,11 +13,12 @@ from pathlib import Path
 from ...memory.store import data_dir
 
 APPROVAL_MODES = ("approve", "auto")
+OLD_DEFAULTS = {"max_context_chars": 24_000}     # values written by older versions: read as "use the new default"
 MODEL_STRATEGIES = ("cheap", "hybrid", "strong")
 # Bounds keep one run inside LangGraph's default recursion limit (25 steps per invocation).
 INT_BOUNDS = {
     "max_repair_attempts": (0, 3),
-    "max_rounds": (1, 3),
+    "max_rounds": (1, 8),
     "explore_rounds": (0, 10),
     "max_tool_calls": (1, 200),
     "max_llm_calls": (1, 30),
@@ -36,7 +37,7 @@ class CodeSettings:
     explore_rounds: int = 4      # tool-loop turns (read/grep/glob/ls/outline/run_tests) per proposal (0 = off)
     max_tool_calls: int = 60
     max_llm_calls: int = 8       # hard cap of Gemini requests for one /code task (free-tier friendly)
-    max_context_chars: int = 24_000
+    max_context_chars: int = 120_000   # ~30k tokens: tokens are cheap on the free tier, requests are not
     auto_run_tests: bool = True
     command_timeout: int = 300
     python_path: str = ""        # interpreter used for checks (empty = project .venv, else the hub's own Python)
@@ -90,6 +91,9 @@ def _coerce(key: str, value):
 def sanitize(raw: dict) -> tuple[CodeSettings, list[str]]:
     defaults = asdict(CodeSettings())
     values, warnings = dict(defaults), []
+    for key, old in OLD_DEFAULTS.items():          # an old default saved by `save_settings` is not a user choice
+        if (raw or {}).get(key) == old:
+            raw = {k: v for k, v in raw.items() if k != key}
     for key, value in (raw or {}).items():
         if key not in defaults:
             warnings.append(f"Bỏ qua khoá không biết trong code-agent.json: {key}")

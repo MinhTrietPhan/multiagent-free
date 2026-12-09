@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ...project_files import iter_project_files
-from ...privacy import has_placeholder
+from ...privacy import has_placeholder, redact_text
 from ...progress import report as progress
 from ..context.tools.pyparse import analyze
 from .explore import focus_terms, related_files, slice_python, slice_text, top_symbols
@@ -70,9 +70,22 @@ _KIND_RULES = (
     ("test", ("pytest", "unit test", "viết test", "thêm test", "kiểm thử")),
     ("refactor", ("refactor", "tái cấu trúc", "đổi tên", "rename")),
     ("debug", ("bug", "lỗi", "traceback", "debug", "fix", "sửa lỗi")),
+    # big changes: better model + more thinking + bigger request budget (the rules stay the same)
+    ("feature", ("cải thiện", "cai thien", "nâng cấp", "nang cap", "nâng cao", "hoàn thiện", "hoan thien", "viết lại",
+                 "làm lại", "chuyển thành", "biến game", "thành 3d", "3d", "thêm nhiều", "giao diện mới", "tính năng",
+                 "improve", "upgrade", "rewrite", "redesign", "overhaul", "feature")),
     ("create", ("tạo file", "tạo mới", "file mới", "new file", "create file")),
     # "new_project" is decided by newproject.detect_new_project in the resolve node, not by keywords.
 )
+def _has_secrets(text: str) -> bool:
+    """Would the gateway mask something in this file? Then the model saw placeholders, not the real values,
+    and must not rewrite the whole file (it could drop or garble the secret lines)."""
+    try:
+        return bool(sum(redact_text(text)[1].values()))
+    except Exception:
+        return True
+
+
 _PATH_RE = re.compile(r"[\w][\w./\\-]*\.[A-Za-z0-9]{1,6}")
 _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{3,}")
 _STOPWORDS = {
@@ -334,7 +347,7 @@ def build_context(root: Path, request: str, touched: list[str], max_chars: int,
             remaining = max_chars - used
             if remaining < 1500 or rel in shown or not budget.try_spend():
                 break
-            section = _file_section(root, rel, min(6000, remaining - 400), terms)
+            section = _file_section(root, rel, min(max(6000, max_chars // 6), remaining - 400), terms)
             if section:
                 files.append(section.replace("<file ", f'<file why="{why}" ', 1) if why else section)
                 shown.append(rel)
@@ -456,8 +469,24 @@ def _fuzzy_replace(text: str, old: str, new: str) -> str | None:
     return text[:offset] + "\n".join(new_lines) + text[offset + length:]
 
 
-def build_changes(root: Path, edits: list[dict]) -> tuple[list[dict], list[str], list[str]]:
-    """Apply edits in memory. Returns (changes, errors, warnings); nothing touches the disk."""
+SHRINK_WORDS = ("rút gọn", "rut gon", "gọn lại", "xoá", "xóa", "bỏ bớt", "loại bỏ", "đơn giản hoá", "đơn giản hóa",
+                "shorten", "simplify", "remove", "delete", "trim", "strip down")
+MIN_REPLACE_RATIO = 0.5          # a replace shorter than half the old file is usually a truncated/elided answer
+MIN_REPLACE_CHECK_LINES = 40
+# "# ... rest of the code unchanged" / "// ... giữ nguyên": an elided answer, not real code
+_ELIDED = re.compile(r"^\s*(?:#|//|/\*|<!--)?\s*(?:\.\.\.|…).*(?:unchanged|rest of|giữ nguyên|như cũ|existing code|"
+                     r"không đổi|same as before)", re.IGNORECASE | re.MULTILINE)
+
+
+def wants_shrink(request: str) -> bool:
+    text = (request or "").casefold()
+    return any(word in text for word in SHRINK_WORDS)
+
+
+def build_changes(root: Path, edits: list[dict], allow_shrink: bool = False) -> tuple[list[dict], list[str], list[str]]:
+    """Apply edits in memory. Returns (changes, errors, warnings); nothing touches the disk.
+
+    `allow_shrink`: the request asks to shorten/remove code, so a much shorter `replace` is expected."""
     root = Path(root).resolve()
     if not edits:
         return [], ["Không có chỉnh sửa nào được đề xuất."], []
@@ -515,10 +544,35 @@ def build_changes(root: Path, edits: list[dict]) -> tuple[list[dict], list[str],
             if action == "create":
                 content = (edit.get("content") or "").replace("\r\n", "\n")
                 if text is not None:
-                    errors.append(f"{rel}: action create nhưng file đã tồn tại; dùng modify, không ghi đè.")
+                    errors.append(f"{rel}: action create nhưng file đã tồn tại; dùng replace (viết lại cả file) "
+                                  "hoặc modify.")
                     failed = True
                 elif not content.strip():
                     errors.append(f"{rel}: nội dung file mới rỗng.")
+                    failed = True
+                else:
+                    text = content if content.endswith("\n") else content + "\n"
+            elif action == "replace":
+                content = (edit.get("content") or "").replace("\r\n", "\n")
+                if text is None:
+                    errors.append(f"{rel}: action replace nhưng file chưa tồn tại; dùng create.")
+                    failed = True
+                elif not content.strip():
+                    errors.append(f"{rel}: nội dung replace rỗng (muốn xoá file thì nói rõ trong analysis).")
+                    failed = True
+                elif original is not None and _has_secrets(original):
+                    errors.append(f"{rel}: file có dòng chứa giá trị bí mật đã bị che; không viết lại cả file, "
+                                  "dùng modify cho phần cần sửa.")
+                    failed = True
+                elif (not allow_shrink and original.count("\n") >= MIN_REPLACE_CHECK_LINES
+                      and len(content.strip()) < MIN_REPLACE_RATIO * len(original.strip())):
+                    errors.append(f"{rel}: replace chỉ còn {len(content.strip()) * 100 // len(original.strip())}% "
+                                  "độ dài file cũ: có vẻ bị cắt giữa chừng hoặc bỏ sót code. Viết ĐẦY ĐỦ cả file, "
+                                  "hoặc dùng modify cho các chỗ cần sửa.")
+                    failed = True
+                elif _ELIDED.search(content) and not _ELIDED.search(original):
+                    errors.append(f"{rel}: replace có dòng kiểu \"... giữ nguyên / rest unchanged\" thay cho code thật; "
+                                  "replace phải chứa ĐẦY ĐỦ cả file (hoặc dùng modify).")
                     failed = True
                 else:
                     text = content if content.endswith("\n") else content + "\n"
@@ -603,6 +657,7 @@ def build_changes(root: Path, edits: list[dict]) -> tuple[list[dict], list[str],
             "newline": newline, "orig_hash": digest, "diff": diff, "added": added, "removed": removed,
             # Used by the deterministic review: new definitions and the ones that already existed.
             "added_symbols": [s for s in after if s not in before], "siblings": before,
+            "removed_symbols": [s for s in before if s not in after],
         })
     if not changes and not errors:
         errors.append("Các chỉnh sửa không tạo ra thay đổi thực sự.")
@@ -840,6 +895,48 @@ def _is_project_module(root: Path, name: str) -> bool:
     top = name.split(".")[0]
     root = Path(root)
     return any(p.exists() for p in (root / top, root / f"{top}.py", root / "src" / top, root / "src" / f"{top}.py"))
+
+
+def stale_references(root: Path, changes: list[dict], limit: int = 20) -> dict | None:
+    """Top-level functions/classes the patch removed or renamed that other files still import or call
+    as `module.name`. Returned as a failed check so the repair round fixes them (0 requests, no false
+    alarms on unrelated methods that happen to share the name)."""
+    root = Path(root).resolve()
+    targets = []
+    for change in changes:
+        rel = change.get("path") or ""
+        names = [n for n in change.get("removed_symbols") or [] if len(n) >= 3 and not n.startswith("__")]
+        if names and rel.endswith(".py"):
+            module = Path(rel).stem
+            if module == "__init__":
+                module = Path(rel).parent.name
+            for name in names:
+                targets.append((rel, name, re.compile(
+                    rf"(?:from\s+[\w.]*\b{re.escape(module)}\s+import\s+[^\n#]*\b{re.escape(name)}\b"
+                    rf"|\b{re.escape(module)}\.{re.escape(name)}\b)")))
+    if not targets:
+        return None
+    hits: list[str] = []
+    for path in iter_project_files(root, max_files=3000):
+        if path.suffix != ".py":
+            continue
+        rel = path.relative_to(root).as_posix()
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            if line.lstrip().startswith("#"):
+                continue
+            for owner, name, pattern in targets:
+                if owner != rel and pattern.search(line):
+                    hits.append(f"{rel}:{number}: `{name}` đã bị xoá/đổi tên trong {owner} nhưng vẫn được dùng: "
+                                f"{line.strip()[:120]}")
+        if len(hits) >= limit:
+            break
+    if not hits:
+        return None
+    return {"cmd": "kiểm tra tên bị xoá/đổi tên", "ok": False, "skipped": False, "output": "\n".join(hits[:limit])}
 
 
 def run_checks(root: Path, commands: list[list[str]], timeout: int, budget: ToolBudget, python: str = "") -> list[dict]:

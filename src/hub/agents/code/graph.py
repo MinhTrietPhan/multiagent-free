@@ -44,7 +44,8 @@ from .security import in_workspace, normalize_rel
 from .settings import CodeSettings, handle_config_command, load_settings_checked
 from .state import CodeState
 from .tools import (ToolBudget, apply_changes, build_changes, build_context, classify_request, display_command,
-                    extract_paths, git_dirty_paths, git_stat, plan_checks, read_more, run_checks, summarize_failures)
+                    extract_paths, git_dirty_paths, git_stat, plan_checks, read_more, run_checks, stale_references, wants_shrink,
+                    summarize_failures)
 
 MAX_DIFF_VIEWS = 8
 # One invocation of the graph is limited to 25 steps. Without a human pause (auto mode) a pass costs 5 nodes,
@@ -76,8 +77,64 @@ def _last_user_text(state) -> str:
     return ""
 
 
+BIG_KINDS = {"feature", "new_project"}
+# The model explained that the user must pick a direction but left `question` empty: ask with its own words (0 request)
+_NEEDS_CHOICE = re.compile(r"\?|lựa chọn|người dùng chọn|cần (?:bạn|người dùng) (?:chọn|quyết định)|quyết định|"
+                           r"hướng nào|cách nào|choose|which (?:approach|option)", re.IGNORECASE)
+
+
+def choice_question(analysis: str) -> str:
+    text = (analysis or "").strip()
+    if not text or not _NEEDS_CHOICE.search(text):
+        return ""
+    return text[:700] + "\n\nBạn muốn làm theo hướng nào? (gõ `tự chọn` để agent làm theo hướng nó đề xuất)"
+REFUSAL_NUDGE = ("Lần trả lời trước KHÔNG có chỉnh sửa, không gọi công cụ, không hỏi người dùng. Lý do bạn đưa ra: {reason}\n"
+                 "Yêu cầu này làm được: hãy đề xuất một phiên bản chạy được ngay (edits, có thể replace cả file, "
+                 "việc còn lại ghi vào remaining), hoặc gọi công cụ nếu cần tìm hiểu thêm, hoặc dùng question để hỏi "
+                 "người dùng chọn giữa 2-3 hướng làm cụ thể.")
+
+
+def scaled_settings(settings: CodeSettings, kind: str) -> CodeSettings:
+    """Big jobs (upgrade a game to 3D, build a new project) get a bigger request budget instead of being refused.
+
+    The user's numbers stay the base: requests x1.5, +2 work rounds, +2 tool turns, tool calls x1.5 (within bounds).
+    When the strong model runs out of quota the router falls back to the next models of the pool (lite last)."""
+    if kind not in BIG_KINDS:
+        return settings
+    from dataclasses import replace
+    from .settings import INT_BOUNDS
+    def cap(key, value):
+        return min(INT_BOUNDS[key][1], value)
+    return replace(settings, max_llm_calls=cap("max_llm_calls", settings.max_llm_calls * 3 // 2),
+                   max_rounds=cap("max_rounds", settings.max_rounds + 2),
+                   explore_rounds=cap("explore_rounds", settings.explore_rounds + 2),
+                   max_tool_calls=cap("max_tool_calls", int(settings.max_tool_calls * 1.5)))
+
+
+def previous_attempt(state) -> str:
+    """What the last repair round tried, so the next one does not repeat it (0 requests: built from state)."""
+    proposal = state.get("proposal") or {}
+    lines = ["<previous_attempt>"]
+    if proposal.get("analysis"):
+        lines.append("Hướng đã thử: " + str(proposal["analysis"]).strip()[:500])
+    diff = state.get("diff_text") or ""
+    if state.get("changes") and diff:
+        lines.append("Patch này ĐÃ ÁP DỤNG (file trong CONTEXT là bản sau patch) nhưng kiểm tra thất bại:")
+        lines.append(diff[:4000] + ("\n…(diff cắt bớt)" if len(diff) > 4000 else ""))
+    else:
+        edits = proposal.get("edits") or []
+        if edits:
+            lines.append("Patch này BỊ TỪ CHỐI, chưa áp dụng:")
+            for edit in edits[:12]:
+                anchor = f" (old_str: {str(edit.get('old_str') or '')[:100]!r})" if edit.get("action") == "modify" else ""
+                lines.append(f"- {edit.get('action')} {edit.get('path')}{anchor}")
+    lines.append("Đừng lặp lại cách trên: xác định nguyên nhân gốc rồi sửa khác đi.")
+    lines.append("</previous_attempt>")
+    return "\n".join(lines) if len(lines) > 3 else ""
+
+
 def _settings(state) -> CodeSettings:
-    return CodeSettings(**state["settings"])
+    return scaled_settings(CodeSettings(**state["settings"]), state.get("kind", ""))
 
 
 def choose_model_key(strategy: str, attempt: int, kind: str, explicit_files: int) -> str:
@@ -88,7 +145,7 @@ def choose_model_key(strategy: str, attempt: int, kind: str, explicit_files: int
     """
     if strategy == "strong":
         return "code_strong"
-    if strategy == "hybrid" and (attempt >= 2 or kind in {"refactor", "debug", "new_project"}
+    if strategy == "hybrid" and (attempt >= 2 or kind in {"refactor", "debug", "new_project", "feature"}
                                  or explicit_files >= 3):
         return "code_strong"
     return "code"
@@ -100,7 +157,8 @@ def _default_llm_factory(key: str):
 
 
 def _pass_cap(settings: CodeSettings) -> int:
-    return MAX_PASSES_AUTO if settings.approval_mode == "auto" else MAX_PASSES_APPROVE
+    base = MAX_PASSES_AUTO if settings.approval_mode == "auto" else MAX_PASSES_APPROVE
+    return base + max(0, settings.max_rounds - 3) * 2      # each extra work round may need a repair pass
 
 
 def _follow_up_request(state, goal: str, extra: str = "") -> str:
@@ -206,6 +264,10 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
             recipes=[] if repair else state.get("recipes", []))
         update.update({"context": context, "context_files": shown, "tool_calls": budget.used,
                        "read_next": [], "focus_lines": {}, "notes": [*state.get("notes", []), *notes]})
+        if repair and "<previous_attempt>" not in state["feedback"]:
+            block = previous_attempt(state)
+            if block:
+                update["feedback"] = state["feedback"].rstrip() + "\n\n" + block
         return update
 
     def propose(state: CodeState) -> dict:
@@ -222,6 +284,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         focus = focus_terms(state["request"])
         seen: set[tuple] = set()
         turns = tests_run = 0
+        nudge = ""               # set once when the model returned nothing usable (no edits, no tools, no question)
         while True:
             if llm_calls >= settings.max_llm_calls:
                 return {"error": f"Đã dùng hết max_llm_calls={settings.max_llm_calls} lần gọi Gemini cho tác vụ này; "
@@ -232,7 +295,8 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                         "llm_calls": llm_calls, "explore_log": trace}
             tools_left = max(0, settings.explore_rounds - turns)
             prompt = build_prompt(state["request"], state.get("kind", ""), context,
-                                  state.get("feedback", ""), state.get("repair_attempts", 0),
+                                  "\n\n".join(p for p in (state.get("feedback", ""), nudge) if p),
+                                  state.get("repair_attempts", 0),
                                   scratch=scratch.render() if scratch else "", tools_left=tools_left)
             if turns:
                 progress(f"Suy luận sau lượt công cụ {turns}…")
@@ -248,6 +312,11 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                 return {"error": f"Không nhận được đề xuất hợp lệ từ Gemini ({type(exc).__name__}: {exc})",
                         "tool_calls": budget.used, "llm_calls": llm_calls, "explore_log": trace}
             calls = normalize_calls(step)
+            empty = not (step.edits or calls or step.question.strip() or step.need_files or step.remaining)
+            if empty and not nudge and llm_calls < settings.max_llm_calls:
+                nudge = REFUSAL_NUDGE.format(reason=(step.analysis or "(không có)").strip()[:400])
+                progress("Gemini chưa đề xuất gì: yêu cầu làm lại…")
+                continue
             if step.edits or not calls or tools_left <= 0:
                 break
             turns += 1
@@ -282,12 +351,15 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         proposal = state.get("proposal") or {}
         edits = proposal.get("edits") or []
         if not edits:
+            question = str(proposal.get("question") or "").strip() or choice_question(proposal.get("analysis") or "")
+            if question:          # asking BEFORE editing (e.g. which 3D approach): a question, not a failure
+                return {"next_action": "ask", "pending_question": question[:900], "need_repair": False}
             reason = proposal.get("analysis") or "Gemini không đề xuất chỉnh sửa nào."
             if proposal.get("need_files"):
                 reason += f" (vẫn muốn đọc thêm: {', '.join(proposal['need_files'][:4])})"
             return {"error": f"Không có chỉnh sửa để áp dụng. {reason}"}
         root = Path(state["project_root"])
-        changes, errors, warnings = build_changes(root, edits)
+        changes, errors, warnings = build_changes(root, edits, allow_shrink=wants_shrink(state.get("base_request", "")))
         if errors:
             feedback = "Patch bị Python từ chối:\n" + "\n".join(f"- {e}" for e in errors)
             involved = [normalize_rel(e.get("path", "")) for e in edits if e.get("path")]
@@ -408,6 +480,9 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
             checks = run_checks(root, state.get("checks_plan") or plan_checks(root, [i["path"] for i in result.applied],
                                                                               settings.python_path),
                                 settings.command_timeout, budget, settings.python_path)
+            stale = stale_references(root, state.get("changes") or [])
+            if stale:
+                checks = [*checks, stale]
             update["check_results"] = checks
             update["tool_calls"] = budget.used
             if any(not c["ok"] for c in checks):
@@ -532,6 +607,8 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
     def after_validate(state):
         if state.get("error"):
             return "report"
+        if state.get("next_action") == "ask":
+            return "ask"
         if state.get("need_repair"):
             return "gather" if can_repair(state) else "report"
         return "approval"
@@ -565,7 +642,8 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
     g.add_conditional_edges("resolve", after_resolve, {"report": "report", "gather": "gather"})
     g.add_edge("gather", "propose")
     g.add_conditional_edges("propose", after_propose, {"report": "report", "validate": "validate"})
-    g.add_conditional_edges("validate", after_validate, {"report": "report", "gather": "gather", "approval": "approval"})
+    g.add_conditional_edges("validate", after_validate, {"report": "report", "gather": "gather", "approval": "approval",
+                                                         "ask": "ask"})
     g.add_conditional_edges("approval", after_approval, {"execute": "execute", "report": "report"})
     g.add_conditional_edges("execute", after_execute, {"report": "report", "gather": "gather", "ask": "ask",
                                                        "commands": "commands"})

@@ -34,6 +34,9 @@ from pathlib import Path
 DEFAULT_TASKS = Path(__file__).resolve().parents[3] / "benchmarks" / "code_tasks.json"
 HARD_TASKS = DEFAULT_TASKS.with_name("code_tasks_hard.json")   # larger projects: exploration needed
 DEFAULT_RESULTS = Path(__file__).resolve().parents[3] / "benchmarks" / "results"
+# The hard set measures exploration: its projects (31-37k chars) must NOT fit the context, so it keeps the old
+# 24k budget even though the default is now larger. Override with --set max_context_chars=...
+HARD_CONTEXT_CHARS = 24_000
 STOP_ANSWER = "dừng"       # answer to any question the agent asks: an eval run never waits for a human
 MAX_RESUMES = 3
 
@@ -228,6 +231,8 @@ def main(argv: list[str] | None = None) -> int:
             print("\n".join(problems) or f"OK: {len(tasks)} task hợp lệ (hidden test fail trước, pass với lời giải mẫu).")
             return 1 if problems else 0
         settings = _parse_set(args.set)
+        if args.hard and not args.tasks:
+            settings.setdefault("max_context_chars", HARD_CONTEXT_CHARS)
         out_dir = Path(args.out)
         out_dir.mkdir(parents=True, exist_ok=True)
         out_file = out_dir / f"code-{datetime.now():%Y%m%d-%H%M%S}.jsonl"

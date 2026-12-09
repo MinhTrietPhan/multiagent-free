@@ -283,10 +283,12 @@ def _quiet(action, *args, **kwargs):
 
 class ModelRouter:
 
-    def __init__(self, models, tracker: UsageTracker | None = None, agent: str | None = None):
+    def __init__(self, models, tracker: UsageTracker | None = None, agent: str | None = None, plain_models=None):
         self.models = models
         self.tracker = tracker or TRACKER
         self.agent = agent
+        # same models without a thinking budget: used when a model rejects the thinking config (HTTP 400)
+        self.plain = {m.model: m for m in (plain_models or [])}
 
     @staticmethod
     def _call(model, data, schema, **kwargs):
@@ -343,7 +345,16 @@ class ModelRouter:
             attempted = True
             try:
                 logger.info('Trying model: %s', model_name)
-                result, usage = self._call(model, safe_input, structured_schema, **kwargs)
+                try:
+                    result, usage = self._call(model, safe_input, structured_schema, **kwargs)
+                except Exception as error:
+                    plain = self.plain.get(model_name)
+                    if plain is None or plain is model or not is_thinking_config_error(error):
+                        raise
+                    logger.warning('Model %s rejected the thinking budget, retrying without it: %s', model_name, error)
+                    self.models = [plain if m is model else m for m in self.models]     # remember for this process
+                    model = plain
+                    result, usage = self._call(model, safe_input, structured_schema, **kwargs)
                 logger.info('Model succeeded: %s', model_name)
             except Exception as error:
                 if not is_retryable_error(error):
@@ -393,12 +404,48 @@ class StructuredOutputRouter:
         return self.router._invoke(input_data, structured_schema=self.schema, **self.config, **kwargs)
 
 
+# Thinking budget per agent (tokens the model may spend reasoning before it answers: costs tokens, not requests).
+# None = model default. Override with HUB_THINKING_<AGENT> (0 = off, -1 = dynamic); HUB_THINKING=false turns it off.
+# The supervisor keeps the model default: some models reject 0 ("cannot turn thinking off") with a bare HTTP 400.
+THINKING_DEFAULTS = {"chat": 1024, "qa": 1024, "research": 1024, "code": 4096, "code_strong": 8192}
+
+
+def thinking_budget(agent: str | None) -> int | None:
+    if os.getenv("HUB_THINKING", "").strip().casefold() in {"0", "false", "off", "no"}:
+        return None
+    raw = os.getenv(f"HUB_THINKING_{agent.upper()}", "").strip() if agent else ""
+    if raw:
+        try:
+            return max(-1, int(raw))
+        except ValueError:
+            return THINKING_DEFAULTS.get(agent or "")
+    return THINKING_DEFAULTS.get(agent or "")
+
+
+def is_thinking_config_error(error: Exception) -> bool:
+    """A 400 from a model called with a thinking budget (Gemini often says only "invalid argument")."""
+    text = str(error).casefold()
+    return "thinking" in text or "invalid_argument" in text or "400" in text
+
+
+def _is_lite(model: str) -> bool:
+    return "lite" in model.casefold()
+
+
 @lru_cache(maxsize=16)
 def get_model_router(agent: str | None = None):
-    """Return a shared router; optional per-agent model preference precedes the common fallback pool."""
+    """Return a shared router; optional per-agent model preference precedes the common fallback pool.
+
+    `code_strong` without HUB_MODEL_CODE_STRONG puts the non-lite models (flash/pro) first, lite ones last."""
     preferred = os.getenv(f"HUB_MODEL_{agent.upper()}") if agent else None
-    pool = ([preferred] if preferred else []) + [m for m in MODEL_POOL if m != preferred]
-    return ModelRouter(get_llm_models(pool), agent=agent)
+    rest = [m for m in MODEL_POOL if m != preferred]
+    if agent == "code_strong" and not preferred:
+        rest = [m for m in rest if not _is_lite(m)] + [m for m in rest if _is_lite(m)]
+    pool = ([preferred] if preferred else []) + rest
+    budget = thinking_budget(agent)
+    if budget is None:
+        return ModelRouter(get_llm_models(pool), agent=agent)
+    return ModelRouter(get_llm_models(pool, thinking_budget=budget), agent=agent, plain_models=get_llm_models(pool))
 
 
 def get_llm(agent: str | None = None):

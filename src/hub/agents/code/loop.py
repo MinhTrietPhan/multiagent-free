@@ -26,7 +26,7 @@ from .tools import (MAX_FILE_BYTES, TEXT_EXTS, ToolBudget, _file_section, _is_te
 TOOLS = ("read", "grep", "glob", "ls", "outline", "run_tests", "run")
 MAX_CALLS_PER_TURN = 6
 MAX_TEST_RUNS = 2            # per propose pass: tests are slow
-READ_CAP = 12_000
+READ_CAP = 40_000
 GREP_MAX = 50
 GLOB_MAX = 100
 LS_MAX = 200

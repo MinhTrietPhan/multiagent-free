@@ -34,6 +34,12 @@ ENV_FIELDS: list[tuple[str, str, str, str, str]] = [
     ("HUB_MODEL_CODE_STRONG", "Model Code Agent (mạnh)", "model", "model", "Dùng khi sửa lỗi lần 2, refactor, dự án mới"),
     ("HUB_MODEL_RESEARCH", "Model Research", "model", "model", "Trống = dùng pool"),
     ("HUB_LIMITS", "Giới hạn free tier", "text", "model", "model:15rpm,250000tpm,1000rpd;model2:..."),
+    ("HUB_THINKING", "Cho model suy nghĩ trước khi trả lời (thinking)", "bool", "model",
+     "Tốn thêm token, KHÔNG tốn thêm request. Mặc định bật"),
+    ("HUB_THINKING_CODE", "Thinking cho Code Agent (token)", "int", "model", "Mặc định 4096; -1 = model tự quyết; 0 = tắt"),
+    ("HUB_THINKING_CODE_STRONG", "Thinking cho Code Agent mạnh (token)", "int", "model", "Mặc định 8192"),
+    ("HUB_THINKING_CHAT", "Thinking cho Chat (token)", "int", "model", "Mặc định 1024"),
+    ("HUB_THINKING_QA", "Thinking cho QA (token)", "int", "model", "Mặc định 1024"),
     ("HUB_LLM_CACHE", "Dùng lại câu trả lời giống hệt (cache)", "bool", "model", ""),
     ("HUB_KEYWORD_ROUTER", "Định tuyến bằng từ khoá (tiết kiệm request)", "bool", "model", ""),
     ("HUB_WORKSPACE_ROOTS", "Workspace (CLI/Telegram)", "list", "workspace",
@@ -119,6 +125,10 @@ def _validate_env(key: str, value: str) -> str:
             return "false"
         raise ValueError(f"{key}: phải là true/false")
     if kind == "int":
+        if key.startswith("HUB_THINKING_"):
+            if not re.fullmatch(r"-1|\d{1,5}", value) or int(value) > 32768:
+                raise ValueError(f"{key}: -1 (tự quyết), 0 (tắt) hoặc số token tới 32768")
+            return value
         if not re.fullmatch(r"\d{1,7}", value):
             raise ValueError(f"{key}: phải là số nguyên dương")
         return value
