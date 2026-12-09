@@ -468,7 +468,7 @@ def _resume_pending_at_start(app, config: dict, store: MemoryStore, thread_id: s
         return
     _print_turn_notes()
     last = result["messages"][-1]
-    agent = result.get("next") or getattr(last, "name", None)
+    agent = result.get("handoff") or result.get("next") or getattr(last, "name", None)
     print_agent_reply(agent or "hub", last.content, model=" → ".join(TRACKER.turn_models) or None)
     store.save_turn(thread_id, f"(trả lời yêu cầu đang chờ) {answer}", last.content, agent)
     compact_thread(app.checkpointer, thread_id)
@@ -670,7 +670,7 @@ def main():
                     answer = input(input_prompt("Lựa chọn"))
                     result = invoke_with_progress(app, Command(resume=answer), config)
                 last = result["messages"][-1]
-                reply, agent = last.content, result.get("next") or getattr(last, "name", None)
+                reply, agent = last.content, result.get("handoff") or result.get("next") or getattr(last, "name", None)
                 restore_pending = False
             else:
                 reply, agent = _turn(app, body, config, _chat_input, print, forced)

@@ -297,7 +297,7 @@ class HubSession:
         if question is not None:
             return emit(question)
         last = result["messages"][-1]
-        agent = result.get("next") or getattr(last, "name", None)
+        agent = result.get("handoff") or result.get("next") or getattr(last, "name", None)
         asked, forced = self._asked.pop(thread, ("(câu hỏi trước khi khởi động lại)", None))
         reply = str(last.content)
         self.store.save_turn(thread, asked, reply, agent or forced)

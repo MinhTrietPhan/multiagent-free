@@ -63,7 +63,8 @@ def _agents(names=NAMES):
     return [AgentSpec(n, n, lambda s: {"messages": [AIMessage("ok")]}) for n in names]
 
 
-def test_llm_router_sees_history_and_falls_back_to_chat():
+def test_llm_router_sees_history_and_falls_back_to_chat(monkeypatch):
+    monkeypatch.setenv("HUB_LLM_ROUTER", "true")
     router = _Router("không-có-agent-này")
     supervisor = make_supervisor(_agents(), llm_factory=lambda *_: router)
     history = [HumanMessage("hàm parse_route làm gì?"), AIMessage("tách tên agent", name="qa"),
@@ -72,7 +73,8 @@ def test_llm_router_sees_history_and_falls_back_to_chat():
     assert "hàm parse_route làm gì?" in router.prompts[0] and "thế còn hàm kia" in router.prompts[0]
 
 
-def test_llm_router_is_told_about_attached_context_but_not_its_content():
+def test_llm_router_is_told_about_attached_context_but_not_its_content(monkeypatch):
+    monkeypatch.setenv("HUB_LLM_ROUTER", "true")
     router = _Router("qa")
     supervisor = make_supervisor(_agents(), llm_factory=lambda *_: router)
     msg = "giải thích đoạn này\n\n[VS Code] đoạn đang chọn @a.py:L1-1:\n```\nSECRET_CODE = 1\n```"

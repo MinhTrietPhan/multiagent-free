@@ -95,7 +95,7 @@ Theo điều khoản của bản miễn phí, Google có thể dùng nội dung 
 - **Sổ ghi lượng dùng:** lưu request và token theo agent/model/ngày. Xem bằng `/usage`. Cuối mỗi lượt có dòng `🔢 N lần gọi LLM · ~Xk token`.
 - **Cache câu trả lời:** research 6 giờ, supervisor 1 giờ (`HUB_CACHE_TTL_<AGENT>`). Code Agent không bao giờ dùng cache.
 - **Thứ tự prompt:** phần cố định đặt trước (quy tắc, bản đồ repo), phần thay đổi đặt sau, để Gemini tận dụng implicit caching.
-- **Định tuyến bằng Python:** câu rõ ràng như "tin tức…", "sửa hàm…", "giải thích…", "tìm hàm…", "tiếp tục" không tốn request điều phối.
+- **Không tốn request điều phối:** câu rõ ràng như "tin tức…", "sửa hàm…", "giải thích…", "tìm hàm…", "tiếp tục" được Python định tuyến. Câu mơ hồ vào thẳng Chat: Chat tự trả lời (1 request) hoặc chuyển việc cho agent phù hợp.
 
 ## CLI
 
@@ -119,7 +119,13 @@ hub
 /help
 ```
 
-Các lệnh `/chat`, `/qa`, `/search`, `/context`, `/research`, `/code` gọi agent trực tiếp, không qua bước định tuyến. Câu không có prefix trước tiên được Python định tuyến theo từ khoá (tắt bằng `HUB_KEYWORD_ROUTER=false`). Chỉ câu mơ hồ, hoặc câu trộn nhiều loại việc, mới tốn 1 request LLM điều phối. Muốn chắc chắn dùng Code Agent thì cứ gọi `/code`.
+Các lệnh `/chat`, `/qa`, `/search`, `/context`, `/research`, `/code` gọi agent trực tiếp, không qua bước định tuyến. Câu không có prefix được Python định tuyến theo từ khoá (tắt bằng `HUB_KEYWORD_ROUTER=false`). Câu mơ hồ vào thẳng Chat, không tốn request điều phối:
+- Chat trả lời được (trò chuyện, kiến thức chung, code mẫu) thì trả lời luôn: tổng **1 request**.
+- Cần đọc/sửa dự án hoặc tra web: Chat chỉ trả về khối `handoff`, hub chuyển nguyên tin nhắn cho QA/Code/Research. Tổng 2 request, nhưng người quyết định đã thấy lịch sử hội thoại. Mỗi lượt chuyển tối đa một lần.
+- Gõ `/chat` thì Chat không chuyển việc.
+- Muốn quay lại kiểu cũ (1 request LLM điều phối cho câu mơ hồ, có thể giao song song nhiều agent): `HUB_LLM_ROUTER=true`.
+
+Muốn chắc chắn dùng Code Agent thì cứ gọi `/code`.
 
 Các lệnh khác trong CLI:
 

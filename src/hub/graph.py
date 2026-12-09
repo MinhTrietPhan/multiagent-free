@@ -1,4 +1,4 @@
-"""Top-level graph: START -> supervisor -> agent/orchestrator -> END.
+"""Top-level graph: START -> supervisor -> agent/orchestrator -> END (chat may hand the turn to one agent).
 
 The default checkpointer is durable (SQLite in HUB_DATA_DIR, see ``hub.checkpoint``), so an agent
 that is waiting for the user (patch approval, project choice) can be answered after a restart.
@@ -19,9 +19,15 @@ def build_hub(agents: list[AgentSpec] | None = None, llm_factory=get_llm, checkp
     g.add_node("supervisor", make_supervisor(agents, llm_factory))
     g.add_node("orchestrator", make_orchestrator(agents))
     g.add_edge(START, "supervisor")
+    others = {a.name: a.name for a in agents if a.name != "chat"}
     for agent in agents:
         g.add_node(agent.name, agent.node)
-        g.add_edge(agent.name, END)
+        if agent.name == "chat" and others:
+            # chat answered itself, or handed the turn over (only once: other agents never go back to chat)
+            g.add_conditional_edges("chat", lambda s: s.get("handoff") if s.get("handoff") in others else END,
+                                    {**others, END: END})
+        else:
+            g.add_edge(agent.name, END)
     g.add_edge("orchestrator", END)
     routes = {a.name: a.name for a in agents}
     routes["orchestrator"] = "orchestrator"

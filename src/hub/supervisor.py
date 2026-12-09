@@ -1,8 +1,12 @@
-"""Supervisor planning: route to one agent or delegate independent work to safe subagents.
+"""Supervisor: route each message to one agent, without a Gemini request by default.
 
-Routing costs a Gemini request, so clear-cut messages are routed by Python first
-(Vietnamese/English keyword rules, plus "continue" follow-ups to the agent that answered
-last). The LLM only sees requests the rules cannot classify or that mix several kinds of work.
+1. `/qa`, `/code`… (forced) and explicit prefixes → that agent.
+2. Python keyword rules (Vietnamese/English, "continue" follow-ups) → the agent they name.
+3. Anything else → the chat agent, which answers itself (1 request in total) or hands the turn to the right
+   agent with a ```handoff block (2 requests, as before, but decided by an agent that sees the conversation).
+
+A routing request to the LLM (which can also delegate to several agents in parallel) only runs with
+HUB_LLM_ROUTER=true, or when the hub has no chat agent to fall back to.
 """
 import os
 import re
@@ -146,6 +150,11 @@ def keyword_routing_enabled() -> bool:
     return os.getenv("HUB_KEYWORD_ROUTER", "true").strip().lower() not in {"0", "false", "no", "off"}
 
 
+def llm_router_enabled() -> bool:
+    """Spend a Gemini request on routing ambiguous messages (off: they go to chat, which can hand off)."""
+    return os.getenv("HUB_LLM_ROUTER", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _last_agent(state) -> str | None:
     for message in reversed(state.get("messages", [])):
         if getattr(message, "type", "") == "ai" and getattr(message, "name", None):
@@ -173,7 +182,12 @@ def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
     safe_names = {a.name for a in agents if a.parallel_safe}
     catalog = "\n".join(f"- {a.name} (parallel-safe={a.parallel_safe}): {a.description}" for a in agents)
 
+    handoff_targets = [n for n in names if n != "chat"]
+
     def supervisor(state) -> dict:
+        return {"handoff": "", "handoff_targets": [], **route(state)}
+
+    def route(state) -> dict:
         forced = state.get("forced")
         if forced in names:
             return {"next": forced, "delegated": []}
@@ -195,6 +209,8 @@ def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
             chosen = keyword_route(said, names, _last_agent(state))
             if chosen:
                 return {"next": chosen, "delegated": []}
+        if "chat" in names and not llm_router_enabled():
+            return {"next": "chat", "delegated": [], "handoff_targets": handoff_targets}
         shown = said
         if said != _last_user_text(state).strip():
             shown += "\n(Tin nhắn có kèm ngữ cảnh từ giao diện: file đang mở / đoạn code đang chọn / tệp đính kèm.)"

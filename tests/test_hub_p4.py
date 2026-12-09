@@ -59,7 +59,7 @@ def _no_llm(*_args):
 def test_supervisor_routes_by_keywords_without_llm():
     supervisor = make_supervisor(_agents(), llm_factory=_no_llm)
     out = supervisor({"messages": [HumanMessage("tin tức công nghệ hôm nay")]})
-    assert out == {"next": "research", "delegated": []}
+    assert out["next"] == "research" and out["delegated"] == []
     out = supervisor({"messages": [HumanMessage("sửa hàm parse trong cli.py"), ]})
     assert out["next"] == "code"
     history = [HumanMessage("thêm hàm a"), AIMessage("xong", name="code"), HumanMessage("tiếp tục")]

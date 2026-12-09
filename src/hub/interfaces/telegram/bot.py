@@ -313,7 +313,7 @@ class TelegramHub:
 
                 self._pending_questions.pop(key, None)
                 reply = clean_agent_output(str(result["messages"][-1].content))
-                agent = result.get("next") or forced
+                agent = result.get("handoff") or result.get("next") or forced
                 self.store.save_turn(thread_id, original_question, reply, agent)
                 compact_thread(getattr(self.app, "checkpointer", None), thread_id)
                 summary = TRACKER.turn_summary()

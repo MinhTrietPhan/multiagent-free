@@ -42,6 +42,8 @@ ENV_FIELDS: list[tuple[str, str, str, str, str]] = [
     ("HUB_THINKING_QA", "Thinking cho QA (token)", "int", "model", "Mặc định 1024"),
     ("HUB_LLM_CACHE", "Dùng lại câu trả lời giống hệt (cache)", "bool", "model", ""),
     ("HUB_KEYWORD_ROUTER", "Định tuyến bằng từ khoá (tiết kiệm request)", "bool", "model", ""),
+    ("HUB_LLM_ROUTER", "Tốn 1 request LLM để điều phối câu mơ hồ (tắt: Chat trả lời hoặc tự chuyển việc)", "bool",
+     "model", ""),
     ("HUB_WORKSPACE_ROOTS", "Workspace (CLI/Telegram)", "list", "workspace",
      "Thư mục agent được làm việc, cách nhau bằng ; — VS Code dùng các folder đang mở"),
     ("HUB_PROJECT_SCAN_DEPTH", "Độ sâu tìm dự án", "int", "workspace", "Mặc định 4"),
