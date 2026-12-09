@@ -28,6 +28,7 @@ repo-context = "hub.agents.context.cli:main"        # run the context agent alon
 hub-telegram = "hub.interfaces.telegram.bot:main"   # private Telegram interface
 hub-mcp = "hub.mcp_server:main"                     # Agent Hub as an MCP server (stdio)
 hub-eval = "hub.evals.code_eval:main"                # score the code agent on benchmarks/code_tasks.json
+hub-serve = "hub.interfaces.vscode.server:main"     # backend of the VS Code extension (JSON lines on stdio)
 
 [build-system]
 requires = ["setuptools>=68"]

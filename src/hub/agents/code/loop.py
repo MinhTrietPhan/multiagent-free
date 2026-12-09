@@ -23,7 +23,7 @@ from .security import PathDenied, check_read, is_private_path, normalize_rel
 from .tools import (MAX_FILE_BYTES, TEXT_EXTS, ToolBudget, _file_section, _is_test_file, has_pytest,
                     project_python, read_text_file, run_checks)
 
-TOOLS = ("read", "grep", "glob", "ls", "outline", "run_tests")
+TOOLS = ("read", "grep", "glob", "ls", "outline", "run_tests", "run")
 MAX_CALLS_PER_TURN = 6
 MAX_TEST_RUNS = 2            # per propose pass: tests are slow
 READ_CAP = 12_000
@@ -100,6 +100,8 @@ def describe_call(call: dict) -> str:
         return f"{tool} `{pattern[:60]}`" + (f" trong {path}" if path else "")
     if tool == "run_tests":
         return "run_tests" + (f" {path}" if path else "")
+    if tool == "run":
+        return f"run `{' '.join(str(call.get('path') or '').split())[:80]}`"
     return f"{tool} {path or '.'}"
 
 
@@ -253,6 +255,22 @@ def tool_run_tests(root: Path, path: str, settings, budget: ToolBudget) -> str:
     return f"[{status}] {result['cmd']}\n{output}".strip()
 
 
+def tool_run(root: Path, command: str, settings) -> str:
+    """Smoke-run a program that already exists (auto tier only: never installs, never asks)."""
+    from .commands import AUTO, classify_command, run_command
+
+    if not settings.auto_run_tests:
+        raise ValueError("auto_run_tests=false: người dùng tắt chạy lệnh")
+    cmd = classify_command(command, root)
+    if cmd.tier != AUTO:
+        raise ValueError(f"run chỉ chạy thử chương trình/test có sẵn ({cmd.reason or 'cần hỏi người dùng'}); "
+                         "lệnh cài đặt hãy ghi vào commands")
+    result = run_command(cmd, root, settings.command_timeout, settings.python_path)
+    status = "bỏ qua" if result.get("skipped") else ("OK" if result["ok"] else "LỖI")
+    note = f" ({result['note']})" if result.get("note") else ""
+    return f"[{status}{note}] {cmd.text}\n{result.get('output', '')[-TEST_OUTPUT_CAP:]}".strip()
+
+
 def run_tool(root: Path, call: dict, settings, budget: ToolBudget, focus: list[str] | tuple = ()) -> tuple[str, str | None]:
     """Run one call. Returns (result text for the model, file path when a file was read). Never raises."""
     root = Path(root).resolve()
@@ -271,6 +289,8 @@ def run_tool(root: Path, call: dict, settings, budget: ToolBudget, focus: list[s
             return tool_outline(root, path), None
         if tool == "run_tests":
             return tool_run_tests(root, path, settings, budget), None
+        if tool == "run":
+            return tool_run(root, path, settings), None
         return f"LỖI: không có công cụ {tool!r}. Dùng một trong: {', '.join(TOOLS)}", None
     except PathDenied as exc:
         return f"BỊ CHẶN: {exc}", None

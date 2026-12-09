@@ -141,3 +141,28 @@ def test_a_wrong_answer_is_asked_again_not_fatal(tmp_path, monkeypatch):
     with patch("hub.agents.qa.project.interrupt", return_value="0"):
         with pytest.raises(InterruptedError):
             resolve_project_root({}, "phân tích code")
+
+
+@pytest.mark.parametrize("text", ["bạn có thể code ra được 1 dự án không", "tạo một dự án mới bằng python",
+                                  "dự án mới bằng python", "liệt kê các dự án", "dự án nào có test?"])
+def test_a_project_in_general_is_not_a_project_name(text):
+    assert _extract_project_hint(text) is None
+
+
+def test_names_still_end_at_common_words():
+    assert _extract_project_hint("sửa lỗi trong dự án agent-hub không chạy") == "agent-hub"
+    assert _extract_project_hint("dự án todo app dùng flask") == "todo app"
+
+
+def test_a_kind_of_project_falls_back_to_the_active_one(tmp_path, monkeypatch):
+    hub, bearing = two_projects(tmp_path, monkeypatch)
+    assert resolve_project({"active_project_root": str(bearing)}, "có thể làm dự án web không") == (bearing, "active")
+
+
+def test_asking_again_keeps_the_numbered_list(tmp_path, monkeypatch):
+    two_projects(tmp_path, monkeypatch)
+    answers = iter(["một câu không liên quan", "1"])
+    with patch("hub.agents.qa.project.interrupt", side_effect=lambda prompt: next(answers)) as ask:
+        resolve_project_root({}, "phân tích code")
+    again = ask.call_args_list[1].args[0]
+    assert "Không hiểu" in again and "1. agent-hub" in again and "0 để huỷ" in again

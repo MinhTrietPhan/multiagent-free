@@ -71,6 +71,7 @@ _KIND_RULES = (
     ("refactor", ("refactor", "tái cấu trúc", "đổi tên", "rename")),
     ("debug", ("bug", "lỗi", "traceback", "debug", "fix", "sửa lỗi")),
     ("create", ("tạo file", "tạo mới", "file mới", "new file", "create file")),
+    # "new_project" is decided by newproject.detect_new_project in the resolve node, not by keywords.
 )
 _PATH_RE = re.compile(r"[\w][\w./\\-]*\.[A-Za-z0-9]{1,6}")
 _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{3,}")
@@ -629,15 +630,43 @@ def _atomic_write(target: Path, data: bytes) -> None:
 MANIFEST = ".hub-undo-manifest.json"   # unusual name: never collides with a backed-up project file
 
 
-def _write_manifest(backup_dir: Path, root: Path, written: list[tuple[dict, Path]], note: str) -> None:
-    """What /undo needs: which files changed, how, and their hash right after the change."""
+def _write_manifest(backup_dir: Path, root: Path, written: list[tuple[dict, Path]], note: str,
+                    created_dirs: list[str] | None = None) -> None:
+    """What /undo needs: which files changed, how, their hash right after the change, and new folders."""
     data = {
         "root": str(root), "created": datetime.now().isoformat(timespec="seconds"), "note": " ".join(note.split())[:300],
         "changes": [{"path": change["path"], "action": change["action"], "after_sha256": _sha256(target)}
                     for change, target in written],
+        "created_dirs": list(created_dirs or []),
     }
     backup_dir.mkdir(parents=True, exist_ok=True)
     (backup_dir / MANIFEST).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def missing_dirs(root: Path, targets: list[Path]) -> list[str]:
+    """Folders (the project root included) that writing ``targets`` will create, deepest first."""
+    found: set[Path] = set()
+    for target in targets:
+        folder = target.parent
+        while not folder.exists() and folder != folder.parent:
+            found.add(folder)
+            folder = folder.parent
+    if not root.exists():
+        found.add(root)
+    return [str(d) for d in sorted(found, key=lambda d: len(d.parts), reverse=True)]
+
+
+def remove_empty_dirs(dirs: list[str]) -> list[str]:
+    """Remove the given folders when empty, deepest first. Returns the ones removed."""
+    removed = []
+    for folder in sorted((Path(d) for d in dirs), key=lambda d: len(d.parts), reverse=True):
+        try:
+            if folder.is_dir() and not any(folder.iterdir()):
+                folder.rmdir()
+                removed.append(str(folder))
+        except OSError:
+            continue
+    return removed
 
 
 def apply_changes(root: Path, changes: list[dict], backup_root: Path, note: str = "") -> ApplyResult:
@@ -660,6 +689,7 @@ def apply_changes(root: Path, changes: list[dict], backup_root: Path, note: str 
             return ApplyResult(False, f"{change['path']}: file đã tồn tại từ lúc tạo patch; không ghi đè.")
         targets.append((change, target))
 
+    created_dirs = missing_dirs(root, [t for _, t in targets])
     backup_dir = Path(backup_root) / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     try:
         for change, target in targets:
@@ -684,11 +714,12 @@ def apply_changes(root: Path, changes: list[dict], backup_root: Path, note: str 
                     target.unlink(missing_ok=True)
             except OSError:
                 pass
+        remove_empty_dirs(created_dirs)
         return ApplyResult(False, f"Ghi file thất bại, đã hoàn tác: {type(exc).__name__}: {exc}")
     applied = [{"path": c["path"], "action": c["action"], "added": c["added"], "removed": c["removed"]}
                for c, _ in written]
     try:
-        _write_manifest(backup_dir, root, written, note)
+        _write_manifest(backup_dir, root, written, note, created_dirs)
     except OSError:          # the change itself succeeded; only /undo loses this entry
         pass
     return ApplyResult(True, applied=applied, backup_dir=str(backup_dir) if backup_dir.exists() else "")

@@ -1,0 +1,118 @@
+{
+  "name": "agent-hub-vscode",
+  "displayName": "Agent Hub",
+  "description": "Chat with the local Agent Hub (LangGraph + Gemini) inside VS Code; review Code Agent edits in the native diff.",
+  "version": "0.2.0",
+  "publisher": "local",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "agentHub",
+          "title": "Agent Hub",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "agentHub": [
+        {
+          "type": "webview",
+          "id": "agentHub.chat",
+          "name": "Chat"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "agentHub.newChat",
+        "title": "Agent Hub: Cuộc trò chuyện mới",
+        "icon": "$(add)"
+      },
+      {
+        "command": "agentHub.askSelection",
+        "title": "Agent Hub: Hỏi về đoạn đang chọn"
+      },
+      {
+        "command": "agentHub.showDiff",
+        "title": "Agent Hub: Xem lại diff đang chờ duyệt"
+      },
+      {
+        "command": "agentHub.restartBackend",
+        "title": "Agent Hub: Khởi động lại backend"
+      },
+      {
+        "command": "agentHub.showLog",
+        "title": "Agent Hub: Mở log"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "agentHub.newChat",
+          "when": "view == agentHub.chat",
+          "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "agentHub.askSelection",
+          "when": "editorHasSelection",
+          "group": "navigation@90"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Agent Hub",
+      "properties": {
+        "agentHub.pythonPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Python đã cài agent-hub (vd `C:/Users/<bạn>/miniconda3/envs/agent-hub/python.exe`). Bỏ trống = `python` trên PATH."
+        },
+        "agentHub.hubDir": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Thư mục chứa file `.env` của agent-hub (API key, cấu hình). Bỏ trống = thư mục workspace đầu tiên."
+        },
+        "agentHub.extraWorkspaceRoots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Thư mục được phép làm việc ngoài các workspace folder đang mở (ghép vào `HUB_WORKSPACE_ROOTS`)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build:ext": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=out/extension.js --sourcemap",
+    "build:webview": "esbuild webview/chat.js --bundle --platform=browser --format=iife --target=es2020 --outfile=media/chat.js --minify",
+    "build": "npm run build:ext && npm run build:webview",
+    "typecheck": "tsc --noEmit",
+    "package": "npm run typecheck && npm run build && vsce package --no-dependencies --allow-missing-repository --skip-license"
+  },
+  "devDependencies": {
+    "@types/markdown-it": "^14.2.0",
+    "@types/node": "^20.11.0",
+    "@types/vscode": "~1.90.0",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.0"
+  },
+  "dependencies": {
+    "markdown-it": "^14.3.3"
+  }
+}

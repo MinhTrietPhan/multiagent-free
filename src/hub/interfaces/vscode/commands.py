@@ -1,0 +1,98 @@
+"""Slash commands of the VS Code chat: the list shown when the user types "/", and how each one runs.
+
+Agent prefixes (/code, /qa, ...) go through the hub graph like in the CLI; the commands below are
+answered directly (no graph), reusing the CLI/Telegram helpers. `new` is handled by the extension.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+# name, usage, description; `client` commands never reach the server
+COMMANDS: list[dict] = [
+    {"name": "new", "usage": "", "description": "Cuộc trò chuyện mới", "client": True},
+    {"name": "help", "usage": "", "description": "Danh sách lệnh và agent"},
+    {"name": "review", "usage": "[đường dẫn]", "description": "Review thay đổi chưa commit của project (1 request)"},
+    {"name": "undo", "usage": "[list | <id> | yes <id>]", "description": "Xem / hoàn tác lần sửa code gần nhất"},
+    {"name": "doc", "usage": "<đường dẫn> | <câu hỏi>", "description": "Hỏi file PDF/DOCX/TXT/MD/code (1 request)"},
+    {"name": "remember", "usage": "<ghi chú>", "description": "Lưu ghi chú vào memory của project đang làm"},
+    {"name": "memory", "usage": "[add <ghi chú>]", "description": "Xem / thêm user memory (mọi project)"},
+    {"name": "recall", "usage": "<từ khoá>", "description": "Tìm trong lịch sử trò chuyện"},
+    {"name": "models", "usage": "", "description": "Model pool và model sẽ gọi tiếp"},
+    {"name": "usage", "usage": "", "description": "Số request / token đã dùng"},
+    {"name": "privacy", "usage": "", "description": "Dữ liệu nào được gửi lên Gemini"},
+    {"name": "doctor", "usage": "[ping]", "description": "Kiểm tra cài đặt (ping gọi thử Gemini 1 request)"},
+    {"name": "skills", "usage": "", "description": "Skill đã cài"},
+]
+SERVER_COMMANDS = {c["name"] for c in COMMANDS if not c.get("client")}
+AGENT_USAGE = {"research": "[deep] <câu hỏi>", "code": "<yêu cầu sửa code>", "context": "[đường dẫn]"}
+USES_LLM = {"review", "doc", "doctor"}
+
+
+def command_list() -> list[dict]:
+    """Agents first (what most messages need), then commands."""
+    from ...registry import AGENTS
+    items = [{"name": a.name, "usage": AGENT_USAGE.get(a.name, "<câu hỏi>"), "kind": "agent",
+              "description": a.description.split(":")[0].strip()} for a in AGENTS]
+    items += [{"name": c["name"], "usage": c["usage"], "description": c["description"], "kind": "command",
+               **({"client": True} if c.get("client") else {})} for c in COMMANDS]
+    return items
+
+
+def help_text() -> str:
+    lines = ["**Agent** (gõ `/tên` rồi câu hỏi; không có prefix thì hub tự chọn):"]
+    lines += [f"- `/{c['name']} {c['usage']}` — {c['description']}" for c in command_list() if c["kind"] == "agent"]
+    lines += ["", "**Lệnh:**"]
+    lines += [f"- `/{c['name']}{' ' + c['usage'] if c['usage'] else ''}` — {c['description']}"
+              for c in command_list() if c["kind"] == "command"]
+    lines += ["", "Đính kèm file bằng nút 📎, gõ `@` để chọn file trong workspace, hoặc dán ảnh (Ctrl+V)."]
+    return "\n".join(lines)
+
+
+def run_command(name: str, arg: str, project: str | None, store, thread: str) -> str:
+    """Text reply of a server command (may call Gemini for review/doc/doctor ping)."""
+    if name == "help":
+        return help_text()
+    if name == "review":
+        from ...review import run_review
+        return run_review(arg, project)
+    if name == "undo":
+        from ...agents.code.undo import undo_command
+        return undo_command(arg, project)
+    if name == "doc":
+        from ...cli import DOC_USAGE, parse_doc_args
+        from ...documents import ask_file
+        path, question = parse_doc_args(arg)
+        return ask_file(path, question) if path else DOC_USAGE
+    if name == "remember":
+        if not arg:
+            return "Cách dùng: `/remember <ghi chú>`"
+        if not project or not Path(project).is_dir():
+            return "Chưa có project đang làm việc: mở một thư mục trong VS Code hoặc hỏi `/qa` một câu trước."
+        return f"Đã lưu vào `{store.append_project_memory(project, arg)}`"
+    if name == "memory":
+        if arg.lower().startswith("add "):
+            store.append_user_memory(arg[4:].strip())
+            return "Đã lưu ghi chú vào user memory (mọi project)."
+        return store.read_user_memory() or "User memory đang trống. Dùng `/memory add <ghi chú>`."
+    if name == "recall":
+        from ...memory.store import recall_report
+        return recall_report(store, arg)
+    if name == "models":
+        from ...cli import models_report
+        return models_report()
+    if name == "usage":
+        from ...usage import usage_report
+        return usage_report()
+    if name == "privacy":
+        from ...usage import privacy_report
+        return privacy_report()
+    if name == "doctor":
+        from ...doctor import run_doctor
+        return run_doctor(ping="ping" in arg.lower().split())
+    if name == "skills":
+        from ...skills import SkillRegistry
+        skills = SkillRegistry().load_all()
+        if not skills:
+            return "Chưa có skill. Tạo `skills/<tên>/SKILL.md` hoặc `~/.agent-hub/skills/<tên>/SKILL.md`."
+        return "\n".join(f"- **{s.name}**: {s.description}" for s in skills)
+    raise ValueError(f"Không có lệnh /{name}")

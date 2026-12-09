@@ -7,6 +7,8 @@ last). The LLM only sees requests the rules cannot classify or that mix several 
 import os
 import re
 
+from .agents.code.newproject import wants_new_project
+
 from pydantic import BaseModel, Field
 from .agents.base import AgentSpec
 from .model_router import get_llm, TRACKER
@@ -15,10 +17,13 @@ from .progress import report
 PROMPT = """Bạn là bộ điều phối của Agent Hub.
 Chọn agent phù hợp nhất. Chỉ giao nhiều agent khi yêu cầu thực sự có các phần việc độc lập;
 chỉ chọn nhiều agent trong danh sách parallel-safe. Không chọn context cùng QA cho một yêu cầu thông thường.
+Chỉ chọn agent làm việc với dự án (qa, search, context, code) khi yêu cầu thật sự cần đọc hoặc sửa code
+của một dự án; chào hỏi, hỏi Agent Hub làm được gì, kiến thức chung, nhờ viết code mẫu và câu nối tiếp
+cuộc trò chuyện thì chọn agent trò chuyện chung nếu có. Dựa vào lịch sử để hiểu câu nối tiếp.
 
 Danh sách agent:
 {catalog}
-
+{history}
 Yêu cầu của người dùng:
 {request}
 
@@ -39,11 +44,14 @@ _RESEARCH_MARKERS = (
 _QUESTION_MARKERS = (
     "giải thích", "tại sao", "vì sao", "là gì", "như thế nào", "thế nào", "làm sao", "hoạt động",
     "dùng để", "có tác dụng", "ý nghĩa", "luồng", "kiến trúc", "explain", "how does", "what is", "why ",
+    "khác gì", "khác nhau", "so sánh", "nên dùng", "có nên",
 )
 _CODE_VERBS = (
     "sửa", "fix", "thêm", "tạo", "viết", "refactor", "implement", "đổi tên", "rename", "xoá", "xóa",
     "bổ sung", "cập nhật", "nâng cấp", "tách", "gộp", "chuyển", "thay", "add ", "write ", "remove ",
 )
+# Verbs that produce NEW code: without a reference to the user's project, the answer is example code in chat.
+_NEW_CODE_VERBS = ("viết", "tạo", "write ", "create ", "generate", "code giúp", "code cho", "cho tôi code", "ví dụ code")
 _CODE_NOUNS = (
     "hàm", "function", "class", "method", "phương thức", "test", "module", "endpoint", "api",
     "lỗi", "bug", "code", "source", "script", "decorator", "biến", "tham số", "argument", "import",
@@ -53,10 +61,30 @@ _URL = re.compile(r"https?://\S+", re.IGNORECASE)
 _SEARCH_PREFIXES = ("tìm hàm", "tìm class", "tìm chỗ", "tìm nơi", "tìm file", "tìm chuỗi", "find ", "where is ")
 _FOLLOW_UPS = {"tiếp", "tiếp tục", "làm tiếp", "sửa tiếp", "thêm nữa", "continue", "go on", "tiếp đi",
                "làm tiếp đi", "ok tiếp", "tiếp tục đi"}
+# Small talk and questions about the hub itself.
+_SMALL_TALK = re.compile(
+    r"^(?:xin\s+)?(?:chào|chao|hello|hi|hey|alo|yo)\b|^(?:cảm\s*ơn|cám\s*ơn|thanks?|thank\s+you|tks|ok|oke|okay|"
+    r"tuyệt|hay\s+quá|good|great|bye|tạm\s+biệt)\b", re.IGNORECASE)
+_ABOUT_HUB = ("bạn là ai", "bạn làm được", "bạn có thể", "bạn biết", "bạn giúp", "giúp được gì", "làm được gì",
+              "dùng thế nào", "sử dụng thế nào", "hướng dẫn sử dụng", "có những lệnh", "lệnh nào", "agent hub là gì",
+              "agent hub làm", "who are you", "what can you", "can you ")
+# The message is about the user's own code: a project word, "this", a file name or an identifier.
+_PROJECT_WORDS = ("dự án", "project", "repo", "codebase", "mã nguồn", "source code", "trong code", "của tôi",
+                  "của mình", "này", "đang mở", "file ")
+_IDENTIFIER = re.compile(r"`[^`]+`|\b[A-Za-z]+_\w+\b|\b[a-z]+[A-Z]\w*\b|\b\w+\(\)"
+                         r"|\b(?:hàm|class|function|method|module|biến)\s+[A-Za-z_][A-Za-z0-9_]*\b(?![À-ỹ])")
+# Data the interfaces append after the user's words (editor context, attachments, image text).
+_APPENDED = re.compile(r"\n\s*\n\[(?:VS Code\]|Tệp đính kèm|Nội dung ảnh đính kèm)")
 
 
 def _has(text: str, markers) -> bool:
     return any(marker in text for marker in markers)
+
+
+def user_words(text: str) -> str:
+    """The user's own words, without the editor/attachment blocks interfaces append (routing ignores them)."""
+    match = _APPENDED.search(text or "")
+    return (text[:match.start()] if match else text or "").strip()
 
 
 def keyword_route(request: str, names: list[str], last_agent: str | None = None) -> str | None:
@@ -64,12 +92,24 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None)
 
     Only one kind of work may match: a message that looks like both research and code
     (or code and a question) is left to the LLM, which can also delegate in parallel.
+    With a `chat` agent, small talk, questions about the hub and general (not project) code questions
+    go there instead of the project agents.
     """
-    text = " ".join((request or "").casefold().split())
+    original = " ".join(user_words(request).split())
+    text = original.casefold()
     if not text:
         return None
     if text.rstrip(" .!") in _FOLLOW_UPS and last_agent in names:
         return last_agent
+    chat = "chat" in names
+    file_or_ident = bool(_CODE_FILE.search(text) or _IDENTIFIER.search(original))
+    small_talk = len(text.split()) <= 8 and _SMALL_TALK.match(text) and not _has(text, _CODE_VERBS)
+    if chat and not file_or_ident and small_talk:      # "ok sửa luôn đi" is a follow-up, not small talk
+        return "chat"
+    if chat and not file_or_ident and _has(text, _ABOUT_HUB):
+        return "chat"
+    if "code" in names and wants_new_project(original):
+        return "code"                   # "làm cho tôi game rắn ở desktop": build a new project
     kinds: set[str] = set()
     if "research" in names and (_has(text, _RESEARCH_MARKERS) or _URL.search(text)):
         kinds.add("research")           # a pasted link is read and summarized by the research agent
@@ -77,10 +117,14 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None)
         kinds.add("search")
     code_like = _has(text, _CODE_NOUNS) or bool(_CODE_FILE.search(text))
     question = text.endswith("?") or _has(text, _QUESTION_MARKERS)
+    about_project = file_or_ident or _has(text, _PROJECT_WORDS)
     if "code" in names and code_like and not question and _has(text, _CODE_VERBS):
-        kinds.add("code")
+        if chat and not about_project and _has(text, _NEW_CODE_VERBS):
+            kinds.add("chat")           # "viết hàm đảo ngược chuỗi": example code, not an edit of a project
+        else:
+            kinds.add("code")
     elif "qa" in names and question and code_like and "research" not in kinds:
-        kinds.add("qa")
+        kinds.add("qa" if about_project or not chat else "chat")
     return kinds.pop() if len(kinds) == 1 else None
 
 
@@ -102,8 +146,16 @@ def _last_user_text(state) -> str:
     return ""
 
 
+def _history_block(state) -> str:
+    from .agents.qa.history import render_history
+    block = render_history(state, max_turns=3, total_chars=1500)
+    return f"\nLịch sử gần đây (để hiểu câu nối tiếp):\n{block}\n" if block else ""
+
+
 def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
+    from .registry import DEFAULT_AGENT
     names = [a.name for a in agents]
+    default = DEFAULT_AGENT if DEFAULT_AGENT in names else names[0]
     safe_names = {a.name for a in agents if a.parallel_safe}
     catalog = "\n".join(f"- {a.name} (parallel-safe={a.parallel_safe}): {a.description}" for a in agents)
 
@@ -111,7 +163,8 @@ def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
         forced = state.get("forced")
         if forced in names:
             return {"next": forced, "delegated": []}
-        request = _last_user_text(state).strip().lower()
+        said = user_words(_last_user_text(state))
+        request = said.lower()
         # Deterministic shortcuts for explicit utility requests avoid spending a routing call.
         if "context" in names and request.startswith(("context ", "tạo context", "tạo project context", "generate context")):
             return {"next": "context", "delegated": []}
@@ -125,10 +178,13 @@ def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
         if len(agents) == 1:
             return {"next": names[0], "delegated": []}
         if keyword_routing_enabled():
-            chosen = keyword_route(request, names, _last_agent(state))
+            chosen = keyword_route(said, names, _last_agent(state))
             if chosen:
                 return {"next": chosen, "delegated": []}
-        prompt = PROMPT.format(catalog=catalog, request=request, default=names[0])
+        shown = said
+        if said != _last_user_text(state).strip():
+            shown += "\n(Tin nhắn có kèm ngữ cảnh từ giao diện: file đang mở / đoạn code đang chọn / tệp đính kèm.)"
+        prompt = PROMPT.format(catalog=catalog, request=shown, default=default, history=_history_block(state))
         report("Đang chọn agent phù hợp…")
         try:
             router = llm_factory("supervisor")
@@ -139,5 +195,5 @@ def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
         selected = list(dict.fromkeys(n for n in getattr(route, "delegate_agents", []) if n in safe_names))
         if len(selected) >= 2:
             return {"next": "orchestrator", "delegated": selected}
-        return {"next": route.agent if route.agent in names else names[0], "delegated": []}
+        return {"next": route.agent if route.agent in names else default, "delegated": []}
     return supervisor

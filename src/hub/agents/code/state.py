@@ -58,3 +58,8 @@ class CodeState(TypedDict, total=False):
     notes: list[str]
     done: bool
     error: str
+    new_project: bool       # project_root is a NEW folder, created by the first apply (after approval)
+    commands_plan: list[dict]    # commands.Command dicts for this round (tier auto/ask/deny)
+    command_results: list[dict]  # results of the commands run so far (all rounds)
+    commands_wait: bool     # execute -> commands node: some commands need the user's permission
+    retry_commands: list[str]    # smoke runs to repeat after a repair that brought no commands of its own

@@ -1,6 +1,7 @@
 """Resolve the project QA should inspect without guessing across the whole disk."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -40,6 +41,35 @@ def _is_project_dir(path: Path) -> bool:
         return False
 
 
+_REGISTRY = "workspaces.json"
+
+
+def _registry_path() -> Path:
+    from ...memory.store import data_dir
+    return data_dir() / _REGISTRY
+
+
+def registered_roots() -> list[str]:
+    """Folders added at run time (new projects created by the Code Agent), kept in <HUB_DATA_DIR>."""
+    try:
+        data = json.loads(_registry_path().read_text(encoding="utf-8"))
+        return [str(item) for item in data.get("roots", []) if isinstance(item, str)]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def add_workspace_root(path: str | Path) -> None:
+    """Remember a new project folder so later requests, /undo, VS Code and MCP accept it as a workspace."""
+    resolved = str(Path(path).resolve())
+    roots = [r for r in registered_roots() if r.casefold() != resolved.casefold()]
+    roots.append(resolved)
+    target = _registry_path()
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"roots": roots[-200:]}, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, target)
+    _SCANS.clear()
+
+
 def workspace_roots() -> list[Path]:
     """Read explicitly configured workspace roots; default to cwd only."""
     raw = os.getenv("HUB_WORKSPACE_ROOTS", "").strip()
@@ -50,6 +80,8 @@ def workspace_roots() -> list[Path]:
         values = [item.strip().strip('"') for item in raw.split(";") if item.strip()]
         if len(values) == 1 and os.pathsep in values[0] and os.pathsep != ";":
             values = [item.strip() for item in values[0].split(os.pathsep) if item.strip()]
+
+    values += registered_roots()          # projects the Code Agent created (with the user's approval)
 
     roots: list[Path] = []
     seen: set[str] = set()
@@ -136,7 +168,7 @@ _DEICTIC = ("này", "kia", "đó", "hiện tại", "hiện giờ", "của tôi",
 _HINT_STOP = re.compile(
     r"\s+(?:của tôi|của mình|này|kia|hiện tại|đó|trong|với|thì|là|đang|cần|có|nên|bị|được|để|gì|như|thế|"
     r"nào|sao|nè|ơi|à|hả|nhé|nha|và|ra|làm|giúp|cho|ở|tại|về|đi|tìm|xem|sửa|thêm|viết|chạy|tạo|giải thích|"
-    r"phân tích|hàm|file|class)\b",
+    r"phân tích|hàm|file|class|không|chưa|bằng|mà|hay|rồi|luôn|nhỉ|vậy|dùng|sử dụng|từ|theo)\b",
     re.IGNORECASE,
 )
 _CURRENT = re.compile(r"\b(?:dự\s+án|project|repo)\s+(?:này|hiện tại|của tôi|của mình|đang mở)\b|\bthis\s+(?:project|repo)\b",
@@ -147,6 +179,8 @@ _ANSWER_PREFIX = re.compile(r"^(?:dự\s+án|project|repo|thư\s+mục|folder)\s
 _GENERIC_NAMES = {"python", "project", "projects", "source", "server", "client", "models", "scripts", "utils",
                   "tests", "notebooks", "frontend", "backend", "data", "demo", "docs", "train", "model", "agent"}
 _MAX_ASK_ATTEMPTS = 3
+_QUANTIFIERS = {"1", "một", "các", "những", "mấy", "vài", "nhiều", "mọi", "a", "an", "new", "mỗi"}
+_NOT_A_NAME = {"mới", "khác", "nào", "gì", "không", "đầu", "riêng", "cá"}     # "dự án mới", "dự án nào"...
 
 
 def _is_deictic(hint: str) -> bool:
@@ -163,14 +197,23 @@ def _extract_project_hint(text: str) -> str | None:
     )
     if not match:
         return None
+    before = text[:match.start()].split()
+    if before and before[-1].casefold() in _QUANTIFIERS:          # "code 1 dự án", "các dự án": not a name
+        return None
     hint = match.group(1).strip().strip(" .,:;!?\"'`")
-    if not hint or _is_deictic(hint):
+    if not hint or _is_deictic(hint) or hint.split()[0].casefold() in _NOT_A_NAME:
         return None
     hint = _HINT_STOP.split(hint, maxsplit=1)[0].strip(" .,:;!?\"'`")
     hint = " ".join(hint.split()[:4])
     if hint.casefold() in {"root", "code", "project", "repo", "khác", "mới"}:
         return None
     return hint or None
+
+
+def _looks_like_a_name(hint: str) -> bool:
+    """A hint that matched no project still counts as a name unless it is one short/generic word."""
+    words = hint.split()
+    return len(words) > 1 or (len(hint) > 4 and hint.casefold() not in _GENERIC_NAMES)
 
 
 def _match_projects(hint: str, projects: list[Path]) -> list[Path]:
@@ -234,7 +277,7 @@ def _answer_to_path(answer: str, candidates: list[Path]) -> Path | None:
 
 def _ask(prompt: str, candidates: list[Path]) -> Path:
     """Ask until the answer names a project (a few attempts); '0' cancels."""
-    answer = ""
+    answer, first = "", prompt
     for _ in range(_MAX_ASK_ATTEMPTS):
         answer = str(interrupt(prompt)).strip()
         if answer.strip("\"'`").casefold() in _CANCEL:
@@ -242,8 +285,7 @@ def _ask(prompt: str, candidates: list[Path]) -> Path:
         chosen = _answer_to_path(answer, candidates)
         if chosen is not None:
             return chosen
-        prompt = (f"Không hiểu `{answer}` là dự án nào. Nhập số trong danh sách, tên dự án, đường dẫn đầy đủ "
-                  r"(vd D:\Projects\abc) hoặc `.` cho thư mục hiện tại; 0 để huỷ:")
+        prompt = f"Không hiểu `{answer}` là dự án nào.\n\n{first}"     # keep the list (and its buttons)
     raise FileNotFoundError(f"Không tìm thấy thư mục dự án: {answer}")
 
 
@@ -305,6 +347,9 @@ def resolve_project(state: dict, question: str, *, allow_interrupt: bool = True)
             return matches[0], "name"
         if len(matches) > 1:
             return _choose_project(matches, allow_interrupt=allow_interrupt), "chosen"
+        if not _looks_like_a_name(hint):          # "dự án web", "dự án app": a kind of project, not a name
+            hint = None
+    if hint:
         return _ask_for_path(
             f"Không tìm thấy dự án `{hint}` trong các workspace đã cấu hình.",
             allow_interrupt=allow_interrupt,

@@ -8,3 +8,9 @@ __pycache__/
 *.sqlite3-shm
 *.sqlite3-wal
 benchmarks/results/
+
+# VS Code extension build output
+vscode-extension/node_modules/
+vscode-extension/out/
+vscode-extension/*.vsix
+vscode-extension/media/chat.js

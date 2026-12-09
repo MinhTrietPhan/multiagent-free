@@ -10,13 +10,11 @@ Pure functions only (no telegram import): tested without the bot.
 from __future__ import annotations
 
 import hashlib
-import re
+
+from ...questions import (APPROVAL, AGENT_QUESTION, CHOICE, COMMAND, DIFF_PAGE as _DIFF_PAGE, FILE_LINE as _FILE_LINE,
+                          MAX_OPTIONS, MENU, choice_options, classify)
 
 PREFIX = "a"                 # callback_data = "a|<token>|<answer>" (Telegram limit: 64 bytes)
-MAX_OPTIONS = 8
-_FILE_LINE = re.compile(r"^\s+[+~] \S", re.MULTILINE)
-_DIFF_PAGE = re.compile(r"Diff file (\d+)/(\d+)")
-_OPTION = re.compile(r"^\s*(\d{1,2})[.)]\s+(.+?)\s*$", re.MULTILINE)
 
 
 def question_token(question: str) -> str:
@@ -41,7 +39,8 @@ def decode(data: str) -> tuple[str, str] | None:
 def buttons_for(question: str) -> list[list[tuple[str, str]]]:
     """Rows of (label, answer) for a pending agent question; [] when typing is the only sensible answer."""
     text = question or ""
-    if "y = áp dụng" in text:                                   # code agent: approval prompt or diff page
+    kind = classify(text)
+    if kind == APPROVAL:                                        # code agent: approval prompt or diff page
         rows = [[("✅ Áp dụng", "y"), ("❌ Huỷ", "n")]]
         page = _DIFF_PAGE.search(text)
         if page:
@@ -52,12 +51,14 @@ def buttons_for(question: str) -> list[list[tuple[str, str]]]:
         elif _FILE_LINE.search(text):
             rows.append([("📄 Xem diff đầy đủ", "diff 1")])
         return rows
-    if text.startswith("CODE AGENT hỏi bạn"):                   # free-text answer; only "stop" is a button
+    if kind == COMMAND:                                          # code agent wants to run pip/npm/...
+        return [[("▶ Cho phép", "y"), ("Bỏ qua", "n")]]
+    if kind == AGENT_QUESTION:                   # free-text answer; only "stop" is a button
         return [[("⏹ Dừng (giữ phần đã làm)", "dừng")]]
-    if "Nhập 1/2/3" in text:                                     # context agent menu
+    if kind == MENU:                                             # context agent menu
         return [[("1 · map", "1"), ("2 · balanced", "2"), ("3 · full", "3")]]
-    if "0 để huỷ" in text or "0 để hủy" in text:                 # numbered choice (e.g. which project)
-        options = [(int(n), label) for n, label in _OPTION.findall(text) if int(n) > 0][:MAX_OPTIONS]
+    if kind == CHOICE:                                           # numbered choice (e.g. which project)
+        options = choice_options(text)
         if not options:
             return [[("✖ Huỷ", "0")]]
         rows, row = [], []

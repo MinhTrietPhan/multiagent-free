@@ -23,6 +23,7 @@ Free-tier budget: a typical task costs ONE Gemini call.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import asdict
 from pathlib import Path
 
@@ -32,8 +33,10 @@ from langgraph.types import interrupt
 
 from ...memory.store import data_dir
 from ...progress import report as progress
-from ..qa.project import resolve_project_root
+from ..qa.project import add_workspace_root, discover_projects, resolve_project_root, workspace_roots
+from .commands import ASK, AUTO, DENY, classify_all, from_dicts, render_command_question, run_command, to_dicts
 from .explore import error_locations, files_in_notes, find_recipes, focus_terms, save_recipe, unregistered
+from .newproject import NewProject, check_new_root, desktop_dir, detect_new_project, unique_target
 from .loop import MAX_TEST_RUNS, Scratchpad, call_signature, describe_call, normalize_calls, run_tool
 from .prompts import AgentStep, Review, build_prompt, build_review_prompt
 from .report import parse_approval, render_approval_prompt, render_diff_page, render_report
@@ -57,7 +60,9 @@ RESET = {
     "feedback": "", "model_key": "", "proposal": {}, "changes": [], "diff_text": "", "warnings": [],
     "checks_plan": [], "approved": False, "cancelled": False, "applied_all": [], "backup_dirs": [],
     "check_results": [], "need_repair": False, "last_errors": [], "notes": [], "done": False, "error": "",
+    "new_project": False, "commands_plan": [], "command_results": [], "commands_wait": False, "retry_commands": [],
 }
+_CANCEL = {"0", "q", "huỷ", "hủy", "huy", "thôi", "cancel", "bỏ qua"}
 
 
 class LLMBudgetExceeded(RuntimeError):
@@ -83,7 +88,8 @@ def choose_model_key(strategy: str, attempt: int, kind: str, explicit_files: int
     """
     if strategy == "strong":
         return "code_strong"
-    if strategy == "hybrid" and (attempt >= 2 or kind in {"refactor", "debug"} or explicit_files >= 3):
+    if strategy == "hybrid" and (attempt >= 2 or kind in {"refactor", "debug", "new_project"}
+                                 or explicit_files >= 3):
         return "code_strong"
     return "code"
 
@@ -107,7 +113,7 @@ def _follow_up_request(state, goal: str, extra: str = "") -> str:
 
 
 def _checks_ok(state) -> bool:
-    return all(r.get("ok") for r in state.get("check_results") or [])
+    return all(r.get("ok") for r in [*(state.get("check_results") or []), *(state.get("command_results") or [])])
 
 
 def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpointer=None):
@@ -132,8 +138,37 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         return {**RESET, "request": text, "base_request": text, "kind": classify_request(text),
                 "settings": asdict(settings), "notes": warnings}
 
+    def ask_location(new: NewProject) -> Path:
+        """Where to create a new project when the message did not say (replayed safely: no LLM before it)."""
+        options = [("Desktop", desktop_dir())]
+        options += [(root.name, root) for root in workspace_roots()[:3] if root != desktop_dir()]
+        prompt = "\n".join([f"Tạo dự án mới `{new.name}` ở đâu?", "",
+                            *[f"{i}. {label} — {path}" for i, (label, path) in enumerate(options, 1)], "",
+                            "Nhập số, hoặc đường dẫn thư mục cha (dự án sẽ là một thư mục con mới); 0 để huỷ:"])
+        first = prompt
+        for _ in range(3):
+            answer = str(interrupt(prompt)).strip().strip("\"'`")
+            if answer.casefold() in _CANCEL:
+                raise InterruptedError("Đã huỷ tạo dự án mới.")
+            if answer.isdigit() and 1 <= int(answer) <= len(options):
+                return options[int(answer) - 1][1]
+            path = Path(answer).expanduser()
+            if answer and path.is_absolute() and path.is_dir():
+                return path.resolve()
+            prompt = f"Không hiểu `{answer}` (cần số hoặc thư mục có sẵn).\n\n{first}"
+        raise FileNotFoundError("Không xác định được nơi tạo dự án mới.")
+
     def resolve(state: CodeState) -> dict:
         progress("Xác định project…")
+        try:
+            new = detect_new_project(state["request"], discover_projects())
+            if new is not None:
+                parent = new.parent or ask_location(new)
+                target = unique_target(parent, new.name)
+                check_new_root(target)
+                return {"project_root": str(target), "new_project": True, "kind": "new_project", "recipes": []}
+        except (InterruptedError, FileNotFoundError, FileExistsError, PermissionError, OSError) as exc:
+            return {"error": str(exc) or "Không tạo được dự án mới ở vị trí này."}
         try:
             root = resolve_project_root(state, state["request"])
         except (InterruptedError, FileNotFoundError, OSError) as exc:
@@ -160,6 +195,10 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         budget = ToolBudget(settings.max_tool_calls, state.get("tool_calls", 0))
         repair = bool(state.get("feedback"))
         progress("Đọc code quanh chỗ lỗi…" if repair else "Đọc code liên quan…")
+        if state.get("new_project") and not root.exists():
+            update.update({"context": "<project_tree>\n(thư mục MỚI, chưa có file nào: hãy tạo toàn bộ dự án)\n</project_tree>",
+                           "context_files": [], "read_next": [], "focus_lines": {}})
+            return update
         focus = {rel: set(lines) for rel, lines in (state.get("focus_lines") or {}).items()}
         context, shown, notes = build_context(
             root, state["request"], state.get("touched", []), settings.max_context_chars, budget,
@@ -219,15 +258,15 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                 if sig in seen:
                     scratch.add(turns, header, "(đã gọi ở lượt trước: xem kết quả phía trên)")
                     continue
-                if call.get("tool") == "run_tests" and tests_run >= MAX_TEST_RUNS:
-                    scratch.add(turns, header, f"BỊ CHẶN: tối đa {MAX_TEST_RUNS} lần run_tests mỗi lượt đề xuất.")
+                if call.get("tool") in {"run_tests", "run"} and tests_run >= MAX_TEST_RUNS:
+                    scratch.add(turns, header, f"BỊ CHẶN: tối đa {MAX_TEST_RUNS} lần run_tests/run mỗi lượt đề xuất.")
                     continue
                 if not budget.try_spend():
                     scratch.add(turns, header, f"BỊ CHẶN: hết max_tool_calls={settings.max_tool_calls}.")
                     break
                 seen.add(sig)
                 progress(f"Công cụ: {header}")
-                tests_run += call.get("tool") == "run_tests"
+                tests_run += call.get("tool") in {"run_tests", "run"}
                 result, read_path = run_tool(root, call, settings, budget, focus)
                 scratch.add(turns, header, result)
                 trace.append(header)
@@ -263,9 +302,11 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                     warnings.append(f"{change['path']} đang có thay đổi chưa commit trong git.")
         checks = (plan_checks(root, [c["path"] for c in changes], settings.python_path)
                   if settings.auto_run_tests else [])
+        wanted = proposal.get("commands") or state.get("retry_commands") or []
+        commands = to_dicts(classify_all(wanted, root)) if settings.auto_run_tests else []
         return {"changes": changes, "diff_text": "\n".join(c["diff"] for c in changes),
-                "warnings": warnings, "checks_plan": checks, "need_repair": False, "last_errors": [],
-                "tool_calls": budget.used}
+                "warnings": warnings, "checks_plan": checks, "commands_plan": commands, "need_repair": False,
+                "last_errors": [], "tool_calls": budget.used}
 
     def approval(state: CodeState) -> dict:
         if _settings(state).approval_mode == "auto":
@@ -344,6 +385,11 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                                note=state.get("base_request") or state.get("request", ""))
         if not result.ok:
             return {"error": result.error, "tool_calls": budget.used}
+        if state.get("new_project"):
+            try:
+                add_workspace_root(root)
+            except OSError as exc:
+                progress(f"Không lưu được workspace mới: {exc}")
         merged = {a["path"]: dict(a) for a in state.get("applied_all", [])}
         for item in result.applied:
             if item["path"] in merged:  # created earlier in this run, edited again: still "create"
@@ -372,8 +418,68 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                                "focus_lines": {rel: sorted(lines) for rel, lines in locations.items()},
                                "read_next": list(locations)[:6]})
                 return update
+        commands = from_dicts(state.get("commands_plan") or [])
+        if any(c.tier == ASK for c in commands) and settings.approval_mode != "auto":
+            update["commands_wait"] = True       # the `commands` node asks first (interrupt), then runs them
+            return update
+        finish_commands(state, settings, budget, update, commands, allowed=False)
+        return update
+
+    def finish_commands(state, settings: CodeSettings, budget: ToolBudget, update: dict, commands, allowed: bool) -> None:
+        """Run the commands of this round (ASK ones only when allowed), then repair or plan the next step."""
+        root = Path(state["project_root"])
+        results = []
+        not_installed = False            # an install was skipped/failed: a smoke run may then miss a library
+        for command in commands:
+            if command.tier == ASK and not allowed:
+                not_installed = not_installed or command.kind in {"venv", "install", "npm"}
+                note = ("approval_mode=auto: không tự chạy lệnh cần hỏi" if settings.approval_mode == "auto"
+                        else "bạn chọn bỏ qua")
+                results.append({"cmd": command.text, "ok": True, "skipped": True, "output": f"Bỏ qua: {note}",
+                                "seconds": 0.0, "kind": command.kind})
+                continue
+            if command.tier == DENY:
+                results.append(run_command(command, root, settings.command_timeout))
+                continue
+            if not budget.try_spend():
+                results.append({"cmd": command.text, "ok": True, "skipped": True,
+                                "output": "Bỏ qua: đạt giới hạn tool calls.", "seconds": 0.0, "kind": command.kind})
+                break
+            progress(f"Chạy: {command.text}")
+            result = run_command(command, root, settings.command_timeout, settings.python_path)
+            if command.kind in {"venv", "install", "npm"} and (not result["ok"] or result.get("skipped")):
+                not_installed = True
+            if (not result["ok"] and not_installed and command.kind == "smoke"
+                    and not re.search(r"SyntaxError|IndentationError|NameError|TypeError|AttributeError", result["output"])):
+                result.update(ok=True, skipped=True,
+                              note="chưa chạy được vì thư viện chưa được cài (lệnh cài đã bị bỏ qua hoặc lỗi)")
+            results.append(result)
+        update["command_results"] = [*state.get("command_results", []), *results]
+        update["tool_calls"] = budget.used
+        update["commands_wait"] = False
+        failed = [r for r in results if not r["ok"]]
+        if failed:
+            failures = summarize_failures(failed)
+            locations = error_locations(root, failures)
+            retry = [c.text for c in commands if c.tier == AUTO]
+            update.update({"need_repair": True, "feedback": "Chạy lệnh thất bại sau khi áp dụng patch:\n" + failures,
+                           "last_errors": ["Chạy lệnh thất bại"], "retry_commands": retry,
+                           "focus_lines": {rel: sorted(lines) for rel, lines in locations.items()},
+                           "read_next": list(locations)[:6]})
+            return
+        update["retry_commands"] = []
         plan_next(state, settings, budget, update)
         update["tool_calls"] = budget.used
+
+    def commands_node(state: CodeState) -> dict:
+        """Ask once for the commands that need permission, then run the whole list. No LLM before interrupt()."""
+        settings = _settings(state)
+        commands = from_dicts(state.get("commands_plan") or [])
+        answer = str(interrupt(render_command_question(commands, state.get("project_root", "")))).strip()
+        allowed = parse_approval(answer)[0] == "yes"
+        budget = ToolBudget(settings.max_tool_calls, state.get("tool_calls", 0))
+        update: dict = {}
+        finish_commands(state, settings, budget, update, commands, allowed)
         return update
 
     def ask(state: CodeState) -> dict:
@@ -394,7 +500,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         applied = state.get("applied_all") or []
         succeeded = (applied and not state.get("error") and not state.get("need_repair")
                      and not state.get("cancelled") and _checks_ok(state))
-        if root and succeeded and (state.get("settings") or {}).get("learn_skills", True):
+        if root and succeeded and not state.get("new_project") and (state.get("settings") or {}).get("learn_skills", True):
             path = save_recipe(Path(root), state.get("base_request", ""), state.get("kind", ""),
                                [a["path"] for a in applied],
                                [display_command(c) for c in state.get("checks_plan") or []],
@@ -403,7 +509,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                 update["learned"] = Path(path).relative_to(Path(root)).as_posix()
         stat = git_stat(Path(root), [a["path"] for a in applied]) if root else None
         update["messages"] = [AIMessage(content=render_report({**state, **update}, stat), name="code")]
-        if root:
+        if root and Path(root).is_dir():
             update["active_project_root"] = root
         return update
 
@@ -436,6 +542,8 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
     def after_execute(state):
         if state.get("error"):
             return "report"
+        if state.get("commands_wait"):
+            return "commands"
         if state.get("need_repair"):
             return "gather" if can_repair(state) else "report"
         if state.get("next_action") == "continue":
@@ -450,7 +558,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
     g = StateGraph(CodeState)
     for name, fn in (("entry", entry), ("resolve", resolve), ("gather", gather), ("propose", propose),
                      ("validate", validate), ("approval", approval), ("execute", execute), ("ask", ask),
-                     ("report", report)):
+                     ("commands", commands_node), ("report", report)):
         g.add_node(name, fn)
     g.add_edge(START, "entry")
     g.add_conditional_edges("entry", after_entry, {END: END, "resolve": "resolve"})
@@ -459,7 +567,10 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
     g.add_conditional_edges("propose", after_propose, {"report": "report", "validate": "validate"})
     g.add_conditional_edges("validate", after_validate, {"report": "report", "gather": "gather", "approval": "approval"})
     g.add_conditional_edges("approval", after_approval, {"execute": "execute", "report": "report"})
-    g.add_conditional_edges("execute", after_execute, {"report": "report", "gather": "gather", "ask": "ask"})
+    g.add_conditional_edges("execute", after_execute, {"report": "report", "gather": "gather", "ask": "ask",
+                                                       "commands": "commands"})
+    g.add_conditional_edges("commands", after_execute, {"report": "report", "gather": "gather", "ask": "ask",
+                                                        "commands": "commands"})
     g.add_conditional_edges("ask", after_ask, {"report": "report", "gather": "gather"})
     g.add_edge("report", END)
     # As a hub node the parent graph's checkpointer is used; standalone runs (evals) pass their own.

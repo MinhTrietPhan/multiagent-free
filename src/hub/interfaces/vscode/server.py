@@ -1,0 +1,130 @@
+"""`hub-serve`: JSON lines on stdin/stdout for the VS Code extension.
+
+Request:  {"id": 1, "method": "send", "params": {"chat": "<id>", "text": ..., "root": ..., "file": ..., "selection": {...}}}
+          methods: send (+ attachments: [paths]) · answer {chat, text} · pending · history · reset · commands · ping
+Events:   {"id": 1, "type": "progress" | "question" | "reply" | "error" | "result", ...} then {"id": 1, "type": "done"}
+First line from the server: {"type": "ready", ...}.
+
+stdout is the protocol channel and nothing else: at start fd 1 is moved to a private handle and the
+process-wide stdout (Python prints and C-level writes) is pointed at stderr. Requests run one at a time.
+"""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import sys
+import threading
+
+from .session import HubSession
+
+PROTOCOL_VERSION = 1
+
+
+def claim_stdio():
+    """Private handles on the real stdin/stdout; the process-wide ones are replaced.
+
+    * stdout (fd 1) -> stderr: a print() anywhere in the hub cannot corrupt the protocol.
+    * stdin (fd 0) -> NUL: child processes (git, pytest...) never inherit the protocol pipe. On Windows a
+      child that touches a pipe handle while this process is blocked reading it can hang forever
+      (seen with `git rev-parse` under VS Code).
+    """
+    channel = os.fdopen(os.dup(1), "w", encoding="utf-8", newline="\n")
+    requests = os.fdopen(os.dup(0), "r", encoding="utf-8")
+    devnull = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(devnull, 0)
+    os.close(devnull)
+    os.dup2(2, 1)
+    if os.name == "nt":                      # subprocess uses the Win32 std handles, not the CRT fds
+        import ctypes
+        import msvcrt
+        kernel32 = ctypes.windll.kernel32
+        kernel32.SetStdHandle(-10, msvcrt.get_osfhandle(0))
+        kernel32.SetStdHandle(-11, msvcrt.get_osfhandle(1))
+    sys.stdout = sys.stderr
+    sys.stdin = open(os.devnull, encoding="utf-8")
+    return requests, channel
+
+
+class Server:
+    def __init__(self, out, session: HubSession | None = None):
+        self.out, self.session = out, session or HubSession()
+        self._out_lock = threading.Lock()
+        self._jobs: queue.Queue = queue.Queue()
+
+    def write(self, event: dict) -> None:
+        line = json.dumps(event, ensure_ascii=False)
+        with self._out_lock:
+            self.out.write(line + "\n")
+            self.out.flush()
+
+    def handle(self, request: dict) -> None:
+        rid, method, params = request.get("id"), request.get("method"), request.get("params") or {}
+
+        def emit(event: dict) -> None:
+            self.write({"id": rid, **event})
+
+        try:
+            chat = str(params.get("chat") or "")
+            if method == "send":
+                self.session.send(chat, params.get("text", ""), emit, root=params.get("root"),
+                                  file=params.get("file"), selection=params.get("selection"),
+                                  attachments=params.get("attachments"))
+            elif method == "answer":
+                self.session.answer(chat, params.get("text", ""), emit)
+            elif method == "pending":
+                emit({"type": "result", "question": self.session.pending(chat)})
+            elif method == "history":
+                emit({"type": "result", "history": self.session.history(chat)})
+            elif method == "reset":
+                self.session.reset(chat)
+                emit({"type": "result"})
+            elif method == "commands":
+                from .commands import command_list
+                emit({"type": "result", "commands": command_list()})
+            elif method == "ping":
+                emit({"type": "result", "version": PROTOCOL_VERSION})
+            else:
+                emit({"type": "error", "message": f"Không có lệnh {method!r}."})
+        except Exception as exc:          # a bad request must never kill the server
+            emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+        emit({"type": "done"})
+
+    def _worker(self) -> None:
+        while True:
+            request = self._jobs.get()
+            if request is None:
+                return
+            self.handle(request)
+
+    def serve(self, lines) -> None:
+        worker = threading.Thread(target=self._worker, daemon=True)
+        worker.start()
+        self.write({"type": "ready", "version": PROTOCOL_VERSION})
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                request = json.loads(line)
+                if not isinstance(request, dict):
+                    raise ValueError("request phải là object")
+            except ValueError as exc:
+                self.write({"type": "error", "message": f"JSON không hợp lệ: {exc}"})
+                continue
+            self._jobs.put(request)
+        self._jobs.put(None)
+        worker.join()
+
+
+def main() -> None:
+    from dotenv import load_dotenv
+    load_dotenv()
+    os.environ.setdefault("NO_COLOR", "1")
+    os.environ.setdefault("HUB_SPINNER", "false")
+    requests, out = claim_stdio()
+    Server(out).serve(requests)
+
+
+if __name__ == "__main__":
+    main()

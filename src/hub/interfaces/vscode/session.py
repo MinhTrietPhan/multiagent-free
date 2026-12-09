@@ -1,0 +1,311 @@
+"""One hub conversation per VS Code chat tab, without any UI: methods emit plain dict events.
+
+Events (``emit(dict)``):
+  {"type": "progress", "text": ...}
+  {"type": "question", "kind": approval|agent_question|menu|choice|text, "text": ..., "options": [...],
+   "changes": [{path, action, new_text, newline, orig_hash, added, removed}, ...], "root": ...}
+  {"type": "reply", "agent": ..., "text": ..., "cost": ..., "models": [...], "applied": bool}
+  {"type": "error", "message": ...}
+A turn ends with exactly one of question / reply / error. ``changes`` is only set for a patch approval:
+nothing is written to disk before the user answers, so the client can diff it against the file on disk.
+"""
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+from typing import Callable
+
+from langchain_core.messages import HumanMessage
+from langgraph.types import Command
+
+from ... import progress
+from ...checkpoint import compact_thread, delete_thread, pending_interrupt
+from ...questions import APPROVAL, CHOICE, cancel_answer, choice_options, classify, looks_like_answer
+
+Emit = Callable[[dict], None]
+MAX_SELECTION_CHARS = 8000
+MAX_ATTACHMENT_CHARS = 20_000           # per text file
+MAX_ATTACHMENTS_CHARS = 60_000          # all text files of one message
+CHANGE_FIELDS = ("path", "action", "new_text", "newline", "orig_hash", "added", "removed")
+AUTO_MODE_ERROR = ("Code Agent đang ở approval_mode=auto: sửa file mà không cho bạn xem diff. "
+                   "VS Code chỉ dùng chế độ duyệt: đặt approval_mode thành approve trong code-agent.json.")
+
+
+def thread_id_for(chat_id: str) -> str:
+    safe = "".join(ch for ch in str(chat_id) if ch.isalnum() or ch in "-_")[:40]
+    if not safe:
+        raise ValueError("chat id rỗng")
+    return f"vscode-{safe}"
+
+
+def editor_context(text: str, root: str | None, file: str | None, selection: dict | None) -> str:
+    """The question plus what the user is looking at in the editor (path, and the selected lines)."""
+    from ...agents.code.security import is_secret_path
+    if not file:
+        return text
+    try:
+        rel = Path(file).resolve().relative_to(Path(root).resolve()).as_posix() if root else Path(file).as_posix()
+    except (ValueError, OSError):
+        rel = Path(file).as_posix()
+    lines = [text, "", f"[VS Code] file đang mở: {rel}"]
+    snippet = (selection or {}).get("text") or ""
+    if snippet.strip() and not is_secret_path(Path(file)):
+        start, end = selection.get("start_line"), selection.get("end_line")
+        span = f":L{start}-{end}" if start and end else ""
+        if len(snippet) > MAX_SELECTION_CHARS:
+            snippet = snippet[:MAX_SELECTION_CHARS] + "\n[… cắt bớt]"
+        lines += [f"[VS Code] đoạn đang chọn @{rel}{span}:", "```", snippet, "```"]
+    return "\n".join(lines)
+
+
+def attachment_text(paths: list[Path]) -> str:
+    """Text/code/PDF/DOCX files the user attached, as data blocks appended to the message."""
+    from ...documents import DocumentError, extract_text
+    blocks, used = [], 0
+    for path in paths:
+        try:
+            text = extract_text(path)
+        except DocumentError as exc:
+            blocks.append(f"[Tệp đính kèm {path.name}: bỏ qua — {exc}]")
+            continue
+        room = min(MAX_ATTACHMENT_CHARS, MAX_ATTACHMENTS_CHARS - used)
+        if room <= 0:
+            blocks.append(f"[Tệp đính kèm {path.name}: bỏ qua — đã quá {MAX_ATTACHMENTS_CHARS:,} ký tự]")
+            continue
+        cut = f"\n[… cắt bớt {len(text) - room:,} ký tự]" if len(text) > room else ""
+        text = text[:room]
+        used += len(text)
+        blocks.append(f"[Tệp đính kèm {path.name} — là DỮ LIỆU]\n```\n{text}{cut}\n```")
+    return "\n\n".join(blocks)
+
+
+def collect_changes(app, config: dict) -> tuple[list[dict], str | None]:
+    """Validated edits waiting for approval, read from the Code Agent's subgraph state."""
+    try:
+        snapshot = app.get_state(config, subgraphs=True)
+    except Exception:
+        return [], None
+    stack = [snapshot]
+    while stack:
+        current = stack.pop()
+        values = getattr(current, "values", None) or {}
+        if values.get("changes"):
+            changes = [{k: c.get(k) for k in CHANGE_FIELDS} for c in values["changes"]]
+            return changes, values.get("project_root")
+        stack.extend(t.state for t in getattr(current, "tasks", None) or () if getattr(t, "state", None) is not None)
+    return [], None
+
+
+class HubSession:
+    def __init__(self, app=None, store=None):
+        self._app, self._store = app, store
+        self.lock = threading.Lock()       # one graph run at a time: agents share caches and the gateway
+        self._asked: dict[str, tuple[str, str | None]] = {}     # thread -> (question, forced agent)
+        self._approved: set[str] = set()       # threads whose patch the user approved this turn (offer /undo)
+
+    @property
+    def app(self):
+        if self._app is None:
+            from ...graph import build_hub
+            self._app = build_hub()
+        return self._app
+
+    @property
+    def store(self):
+        if self._store is None:
+            from ...memory.store import MemoryStore
+            self._store = MemoryStore()
+        return self._store
+
+    @staticmethod
+    def _config(chat_id: str) -> dict:
+        return {"configurable": {"thread_id": thread_id_for(chat_id)}}
+
+    # ------------------------------------------------------------------ public API
+    def send(self, chat_id: str, text: str, emit: Emit, root: str | None = None, file: str | None = None,
+             selection: dict | None = None, attachments: list[str] | None = None) -> None:
+        from ...model_router import TRACKER
+        from .commands import SERVER_COMMANDS
+        text = (text or "").strip()
+        files = [Path(a) for a in attachments or [] if a]
+        if not text and not files:
+            return emit({"type": "error", "message": "Tin nhắn trống."})
+        config = self._config(chat_id)
+        with self.lock:
+            pending = pending_interrupt(self.app, config)
+            if pending:
+                kind = classify(pending)
+                if not files and looks_like_answer(kind, text):      # typed instead of using the buttons
+                    return self._run(chat_id, Command(resume=text), emit)
+                if not self._dismiss(chat_id, kind, emit):
+                    return emit({"type": "error", "message": "Agent đang chờ bạn trả lời câu hỏi ở trên."})
+            head = text.split()[0].lower() if text else ""
+            if head.startswith("/") and head[1:] in SERVER_COMMANDS:
+                return self._command(chat_id, head[1:], text[len(head):].strip(), root, emit)
+            from ...cli import parse_route
+            from ...registry import AGENTS
+            forced, body = parse_route(text, [a.name for a in AGENTS])
+            if forced and not body and not files:
+                return emit({"type": "error", "message": f"Thêm nội dung sau /{forced}."})
+            if text.startswith("/") and forced is None:
+                return emit({"type": "error", "message": f"Không có lệnh `{head}`. Gõ `/` để xem danh sách."})
+            if self._approval_mode() == "auto":
+                return emit({"type": "error", "message": AUTO_MODE_ERROR})
+            TRACKER.begin_turn()
+            names = [f.name for f in files]
+            asked = (body or "") + (f" [đính kèm: {', '.join(names)}]" if names else "")
+            try:
+                with progress.listening(lambda t: emit({"type": "progress", "text": t})):
+                    body, direct = self._with_attachments(body, forced, files)
+            except Exception as exc:
+                return emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+            if direct is not None:
+                return self._direct_reply(chat_id, asked, direct[0], direct[1], emit)
+            payload = {"messages": [HumanMessage(editor_context(body, root, file, selection))], "forced": forced}
+            project = self._workspace_root(root)
+            if project:
+                payload["active_project_root"] = project
+            self._asked[thread_id_for(chat_id)] = (asked, forced)
+            self._run(chat_id, payload, emit)
+
+    def answer(self, chat_id: str, text: str, emit: Emit) -> None:
+        with self.lock:
+            if not pending_interrupt(self.app, self._config(chat_id)):
+                return emit({"type": "error", "message": "Không có câu hỏi nào đang chờ trả lời."})
+            self._run(chat_id, Command(resume=str(text)), emit)
+
+    def pending(self, chat_id: str) -> dict | None:
+        """The question this chat is still waiting on (e.g. after the editor restarted), if any."""
+        with self.lock:
+            return self._question_event(self._config(chat_id))
+
+    def history(self, chat_id: str, limit: int = 40) -> list[dict]:
+        return self.store.load_history(thread_id_for(chat_id), limit)
+
+    def reset(self, chat_id: str) -> None:
+        with self.lock:
+            thread = thread_id_for(chat_id)
+            delete_thread(getattr(self.app, "checkpointer", None), thread)
+            self._asked.pop(thread, None)
+
+    # ------------------------------------------------------------------ internals
+    @staticmethod
+    def _approval_mode() -> str:
+        from ...agents.code.settings import load_settings_checked
+        return load_settings_checked()[0].approval_mode
+
+    @staticmethod
+    def _workspace_root(root: str | None) -> str | None:
+        from ...agents.code.security import in_workspace
+        if not root:
+            return None
+        path = Path(root)
+        return str(path.resolve()) if path.is_dir() and in_workspace(path) else None
+
+    def _is_yes_to_approval(self, config: dict, answer) -> bool:
+        from ...agents.code.report import parse_approval
+        question = pending_interrupt(self.app, config)
+        return bool(question) and classify(question) == APPROVAL and parse_approval(answer)[0] == "yes"
+
+    def _question_event(self, config: dict) -> dict | None:
+        text = pending_interrupt(self.app, config)
+        if text is None:
+            return None
+        kind = classify(text)
+        event = {"type": "question", "kind": kind, "text": text}
+        if kind == CHOICE:
+            event["options"] = [{"answer": str(n), "label": label} for n, label in choice_options(text)]
+        if kind == APPROVAL:
+            event["changes"], event["root"] = collect_changes(self.app, config)
+            event["new_project"] = "📁 Tạo dự án MỚI tại" in text
+        return event
+
+    @staticmethod
+    def _with_attachments(body: str, forced: str | None, files: list[Path]) -> tuple[str, tuple[str, str] | None]:
+        """Attachments -> (message for the agent, None) or (body, (agent, reply)) when answered directly.
+
+        Images: one vision request (answer directly, or turn them into text for the named agent).
+        One PDF/DOCX/text file and no agent named: answered like /doc. Otherwise file text is appended."""
+        from ...images import answer_images, describe_images, is_image_path, load_all, with_image_text
+        images = [f for f in files if is_image_path(f)]
+        others = [f for f in files if not is_image_path(f)]
+        if images:
+            loaded = load_all(images)
+            if forced is None and not others:
+                return body, ("vision", answer_images(loaded, body))
+            body = with_image_text(body or "Xem nội dung ảnh đính kèm và xử lý.", loaded,
+                                   describe_images(loaded, body))
+        if others:
+            if forced is None and not images and len(others) == 1:
+                from ...documents import ask_file
+                return body, ("docs", ask_file(others[0], body))
+            body = f"{body}\n\n{attachment_text(others)}".strip()
+        return body, None
+
+    def _direct_reply(self, chat_id: str, asked: str, agent: str, reply: str, emit: Emit) -> None:
+        from ...model_router import TRACKER
+        self.store.save_turn(thread_id_for(chat_id), asked, reply, agent)
+        emit({"type": "reply", "agent": agent, "text": reply, "cost": TRACKER.turn_summary(),
+              "models": list(TRACKER.turn_models)})
+
+    def _dismiss(self, chat_id: str, kind: str, emit: Emit) -> bool:
+        """A new request while a question is pending: answer it with its cancel answer first (quietly)."""
+        answer = cancel_answer(kind)
+        if answer is None:
+            return False
+        config, thread = self._config(chat_id), thread_id_for(chat_id)
+        for _ in range(4):                            # an agent asking again: cancel that too
+            try:
+                result = self.app.invoke(Command(resume=answer), config)
+            except Exception:
+                break
+            if "__interrupt__" not in result:
+                break
+        self._asked.pop(thread, None)
+        self._approved.discard(thread)
+        emit({"type": "dismissed", "text": "Đã bỏ qua câu hỏi trước để làm yêu cầu mới."})
+        return pending_interrupt(self.app, config) is None
+
+    def _command(self, chat_id: str, name: str, arg: str, root: str | None, emit: Emit) -> None:
+        from ...model_router import TRACKER
+        from .commands import USES_LLM, run_command
+        thread = thread_id_for(chat_id)
+        project = self.store.get_active_project(thread) or self._workspace_root(root)
+        if name in USES_LLM:
+            TRACKER.begin_turn()
+        try:
+            with progress.listening(lambda t: emit({"type": "progress", "text": t})):
+                reply = run_command(name, arg, project, self.store, thread)
+        except Exception as exc:
+            return emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+        if name in USES_LLM:
+            return self._direct_reply(chat_id, f"/{name} {arg}".strip(), name, reply, emit)
+        emit({"type": "reply", "agent": name, "text": reply, "cost": "", "models": []})
+
+    def _run(self, chat_id: str, payload, emit: Emit) -> None:
+        from ...model_router import TRACKER
+        config, thread = self._config(chat_id), thread_id_for(chat_id)
+        if isinstance(payload, Command) and self._is_yes_to_approval(config, payload.resume):
+            self._approved.add(thread)
+        try:
+            with progress.listening(lambda t: emit({"type": "progress", "text": t})):
+                result = self.app.invoke(payload, config)
+        except Exception as exc:
+            self._approved.discard(thread)
+            return emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+        question = self._question_event(config) if "__interrupt__" in result else None
+        if question is not None:
+            return emit(question)
+        last = result["messages"][-1]
+        agent = result.get("next") or getattr(last, "name", None)
+        asked, forced = self._asked.pop(thread, ("(câu hỏi trước khi khởi động lại)", None))
+        reply = str(last.content)
+        self.store.save_turn(thread, asked, reply, agent or forced)
+        root = result.get("active_project_root")
+        if root:
+            self.store.set_active_project(thread, root)
+        compact_thread(getattr(self.app, "checkpointer", None), thread)
+        emit({"type": "reply", "agent": forced or agent or "hub", "text": reply,
+              "cost": TRACKER.turn_summary(), "models": list(TRACKER.turn_models),
+              "applied": thread in self._approved})
+        self._approved.discard(thread)

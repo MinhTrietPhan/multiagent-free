@@ -7,6 +7,7 @@ well below the Telegram limit and long diffs are paged per file (`diff N`) so co
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from .tools import display_command
 
@@ -60,6 +61,9 @@ def render_approval_prompt(state: dict) -> str:
     rnd = state.get("round", 1)
     tag = (f" · vòng {rnd}" if rnd > 1 else "") + (f" · sửa lỗi lần {attempt}" if attempt else "")
     head = ["CODE AGENT · cần duyệt trước khi sửa" + tag, f"Project: {state.get('project_root', '')}", ""]
+    if state.get("new_project") and not Path(state.get("project_root") or ".").exists():
+        head[1:2] = [f"📁 Tạo dự án MỚI tại: {state.get('project_root', '')}",
+                     "(thư mục chưa tồn tại; chỉ được tạo khi bạn trả lời y)"]
     if rnd > 1 and state.get("round_goal"):
         head += ["Việc của vòng này: " + _clip(state["round_goal"], 240), ""]
     if proposal.get("analysis"):
@@ -85,6 +89,7 @@ def render_approval_prompt(state: dict) -> str:
     head.append("")
     head.append("Lệnh sẽ chạy: " + ("; ".join(display_command(c) for c in plan_checks)
                                     if plan_checks else "(không chạy kiểm tra tự động)"))
+    head += command_plan_lines(state.get("commands_plan") or [])
     footer = ["", "Trả lời: y = áp dụng · n = huỷ · diff [số file] = xem diff đầy đủ. "
                   "Nội dung khác = huỷ, không file nào bị sửa."]
     fixed = "\n".join(head + footer)
@@ -92,6 +97,38 @@ def render_approval_prompt(state: dict) -> str:
     preview, hidden = _preview(state.get("diff_text", ""), budget)
     note = f"\n(rút gọn, còn {hidden} dòng — gõ `diff` để xem từng file)" if hidden else ""
     return "\n".join([*head, "", "Diff:", _fence(preview) + note, *footer])
+
+
+_TIER_LABEL = {"auto": "tự chạy", "ask": "sẽ hỏi bạn trước", "deny": "bị chặn"}
+
+
+def command_plan_lines(plan: list[dict]) -> list[str]:
+    if not plan:
+        return []
+    lines = ["Lệnh agent đề xuất sau khi áp dụng:"]
+    for item in plan[:8]:
+        extra = f": {item.get('reason')}" if item.get("tier") == "deny" and item.get("reason") else ""
+        lines.append(f"  - `{item.get('text', '')}` ({_TIER_LABEL.get(item.get('tier'), item.get('tier'))}{extra})")
+    return lines
+
+
+def _run_hint(state: dict) -> str | None:
+    """'cd <root>' + how to start the program, from the smoke runs that worked."""
+    root = state.get("project_root") or ""
+    smoke = [r for r in state.get("command_results") or [] if r.get("kind") == "smoke" and r.get("ok") and not r.get("skipped")]
+    if not smoke and not state.get("new_project"):
+        return None
+    command = smoke[-1]["cmd"] if smoke else next(
+        (c.get("text") for c in state.get("commands_plan") or [] if c.get("kind") == "smoke"), "")
+    if not command:
+        return None
+    venv = next((p for p in (".venv/Scripts/python.exe", ".venv/bin/python") if (Path(root) / p).is_file()), None)
+    if venv and command.split()[0] in {"python", "python3", "py"}:
+        command = " ".join([venv.replace("/", "\\") if "Scripts" in venv else venv, *command.split()[1:]])
+    skipped = [r["cmd"] for r in state.get("command_results") or []
+               if r.get("kind") in {"venv", "install", "npm"} and (r.get("skipped") or not r.get("ok"))]
+    first = f"cài trước: {' rồi '.join(f'`{c}`' for c in skipped)}, sau đó " if skipped else ""
+    return f"Chạy: cd \"{root}\" rồi {first}`{command}`"
 
 
 def render_diff_page(state: dict, number: int | None) -> str:
@@ -109,9 +146,10 @@ def render_diff_page(state: dict, number: int | None) -> str:
 def render_report(state: dict, git_stat: str | None = None) -> str:
     applied = state.get("applied_all") or []
     results = state.get("check_results") or []
+    commands = state.get("command_results") or []
     created = [a["path"] for a in applied if a["action"] == "create"]
     modified = [a["path"] for a in applied if a["action"] == "modify"]
-    failed = [r for r in results if not r["ok"]]
+    failed = [r for r in [*results, *commands] if not r["ok"]]
     error = state.get("error")
 
     if error and not applied:
@@ -141,6 +179,8 @@ def render_report(state: dict, git_stat: str | None = None) -> str:
             lines.append("")
     if state.get("cancelled") and not applied:
         lines += ["Không có file nào bị sửa.", ""]
+    if state.get("new_project") and applied:
+        lines += [f"📁 Dự án mới: {state.get('project_root')}", ""]
     if created:
         lines += ["Đã tạo: " + ", ".join(created)]
     if modified:
@@ -160,6 +200,16 @@ def render_report(state: dict, git_stat: str | None = None) -> str:
             status = "bỏ qua" if r.get("skipped") else ("OK" if r["ok"] else "LỖI")
             lines.append(f"- [{status}] {r['cmd']}")
         lines.append("")
+    if commands:
+        lines.append("Lệnh đã chạy:")
+        for r in commands:
+            mark = "–" if r.get("skipped") else ("✓" if r["ok"] else "✗")
+            took = f" · {r['seconds']}s" if r.get("seconds") else ""
+            detail = r.get("note") or (r.get("output", "") if r.get("skipped") else "")
+            lines.append(f"- {mark} `{r['cmd']}`{took}" + (f" — {_clip(detail, 160)}" if detail else ""))
+        lines.append("")
+    if applied and (hint := _run_hint(state)):
+        lines += [hint, ""]
     for r in results:
         if r.get("skipped") and "python_path" in r.get("output", ""):
             lines += [_clip(r["output"], 400), ""]
@@ -168,10 +218,13 @@ def render_report(state: dict, git_stat: str | None = None) -> str:
         lines += ["Vấn đề còn tồn tại:", _clip(failed[0]["output"][-700:], 700), ""]
     if git_stat:
         lines += ["Git diff --stat:", git_stat, ""]
-    if applied:
+    if applied and not state.get("new_project"):
         lines.append("Xem chi tiết: git diff -- " + " ".join((created + modified)[:6]))
-    for backup in (state.get("backup_dirs") or [])[-1:]:
-        lines.append(f"Bản gốc đã backup tại: {backup}")
+    if state.get("new_project") and applied:
+        lines.append("Muốn xoá dự án vừa tạo: /undo")
+    else:
+        for backup in (state.get("backup_dirs") or [])[-1:]:
+            lines.append(f"Bản gốc đã backup tại: {backup}")
     notes = state.get("notes") or []
     for note in notes[:4]:
         lines.append(f"Lưu ý: {_clip(note, 240)}")

@@ -30,7 +30,10 @@ def _flag(name: str, default: bool = True) -> bool:
 
 def _git(repo: Path, *args: str) -> int | None:
     try:
-        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, timeout=10).returncode
+        # Only the exit code is needed: no pipes, so a hung git can always be killed by the timeout
+        # (with captured output a leftover child process keeps the pipe open and run() never returns).
+        return subprocess.run(["git", "-C", str(repo), *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=10).returncode
     except (OSError, subprocess.TimeoutExpired):
         return None
 

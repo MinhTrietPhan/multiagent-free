@@ -22,7 +22,7 @@ from pathlib import Path
 
 from ...memory.store import data_dir
 from .security import PathDenied, check_write, in_workspace
-from .tools import MANIFEST, _atomic_write, _sha256
+from .tools import MANIFEST, _atomic_write, _sha256, remove_empty_dirs
 
 BEFORE_UNDO = ".hub-before-undo"
 _INTERNAL = {MANIFEST, BEFORE_UNDO}
@@ -42,6 +42,7 @@ class Backup:
     changes: list[dict] = field(default_factory=list)
     undone: str = ""
     manifest: bool = True
+    created_dirs: list[str] = field(default_factory=list)
 
 
 def _same_dir(a: str | Path, b: str | Path) -> bool:
@@ -62,7 +63,8 @@ def load_backup(path: Path) -> Backup:
             return Backup(id=path.name, path=path, root=str(data.get("root") or ""),
                           created=str(data.get("created") or ""), note=str(data.get("note") or ""),
                           changes=[c for c in data.get("changes") or [] if isinstance(c, dict) and c.get("path")],
-                          undone=str(data.get("undone_at") or ""))
+                          undone=str(data.get("undone_at") or ""),
+                          created_dirs=[str(d) for d in data.get("created_dirs") or [] if isinstance(d, str)])
     # Backups made before manifests existed: list them, but they cannot be undone automatically.
     files = sorted(p.relative_to(path).as_posix() for p in path.rglob("*")
                    if p.is_file() and not (set(p.relative_to(path).parts) & _INTERNAL))
@@ -159,6 +161,15 @@ def undo(backup: Backup, force: bool = False) -> UndoResult:
         return UndoResult(False, f"Hoàn tác dở dang ({type(exc).__name__}: {exc}). Trạng thái trước khi hoàn tác "
                                  f"nằm trong {saved}.", result.restored, result.removed)
 
+    root_resolved = root.resolve()
+    own = [d for d in backup.created_dirs if Path(d).resolve() == root_resolved or root_resolved in Path(d).resolve().parents]
+    if any(Path(d).resolve() == root_resolved for d in own):
+        # The whole project was created by this change: the hub's own notes (.hub/) do not keep it alive.
+        left = {p.name for p in root.iterdir()}
+        if left == {".hub"}:
+            shutil.rmtree(root / ".hub", ignore_errors=True)
+    removed_dirs = remove_empty_dirs(own)           # folders this change created, only when now empty
+
     try:
         manifest = backup.path / MANIFEST
         data = json.loads(manifest.read_text(encoding="utf-8"))
@@ -171,6 +182,8 @@ def undo(backup: Backup, force: bool = False) -> UndoResult:
         parts.append("khôi phục " + ", ".join(result.restored))
     if result.removed:
         parts.append("xoá file đã tạo " + ", ".join(result.removed))
+    if removed_dirs:
+        parts.append(f"xoá {len(removed_dirs)} thư mục đã tạo")
     result.message = (f"Đã hoàn tác lần sửa {backup.id}: " + "; ".join(parts or ["không còn gì để đổi"])
                       + f".\nBản trước khi hoàn tác: {saved}")
     return result

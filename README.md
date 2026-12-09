@@ -1,6 +1,6 @@
 # Agent Hub
 
-Agent Hub là nền tảng multi-agent chạy local bằng Python, LangGraph và Gemini. Giao diện gồm CLI và Telegram Bot. Dự án có Context, QA, Search, Research và Code Agent, cùng Supervisor, Orchestrator, memory, skills, tool registry và MCP bridge.
+Agent Hub là nền tảng multi-agent chạy local bằng Python, LangGraph và Gemini. Giao diện gồm CLI, Telegram Bot và extension VS Code. Dự án có Chat, Context, QA, Search, Research và Code Agent, cùng Supervisor, Orchestrator, memory, skills, tool registry và MCP bridge.
 
 | Agent | Chức năng | Model |
 |---|---|---|
@@ -15,9 +15,9 @@ Dự án được tối ưu cho **Gemini API miễn phí**: ít request, ít tok
 ## Architecture
 
 ```text
-CLI / Telegram Bot
-  -> Supervisor (luật từ khoá bằng Python trước; LLM chỉ khi câu mơ hồ)
-      -> QA / Search / Context / Research / Code
+CLI / Telegram Bot / VS Code
+  -> Supervisor (luật từ khoá bằng Python trước; LLM chỉ khi câu mơ hồ, có kèm lịch sử gần đây)
+      -> Chat / QA / Search / Context / Research / Code
       -> Orchestrator (chỉ phối hợp các agent parallel-safe)
 
 Mọi request Gemini -> LLM Gateway (model_router.py)
@@ -119,7 +119,7 @@ hub
 /help
 ```
 
-Các lệnh `/qa`, `/search`, `/context`, `/research`, `/code` gọi agent trực tiếp, không qua bước định tuyến. Câu không có prefix trước tiên được Python định tuyến theo từ khoá (tắt bằng `HUB_KEYWORD_ROUTER=false`). Chỉ câu mơ hồ, hoặc câu trộn nhiều loại việc, mới tốn 1 request LLM điều phối. Muốn chắc chắn dùng Code Agent thì cứ gọi `/code`.
+Các lệnh `/chat`, `/qa`, `/search`, `/context`, `/research`, `/code` gọi agent trực tiếp, không qua bước định tuyến. Câu không có prefix trước tiên được Python định tuyến theo từ khoá (tắt bằng `HUB_KEYWORD_ROUTER=false`). Chỉ câu mơ hồ, hoặc câu trộn nhiều loại việc, mới tốn 1 request LLM điều phối. Muốn chắc chắn dùng Code Agent thì cứ gọi `/code`.
 
 Các lệnh khác trong CLI:
 
@@ -184,6 +184,39 @@ Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <
 - Mỗi lịch chạy trong một thread riêng, nên không bao giờ bị hiểu nhầm là câu trả lời cho một câu hỏi đang chờ trong chat. Lịch chạy không có tin nhắn trạng thái.
 
 Khi agent cần hỏi lại (chọn project, duyệt patch, câu hỏi của Code Agent), bot gắn **nút bấm** dưới câu hỏi: `✅ Áp dụng` / `❌ Huỷ` / `📄 Diff` cho patch, số thứ tự khi chọn dự án, `1 · map`… cho menu context, `⏹ Dừng` cho câu hỏi của Code Agent. Nút chỉ gửi đúng chữ bạn có thể gõ (`y`, `n`, `diff 2`, `1`…). Mỗi nút gắn với đúng câu hỏi đã hiện: bấm nút của một câu hỏi cũ (patch trước, trang diff đã qua) bị từ chối, nên không thể duyệt nhầm patch khác. Vẫn có thể **trả lời bằng tin nhắn tiếp theo**; tin nhắn đó được dùng làm câu trả lời. Câu hỏi đang chờ được lưu trong checkpoint SQLite, nên restart bot vẫn trả lời tiếp được. Gửi một lệnh agent (`/qa …`, `/code …`) thay vì trả lời thì yêu cầu đang chờ bị bỏ (không có file nào bị ghi trước khi bạn duyệt).
+
+## VS Code
+
+Extension trong `vscode-extension/` đưa hub vào VS Code: khung chat ở thanh bên trái, tự gửi kèm file đang mở và đoạn đang chọn. Khi Code Agent đề xuất sửa file, mỗi file mở trong **trình diff của VS Code** (trái: file trên đĩa, phải: bản đề xuất). Bấm **Chấp nhận** hoặc **Từ chối** trong khung chat hoặc trên thông báo. Chưa có gì được ghi trước khi bạn chấp nhận.
+
+**Cài đặt** (một lần):
+
+```powershell
+cd D:\Trietdeptrai\agent-hub\vscode-extension
+npm install
+npm run package
+code --install-extension agent-hub-vscode-0.2.0.vsix --force
+```
+
+Rồi trong VS Code Settings (JSON) đặt Python đã cài agent-hub và thư mục chứa `.env`:
+
+```json
+"agentHub.pythonPath": "C:/Users/<bạn>/miniconda3/envs/agent-hub/python.exe",
+"agentHub.hubDir": "D:/Trietdeptrai/agent-hub"
+```
+
+**Cách dùng**
+- Biểu tượng **Agent Hub** ở thanh bên trái → gõ câu hỏi như trong CLI. Không có prefix thì hub tự định tuyến.
+- Gõ **`/`** để hiện danh sách agent và lệnh (`/code`, `/qa`, `/research`, `/review`, `/undo`, `/doc`, `/models`, `/usage`, `/help`…); dùng mũi tên và Enter để chọn.
+- **Đính kèm file:** nút 📎, gõ **`@`** để chọn file trong workspace, kéo file từ Explorer vào ô nhập (giữ Shift), hoặc dán ảnh chụp màn hình bằng Ctrl+V. Một file tài liệu hoặc ảnh không kèm agent được trả lời trực tiếp (1 request); kèm `/code`, `/qa`… thì nội dung file được đưa cho agent đó.
+- File đang mở hiện thành chip trên ô nhập (bấm để tắt gửi kèm). Đường dẫn file trong câu trả lời bấm được để mở; khối code có nút sao chép và chèn vào editor; sau khi Code Agent sửa file có nút **Hoàn tác**.
+- Chuột phải vào đoạn code đang chọn → **Agent Hub: Hỏi về đoạn đang chọn**.
+- Câu hỏi của agent (chọn project, menu, "CODE AGENT hỏi bạn") hiện thành nút bấm; vẫn gõ trả lời được.
+- Trước khi áp dụng, extension cảnh báo nếu file có thay đổi chưa lưu hoặc đã đổi từ lúc agent đọc.
+- Nút **+** trên khung chat mở cuộc trò chuyện mới. Lịch sử và câu hỏi đang chờ được giữ khi đóng/mở lại VS Code.
+- Log backend: lệnh **Agent Hub: Mở log**.
+
+**Cách hoạt động**: extension chạy `python -m hub.interfaces.vscode.server` (`hub-serve`), nói chuyện bằng JSON lines qua stdin/stdout. Workspace folder đang mở được đặt làm `HUB_WORKSPACE_ROOTS`, nên Code Agent chỉ sửa trong các thư mục đó (thêm thư mục khác bằng `agentHub.extraWorkspaceRoots`). Mọi request Gemini vẫn đi qua gateway như CLI. VS Code chỉ dùng chế độ duyệt: nếu Code Agent đang ở `approval_mode=auto`, backend từ chối thay vì sửa file mà không cho xem diff.
 
 ## MCP server: dùng Agent Hub từ Claude Code, Claude Desktop, Cursor…
 
@@ -253,7 +286,7 @@ Code Agent thao tác trực tiếp trên source code của một dự án theo y
 /code trong dự án "D:\Do_An\MyProject" thêm một model CNN1D gồm 4 convolutional blocks, BatchNorm, ReLU, MaxPool. Giữ nguyên các model hiện tại.
 ```
 
-1. **Xác định project.** Dùng đường dẫn trong yêu cầu, hoặc project đang chọn trong thread. Project phải nằm trong `HUB_WORKSPACE_ROOTS`. Nếu `<project>/.hub/skills/` có **công thức đã học** từ một tác vụ tương tự, các file trong công thức đó được nạp sẵn.
+1. **Xác định project.** Dùng đường dẫn trong yêu cầu, hoặc project đang chọn trong thread. Project phải nằm trong `HUB_WORKSPACE_ROOTS` (trừ dự án mới, xem [Tạo dự án mới](#tạo-dự-án-mới)). Nếu `<project>/.hub/skills/` có **công thức đã học** từ một tác vụ tương tự, các file trong công thức đó được nạp sẵn.
 2. **Khám phá bằng Python, không tốn lần gọi Gemini nào.**
    - Dựng import graph và chỉ mục symbol, rồi chọn file liên quan: file được nêu tên, file import nó hoặc được nó import, và nơi đăng ký/factory dùng symbol đó. Mỗi file kèm lý do được chọn.
    - File dài được **cắt theo AST**: giữ import, thân đầy đủ của hàm/class liên quan, và chỉ chữ ký của phần còn lại. Đoạn giữa file không còn bị mất.
@@ -268,12 +301,40 @@ Code Agent thao tác trực tiếp trên source code của một dự án theo y
    - Nội dung: file đã tạo/sửa, các vòng đã làm, kết quả kiểm tra, những gì Python nhận thấy, `git diff --stat`, đường dẫn backup, và `Gemini: N/M lần gọi`.
    - Khi tác vụ thành công, Python ghi **công thức** (loại việc, file đã chạm, nơi đăng ký, lệnh kiểm tra) vào `<project>/.hub/skills/code-<slug>/SKILL.md`, không tốn lần gọi nào. Bạn có thể sửa tay file này.
 
+### Tạo dự án mới
+
+```text
+code cho tôi dự án trò chơi con rắn đơn giản tạo thư mục ở desktop đi
+/code tạo dự án mới tên todo-api tại D:\Projects
+```
+
+- Python nhận ra yêu cầu tạo dự án mới (không tốn request): có động từ tạo/code/viết/làm đi với dự án/app/game/trò chơi/website…, và câu không nhắc dự án có sẵn, file hay "dự án này".
+- Nơi tạo: "ở desktop" là thư mục Desktop thật của Windows (kể cả khi nằm trong OneDrive), hoặc đường dẫn bạn ghi trong câu. Không nói nơi tạo thì agent hỏi (Desktop, workspace, hoặc gõ đường dẫn).
+- Tên thư mục lấy từ "tên …" hoặc từ mô tả, bỏ dấu ("trò chơi con rắn" thành `tro-choi-con-ran`). Đã có thư mục cùng tên và có file thì thêm `-2`, `-3`… Không bao giờ ghi đè.
+- Thư mục **chỉ được tạo khi bạn duyệt**; trang duyệt ghi rõ `📁 Tạo dự án MỚI tại: …`. Không tạo trong thư mục hệ thống (Windows, Program Files, AppData\Roaming…) hay trong repo agent-hub.
+- Sau khi tạo, thư mục được thêm vào workspace (`<HUB_DATA_DIR>/workspaces.json`) và thành dự án đang chọn, nên câu tiếp theo như "thêm điểm số vào game" sửa đúng dự án đó. `/undo` xoá file đã tạo, rồi xoá cả thư mục nếu nó trống.
+
+### Chạy lệnh (cài thư viện, chạy thử)
+
+Model ghi các lệnh cần chạy sau khi sửa vào `commands`; Python phân loại từng lệnh, không qua shell:
+
+| Loại | Lệnh | Cách chạy |
+|---|---|---|
+| Tự chạy | `python main.py`, `python -m <module của dự án>`, `node app.js`, `python -m pytest …` | Chạy thử vài giây, không có cửa sổ, không có bàn phím (`SDL_VIDEODRIVER=dummy`). Chương trình vẫn chạy khi hết giờ mà không lỗi (game, server) được tính là chạy được. |
+| Hỏi trước | `python -m venv .venv`, `pip install …` (luôn vào `.venv` của dự án, không bao giờ vào Python của hub), `npm install/ci/test/start/run`, `git init` | Hiện câu hỏi `⚙️ Agent muốn chạy lệnh` với nút **Cho phép / Bỏ qua** (CLI gõ y/n). |
+| Chặn | `&&`, `\|`, `;`, `>`, đường dẫn tuyệt đối, `..`, `python -c`, mọi chương trình khác | Báo lý do trong báo cáo. |
+
+- Có `pip install` mà dự án chưa có `.venv` thì Python tự thêm `python -m venv .venv` phía trước.
+- Chạy thử lỗi (traceback) thì output được gửi lại để agent tự sửa, như khi kiểm tra thất bại. Thiếu thư viện vì bạn bỏ qua lệnh cài thì báo "bỏ qua", không tính là lỗi code.
+- Trong vòng gọi công cụ, model cũng có thể dùng `run` để chạy thử chương trình có sẵn và xem lỗi trước khi sửa.
+- Báo cáo liệt kê từng lệnh (✓/✗/–, thời gian) và cách chạy: `cd <thư mục>` rồi lệnh chạy.
+
 ### Loại chỉnh sửa
 
 - `modify`: thay một đoạn có sẵn (đoạn neo phải duy nhất; nếu chỉ lệch thụt lề/khoảng trắng và vẫn duy nhất thì agent tự khớp lại).
 - `create`: tạo file mới (không ghi đè file có sẵn).
 - `append`: thêm vào cuối file; với file Python có `if __name__ == "__main__"`, code mới được chèn trước khối đó. Các `import` trùng với file được tự bỏ.
-- Không xoá file, không sửa notebook `.ipynb`, không cài package, không thao tác git ghi (commit/checkout/reset...).
+- Không xoá file, không sửa notebook `.ipynb`, không thao tác git ghi (commit/checkout/reset...). Cài package chỉ qua lệnh được bạn cho phép (xem trên).
 
 ### Kiểm tra sau khi sửa
 
@@ -296,7 +357,7 @@ Nếu kiểm tra thất bại, agent đề xuất patch sửa lỗi (tối đa `
 - Secret viết cứng trong code được che thành placeholder trước khi gửi. Patch còn chứa placeholder bị từ chối.
 - Không sửa `.git`, `.venv`, `node_modules`... và không đi ra ngoài project root (chặn `..`, đường dẫn tuyệt đối, symlink, tên thiết bị Windows).
 - Không tự sửa các file bảo vệ của chính Code Agent (`src/hub/agents/code/*`), lớp bảo mật (`src/hub/privacy.py`) và gateway (`src/hub/model_router.py`).
-- Chỉ chạy lệnh trong allowlist; Gemini không thực thi shell tuỳ ý.
+- Chỉ chạy lệnh trong allowlist; lệnh cài đặt phải được bạn cho phép từng lần; Gemini không thực thi shell tuỳ ý.
 - Patch được kiểm tra hash trước khi áp dụng: file đổi giữa lúc đề xuất và áp dụng thì bị từ chối. Ghi file theo kiểu tất cả hoặc không gì (hoàn tác nếu lỗi), bản gốc được backup tại `<HUB_DATA_DIR>/code-agent/backups/<thời gian>/` cùng một manifest (file nào được sửa/tạo, hash sau khi ghi).
 - `/undo` hoàn tác một lần áp dụng: khôi phục file đã sửa, xoá file đã tạo. Nếu bạn đã sửa tay file đó sau lần áp dụng, lệnh từ chối và liệt kê xung đột (`/undo force <id>` để vẫn hoàn tác). Trạng thái trước khi hoàn tác được lưu lại trong `.hub-before-undo/` của backup đó. Xem [Tiện ích](#tiện-ích).
 - Chế độ `auto` không bỏ qua bất kỳ giới hạn bảo mật nào ở trên.
@@ -344,13 +405,15 @@ src/hub/agents/code/
 ├── state.py       # trạng thái workflow
 ├── settings.py    # đọc/ghi/validate cấu hình, lệnh /code config
 ├── security.py    # chính sách đường dẫn, secret và allowlist lệnh
+├── newproject.py  # nhận diện yêu cầu tạo dự án mới, chọn thư mục
+├── commands.py    # phân loại lệnh (tự chạy / hỏi / chặn), chạy thử có giới hạn
 ├── explore.py     # import graph, symbol index, AST slicing, Python review, công thức đã học
 ├── tools.py       # context, patch, diff, backup, git (chỉ đọc), kiểm tra
 ├── prompts.py     # prompt và schema cho Gemini
 └── report.py      # prompt duyệt, trang diff, báo cáo cuối
 ```
 
-`approval` và `ask` là các node riêng, không gọi LLM: LangGraph chạy lại cả node bị gián đoạn khi resume, nên cách này đảm bảo patch bạn đã duyệt chính là patch được áp dụng.
+`approval`, `ask` và `commands` là các node riêng, không gọi LLM: LangGraph chạy lại cả node bị gián đoạn khi resume, nên cách này đảm bảo patch bạn đã duyệt chính là patch được áp dụng.
 
 ## Research Agent
 
@@ -449,7 +512,9 @@ HUB_PROJECT_SCAN_DEPTH=4
 
 - **Supervisor:** chọn agent phù hợp và chỉ delegate nhiều agent `parallel_safe`.
   - Python định tuyến trước theo luật từ khoá tiếng Việt/Anh, kể cả "tiếp tục" quay về agent vừa trả lời.
-  - LLM chỉ được gọi khi câu mơ hồ hoặc trộn nhiều loại việc.
+  - LLM chỉ được gọi khi câu mơ hồ hoặc trộn nhiều loại việc; LLM thấy 3 lượt gần nhất để hiểu câu nối tiếp. Phần "file đang mở"/tệp đính kèm mà giao diện gửi kèm không được dùng để định tuyến.
+  - Chào hỏi, hỏi hub làm được gì, kiến thức lập trình chung và nhờ viết code mẫu (không nhắc dự án, file hay tên hàm cụ thể) đi tới **Chat Agent**; câu không rõ loại cũng mặc định về Chat.
+- **Chat Agent:** trợ lý chung, 1 request, không đọc dự án và không sửa file. Dùng lịch sử hội thoại đã nén (chung với QA) và file/đoạn đang chọn nếu giao diện gửi kèm; khi cần đọc dự án, tra web hay ghi file thì gợi ý `/qa`, `/research`, `/code`.
 - **Orchestrator:** chạy các subagent độc lập song song và tổng hợp kết quả.
 - **ModelRouter (LLM Gateway):** preferred model theo agent, Gemini fallback pool, che dữ liệu, cache, rate limit, usage ledger và egress log.
 - **Checkpoint:** `SqliteSaver` trong `<HUB_DATA_DIR>/checkpoints.sqlite3` (`HUB_CHECKPOINT=sqlite|memory`). Mỗi thread chỉ giữ checkpoint mới nhất sau mỗi lượt; `/reset` xoá checkpoint của thread cũ, lịch sử đọc được vẫn nằm trong MemoryStore.

@@ -1,0 +1,36 @@
+/** Messages of `hub-serve` (src/hub/interfaces/vscode/server.py). */
+export interface Change {
+  path: string;
+  action: "create" | "modify";
+  new_text: string;
+  newline: string;
+  orig_hash: string | null;
+  added: number;
+  removed: number;
+}
+
+export interface QuestionEvent {
+  type: "question";
+  kind: "approval" | "command" | "agent_question" | "menu" | "choice" | "text";
+  text: string;
+  options?: { answer: string; label: string }[];
+  changes?: Change[];
+  root?: string | null;
+  new_project?: boolean;
+}
+
+export type HubEvent =
+  | { type: "ready"; version: number }
+  | { type: "progress"; text: string }
+  | QuestionEvent
+  | { type: "reply"; agent: string; text: string; cost: string; models: string[]; applied?: boolean }
+  | { type: "error"; message: string }
+  | { type: "dismissed"; text: string }
+  | { type: "result"; question?: QuestionEvent | null; history?: { role: string; content: string; agent?: string }[]; commands?: object[]; version?: number }
+  | { type: "done" };
+
+export interface Selection {
+  text: string;
+  start_line: number;
+  end_line: number;
+}
