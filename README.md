@@ -130,6 +130,12 @@ Muốn chắc chắn dùng Code Agent thì cứ gọi `/code`.
 Các lệnh khác trong CLI:
 
 - `/usage`: request và token hôm nay, so với `HUB_LIMITS`.
+- `/usage routes [số ngày]` (mặc định 7) đọc log định tuyến. Mỗi lượt ghi: cách định tuyến (`forced`, `keyword`, `chat`…), Chat có chuyển việc không và chuyển cho ai, agent trả lời, số request, token, thời gian, 160 ký tự đầu câu (đã che secret). Báo cáo gồm:
+  - tỉ lệ Chat tự trả lời so với chuyển việc;
+  - chi phí trung bình theo từng đường đi;
+  - các câu bị chuyển việc gần nhất, là ứng viên cho luật từ khoá.
+
+  Log chỉ nằm trên máy (`usage.sqlite3`), tắt bằng `HUB_TURN_LOG=false`.
 - `/privacy`: những gì đã gửi lên Gemini gần đây.
 - `/recall <từ khoá>`: tìm trong hội thoại cũ bằng SQLite FTS5, không dấu, không gọi LLM.
 - `/review [đường dẫn]`: review các thay đổi chưa commit của project đang chọn (1 request). Xem [Tiện ích](#tiện-ích).
@@ -426,6 +432,16 @@ Số lần gọi thường gặp:
 - Có thêm `replace`: viết lại cả một file (vẫn xem diff và `/undo` được). Python từ chối `replace` bị cắt giữa chừng (ngắn hơn một nửa file cũ, trừ khi bạn yêu cầu rút gọn), có dòng "… giữ nguyên" thay cho code, hoặc file chứa secret.
 - Gemini trả về không có gì (không sửa, không hỏi, không tìm hiểu) thì được nhắc làm lại đúng một lần.
 - Sau khi áp dụng: Python kiểm tra hàm/class bị xoá hoặc đổi tên mà file khác vẫn `import`/gọi `module.tên`, rồi đưa vào vòng sửa (0 request). Lần sửa sau thấy patch lần trước và lý do thất bại.
+- **Chống câu trả lời bị cắt hoặc lặp** (đều 0 request):
+  - Câu trả lời Code Agent tối đa 32k token (`HUB_MAX_OUTPUT_CODE`; `0` = mặc định 65k của model). Gemini dừng vì hết độ dài (`MAX_TOKENS`) thì bản vá **không bao giờ được áp dụng**: agent gọi lại một lần và yêu cầu `modify` ngắn gọn.
+  - Bị từ chối:
+    - nội dung lặp lại (một dòng lặp 25 lần liên tiếp, hoặc văn bản lặp đi lặp lại);
+    - model lite `replace` file dài hơn 200 dòng;
+    - bản vá làm mất hàm/class hoặc khối `if __name__ == "__main__"` mà yêu cầu hay plan không ghi là xoá.
+- **Chạy thử thật:**
+  - Sửa file chính của game/GUI/server chạy được không cần màn hình (pygame với `SDL_VIDEODRIVER=dummy`, Qt offscreen, Flask/FastAPI/`http.server`…) thì agent tự chạy thử vài giây, rồi dừng cả cây tiến trình.
+  - Chương trình loại này **thoát ngay** thì tính là lỗi, không phải ✓. Script thường thoát là bình thường và không tự chạy, vì có thể ghi file hoặc chờ nhập.
+  - Bạn báo "không chạy / mở không lên / tự tắt" thì agent chạy thử trước khi sửa, đưa kết quả thật vào context và đọc hết file chính.
 
 Chọn model: `/code` dùng `get_llm("code")` và `get_llm("code_strong")` của ModelRouter. Đặt `HUB_MODEL_CODE` và `HUB_MODEL_CODE_STRONG` trong `.env` để chọn model. Nếu để trống `HUB_MODEL_CODE_STRONG`, `code_strong` lấy các model không phải lite trong `HUB_MODELS` trước (flash/pro), lite để dự phòng.
 

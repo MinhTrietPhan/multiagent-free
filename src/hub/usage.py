@@ -6,6 +6,8 @@
   instead of failing over, and never guesses limits that were not configured.
 * ``TTLCache``      — tiny SQLite key/value store with expiry (LLM answers, fetched
   pages, search results).
+* ``record_turn``   — one row per answered turn: how it was routed (forced/keyword/chat…), whether chat
+  handed it to another agent, requests, tokens and seconds (``/usage routes``; off with HUB_TURN_LOG=false).
 * ``log_egress``    — JSONL record of every request that left the machine: sizes,
   token counts and redaction counts, plus the redacted prompt when
   ``HUB_EGRESS_LOG_FULL=true``.
@@ -71,6 +73,12 @@ class UsageLedger:
                 "agent TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER, cached INTEGER DEFAULT 0, "
                 "ok INTEGER DEFAULT 1)")
             db.execute("CREATE INDEX IF NOT EXISTS idx_calls_day ON calls(day, model)")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS turns (id INTEGER PRIMARY KEY, ts REAL NOT NULL, day TEXT NOT NULL, "
+                "interface TEXT, source TEXT, first_agent TEXT, handoff TEXT, agent TEXT, requests INTEGER, "
+                "cached INTEGER, input_tokens INTEGER, output_tokens INTEGER, seconds REAL, words TEXT, "
+                "paused INTEGER DEFAULT 0)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_turns_day ON turns(day)")
 
     def _connect(self):
         return sqlite3.connect(self.path, timeout=15)
@@ -82,6 +90,19 @@ class UsageLedger:
                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                        (time.time(), quota_day(), agent or "-", model, int(input_tokens), int(output_tokens),
                         int(cached), int(ok)))
+
+    def record_turn(self, row: dict) -> None:
+        cols = ("interface", "source", "first_agent", "handoff", "agent", "requests", "cached", "input_tokens",
+                "output_tokens", "seconds", "words", "paused")
+        with closing(self._connect()) as db, db:
+            db.execute(f"INSERT INTO turns(ts, day, {', '.join(cols)}) VALUES (?, ?, {', '.join('?' * len(cols))})",
+                       (time.time(), quota_day(), *(row.get(c) for c in cols)))
+
+    def turns(self, days: int = 7) -> list[dict]:
+        since = (_pacific_now().date() - timedelta(days=max(0, days - 1))).isoformat()
+        with closing(self._connect()) as db:
+            db.row_factory = sqlite3.Row
+            return [dict(r) for r in db.execute("SELECT * FROM turns WHERE day >= ? ORDER BY id", (since,))]
 
     def requests_today(self, model: str) -> int:
         with closing(self._connect()) as db:
@@ -272,8 +293,82 @@ def read_egress(limit: int = 10) -> list[dict]:
     return out
 
 
+# --------------------------------------------------------------------------- turns log
+WORDS_CHARS = 160
+
+
+def record_turn(question: str, agent: str | None, interface: str, source: str | None = None,
+                paused: bool = False) -> None:
+    """Log the turn that just ended (route, handoff, cost, time). Never breaks a reply.
+
+    `source` overrides the supervisor's tag for replies that skip the graph (`/doc`, `/review`, images: "command").
+    A graph turn the supervisor did not route is the answer to a pending question: "resume".
+    `paused`: the agent stopped to ask (approval, a choice); the part after the answer is logged as "resume"."""
+    if not _flag("HUB_TURN_LOG", True):
+        return
+    try:
+        from .model_router import TRACKER
+        from .privacy import redact_text
+        from .supervisor import user_words
+        words, _ = redact_text(" ".join(user_words(question or "").split())[:WORDS_CHARS])
+        UsageLedger().record_turn({
+            "interface": interface, "source": source or TRACKER.route_source or "resume",
+            "first_agent": TRACKER.route_agent or (agent or ""), "handoff": TRACKER.handoff,
+            "agent": TRACKER.handoff or agent or TRACKER.route_agent or "",
+            "requests": TRACKER.turn_calls, "cached": TRACKER.turn_cached,
+            "input_tokens": TRACKER.turn_input_tokens, "output_tokens": TRACKER.turn_output_tokens,
+            "seconds": round(max(0.0, time.time() - TRACKER.turn_started), 2), "words": words,
+            "paused": int(paused)})
+    except Exception:
+        pass
+
+
+def routes_report(days: int = 7) -> str:
+    """How messages were routed, what each path cost, and which messages chat handed over (baseline for tuning)."""
+    rows = UsageLedger().turns(days)
+    if not rows:
+        return f"Chưa có lượt nào trong {days} ngày qua (log định tuyến bắt đầu từ bản này; tắt bằng HUB_TURN_LOG=false)."
+    paused = sum(1 for r in rows if r.get("paused"))
+    lines = [f"Định tuyến {days} ngày qua · {len(rows)} lượt (0 request điều phối, trừ khi bật HUB_LLM_ROUTER)"
+             + (f" · {paused} lượt dừng để hỏi, phần sau câu trả lời tính là resume" if paused else "") + ":"]
+    by_source: dict[str, int] = {}
+    for r in rows:
+        by_source[r["source"]] = by_source.get(r["source"], 0) + 1
+    lines.append("  Theo cách định tuyến: " + " · ".join(f"{k} {v}" for k, v in sorted(by_source.items(),
+                                                                                       key=lambda kv: -kv[1])))
+    chat = [r for r in rows if r["source"] == "chat"]
+    if chat:
+        handed = [r for r in chat if r["handoff"]]
+        targets: dict[str, int] = {}
+        for r in handed:
+            targets[r["handoff"]] = targets.get(r["handoff"], 0) + 1
+        lines.append(f"  Câu vào Chat: {len(chat)} · Chat tự trả lời {len(chat) - len(handed)} · chuyển việc "
+                     f"{len(handed)}" + (" (" + ", ".join(f"{k} {v}" for k, v in targets.items()) + ")" if targets else ""))
+    groups: dict[tuple, list[dict]] = {}
+    for r in rows:
+        path = f"{r['source']}→{r['handoff']}" if r["handoff"] else r["source"]
+        groups.setdefault((path, r["agent"] or "-"), []).append(r)
+    lines.append("  Chi phí trung bình mỗi lượt (cách định tuyến · agent trả lời):")
+    for (path, agent), items in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        req = sum(int(i["requests"] or 0) for i in items) / len(items)
+        sec = sum(float(i["seconds"] or 0) for i in items) / len(items)
+        tok = sum(int(i["input_tokens"] or 0) + int(i["output_tokens"] or 0) for i in items) / len(items)
+        lines.append(f"    {path:<18} {agent:<10} {len(items):>4} lượt · {req:.1f} request · ~{tok / 1000:.1f}k token"
+                     f" · {sec:.0f}s")
+    handed = [r for r in rows if r["handoff"]][-10:]
+    if handed:
+        lines.append("  Câu bị chuyển việc gần nhất (ứng viên luật từ khoá):")
+        lines.extend(f"    → {r['handoff']:<8} {r['words']}" for r in reversed(handed))
+    return "\n".join(lines)
+
+
 # --------------------------------------------------------------------------- reports
-def usage_report() -> str:
+def usage_report(arg: str = "") -> str:
+    """`/usage` = today's requests; `/usage routes [ngày]` = routing log (routes_report)."""
+    words = (arg or "").split()
+    if words and words[0].lower() in {"routes", "route", "định-tuyến"}:
+        days = int(words[1]) if len(words) > 1 and words[1].isdigit() else 7
+        return routes_report(max(1, min(days, 90)))
     from .config import MODEL_POOL
     rows = UsageLedger().summary()
     lines = [f"Lượng dùng hôm nay (ngày quota {quota_day()}, reset 0h giờ Pacific):"]

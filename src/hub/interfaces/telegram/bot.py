@@ -39,7 +39,7 @@ from ...privacy import is_secret_name
 from ...review import run_review
 from .buttons import buttons_for, decode, encode, question_token
 from .status import run_with_status
-from ...usage import privacy_report, usage_report
+from ...usage import privacy_report, record_turn, usage_report
 from .schedule import HELP as SCHEDULE_HELP
 from .schedule import ScheduleStore, format_schedules, parse_schedule_args
 
@@ -263,6 +263,7 @@ class TelegramHub:
             if history:
                 thread_id = self.sessions.get_thread(self._chat_key(user_id, chat_id))
                 self.store.save_turn(thread_id, history[0], reply, history[1])
+                record_turn(history[0], history[1], "telegram", source="command")
             summary = TRACKER.turn_summary()
             return f"{reply}\n\n{summary}" if summary else reply
 
@@ -309,12 +310,14 @@ class TelegramHub:
                 if "__interrupt__" in result:
                     prompt = str(result["__interrupt__"][0].value)
                     self._pending_questions[key] = original_question
+                    record_turn(original_question, TRACKER.handoff or TRACKER.route_agent, "telegram", paused=True)
                     return f"{prompt}\n\nTrả lời tin nhắn này để tiếp tục."
 
                 self._pending_questions.pop(key, None)
                 reply = clean_agent_output(str(result["messages"][-1].content))
                 agent = result.get("handoff") or result.get("next") or forced
                 self.store.save_turn(thread_id, original_question, reply, agent)
+                record_turn(original_question, agent, "telegram")
                 compact_thread(getattr(self.app, "checkpointer", None), thread_id)
                 summary = TRACKER.turn_summary()
                 return f"{reply}\n\n{summary}" if summary else reply
@@ -516,7 +519,7 @@ def main() -> None:
             return
         lines = ["Agent Hub Telegram", "Gửi câu hỏi bình thường để Supervisor tự chọn agent.", ""]
         lines.extend(f"/{name} <nội dung>" for name in agent_names)
-        lines.extend(["/agents — danh sách agent", "/usage — lượng dùng LLM hôm nay",
+        lines.extend(["/agents — danh sách agent", "/usage [routes] — lượng dùng LLM hôm nay · định tuyến 7 ngày",
                       "/privacy — dữ liệu đã gửi lên LLM",
                       "/recall <từ khoá> — tìm lại hội thoại cũ (không gọi LLM)",
                       "/schedule HH:MM <lệnh> · list · del <id> — chạy lệnh mỗi ngày",
@@ -541,7 +544,7 @@ def main() -> None:
     async def usage_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None:
             return
-        await _send_text(update.effective_message, "```\n" + usage_report() + "\n```")
+        await _send_text(update.effective_message, "```\n" + usage_report(" ".join(context.args or [])) + "\n```")
 
     async def privacy_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None:

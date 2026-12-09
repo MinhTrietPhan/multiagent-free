@@ -19,7 +19,7 @@ COMMANDS: list[dict] = [
     {"name": "memory", "usage": "[add <ghi chú>]", "description": "Xem / thêm user memory (mọi project)"},
     {"name": "recall", "usage": "<từ khoá>", "description": "Tìm trong lịch sử trò chuyện"},
     {"name": "models", "usage": "", "description": "Model pool và model sẽ gọi tiếp"},
-    {"name": "usage", "usage": "", "description": "Số request / token đã dùng"},
+    {"name": "usage", "usage": "[routes]", "description": "Số request / token đã dùng · routes: định tuyến và chuyển việc 7 ngày"},
     {"name": "privacy", "usage": "", "description": "Dữ liệu nào được gửi lên Gemini"},
     {"name": "doctor", "usage": "[ping]", "description": "Kiểm tra cài đặt (ping gọi thử Gemini 1 request)"},
     {"name": "skills", "usage": "", "description": "Skill đã cài"},
@@ -83,7 +83,7 @@ def run_command(name: str, arg: str, project: str | None, store, thread: str) ->
         return models_report()
     if name == "usage":
         from ...usage import usage_report
-        return usage_report()
+        return usage_report(arg)
     if name == "privacy":
         from ...usage import privacy_report
         return privacy_report()

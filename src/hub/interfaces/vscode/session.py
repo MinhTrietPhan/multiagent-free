@@ -245,6 +245,8 @@ class HubSession:
     def _direct_reply(self, chat_id: str, asked: str, agent: str, reply: str, emit: Emit) -> None:
         from ...model_router import TRACKER
         self.store.save_turn(thread_id_for(chat_id), asked, reply, agent)
+        from ...usage import record_turn
+        record_turn(asked, agent, "vscode", source="command")
         emit({"type": "reply", "agent": agent, "text": reply, "cost": TRACKER.turn_summary(),
               "models": list(TRACKER.turn_models)})
 
@@ -295,12 +297,17 @@ class HubSession:
             return emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
         question = self._question_event(config) if "__interrupt__" in result else None
         if question is not None:
+            from ...usage import record_turn
+            asked = self._asked.get(thread, ("", None))[0]
+            record_turn(asked, TRACKER.handoff or TRACKER.route_agent, "vscode", paused=True)
             return emit(question)
         last = result["messages"][-1]
         agent = result.get("handoff") or result.get("next") or getattr(last, "name", None)
         asked, forced = self._asked.pop(thread, ("(câu hỏi trước khi khởi động lại)", None))
         reply = str(last.content)
         self.store.save_turn(thread, asked, reply, agent or forced)
+        from ...usage import record_turn
+        record_turn(asked, agent or forced, "vscode")
         root = result.get("active_project_root")
         if root:
             self.store.set_active_project(thread, root)

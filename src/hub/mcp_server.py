@@ -81,6 +81,8 @@ class HubTools:
                 reply = f"Agent {agent} gặp lỗi: {type(exc).__name__}: {exc}"
             finally:
                 delete_thread(getattr(self.app, "checkpointer", None), config["configurable"]["thread_id"])
+            from .usage import record_turn
+            record_turn(text, agent, "mcp")
             return self._with_cost(reply, tracker)
 
     @staticmethod

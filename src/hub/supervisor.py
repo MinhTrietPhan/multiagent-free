@@ -44,11 +44,12 @@ _RESEARCH_MARKERS = (
     "tin tức", "tin mới", "tin hot", "điểm tin", "bản tin", "thời sự", "tin nóng", "tin công nghệ",
     "giá vàng", "giá xăng", "giá bitcoin", "tỷ giá", "chứng khoán", "kiểm chứng", "tin đồn",
     "có thật không", "trên mạng", "trên internet", "news", "fact check", "fact-check",
+    "đang hot", "hot nhất", "hot hiện nay",
 )
 _QUESTION_MARKERS = (
     "giải thích", "tại sao", "vì sao", "là gì", "như thế nào", "thế nào", "làm sao", "hoạt động",
     "dùng để", "có tác dụng", "ý nghĩa", "luồng", "kiến trúc", "explain", "how does", "what is", "why ",
-    "khác gì", "khác nhau", "so sánh", "nên dùng", "có nên",
+    "khác gì", "khác nhau", "so sánh", "nên dùng", "có nên", "làm gì",
 )
 _CODE_VERBS = (
     "sửa", "fix", "thêm", "tạo", "viết", "refactor", "implement", "đổi tên", "rename", "xoá", "xóa",
@@ -60,6 +61,18 @@ _CODE_NOUNS = (
     "hàm", "function", "class", "method", "phương thức", "test", "module", "endpoint", "api",
     "lỗi", "bug", "code", "source", "script", "decorator", "biến", "tham số", "argument", "import",
 )
+# Patterns that real messages kept sending to chat, which then handed them over (2 requests instead of 1).
+# Keep this list short: anything not clear-cut stays with chat, which decides with the conversation in view.
+# 2. "giải thích dự án hiện tại", "đọc dự án D:\\...", "dự án này cần thêm chức năng gì" -> qa
+_PROJECT_REF = re.compile(r"\b(?:dự án|đồ án|project)\s+(?:này|hiện tại|đang mở|của (?:tôi|mình))"
+                          r"|\b(?:đọc|phân tích|giải thích|tóm tắt)\s+(?:sơ\s+|qua\s+)?(?:dự án|đồ án|project)"
+                          r"|\bhiện\s+(?:tại\s+)?(?:dự án|đồ án|project)")
+_READ_VERBS = ("đọc", "phân tích", "giải thích", "tóm tắt")
+# Vietnamese questions often end with a particle instead of "?": "dự án này cần thêm chức năng gì cho …"
+_ASKS = re.compile(r"\b(?:gì|chưa|không|sao|nào)\b(?:\s+(?:cho|vậy|thế|bây giờ|hiện nay|ạ|nhỉ)\b[^?]*)?\s*[.!]*$")
+# 3. "cải thiện game thành 3D", "biến game thành phiên bản 3D" -> code
+_UPGRADE_VERBS = ("cải thiện", "nâng cấp", "làm lại", "viết lại", "biến ", "thành phiên bản", "thành 3d")
+_APP_NOUNS = ("game", "giao diện", "app", "ứng dụng", "web", "trang", "dự án", "đồ án", "phiên bản")
 _CODE_FILE = re.compile(r"\b[\w/.-]+\.(?:py|js|ts|tsx|jsx|go|rs|java|kt|cs|cpp|c|h|rb|php|sql|toml|ya?ml|json)\b")
 _URL = re.compile(r"https?://\S+", re.IGNORECASE)
 _SEARCH_PREFIXES = ("tìm hàm", "tìm class", "tìm chỗ", "tìm nơi", "tìm file", "tìm chuỗi", "find ", "where is ")
@@ -134,9 +147,15 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None)
     if "search" in names and text.startswith(_SEARCH_PREFIXES):
         kinds.add("search")
     code_like = _has(text, _CODE_NOUNS) or bool(_CODE_FILE.search(text))
-    question = text.endswith("?") or _has(text, _QUESTION_MARKERS)
+    question = "?" in text or _has(text, _QUESTION_MARKERS)
     about_project = file_or_ident or _has(text, _PROJECT_WORDS)
-    if "code" in names and code_like and not question and _has(text, _CODE_VERBS):
+    if "qa" in names and _PROJECT_REF.search(text) \
+            and (question or _ASKS.search(text) or _has(text, _READ_VERBS)) \
+            and "research" not in kinds:
+        kinds.add("qa")                 # a question about the project itself, even without code words
+    elif "code" in names and not question and _has(text, _UPGRADE_VERBS) and _has(text, _APP_NOUNS):
+        kinds.add("code")               # "cải thiện game thành 3D": a feature request on a project
+    elif "code" in names and code_like and not question and _has(text, _CODE_VERBS):
         if chat and not about_project and _has(text, _NEW_CODE_VERBS):
             kinds.add("chat")           # "viết hàm đảo ngược chuỗi": example code, not an edit of a project
         else:
@@ -185,32 +204,36 @@ def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
     handoff_targets = [n for n in names if n != "chat"]
 
     def supervisor(state) -> dict:
-        return {"handoff": "", "handoff_targets": [], **route(state)}
+        source, out = route(state)
+        TRACKER.note_route(source, out["next"])
+        return {"handoff": "", "handoff_targets": [], **out}
 
-    def route(state) -> dict:
+    def route(state) -> tuple[str, dict]:
+        """(how it was routed, state update); the source goes to the turns log (hub.usage.record_turn)."""
         forced = state.get("forced")
         if forced in names:
-            return {"next": forced, "delegated": []}
+            return "forced", {"next": forced, "delegated": []}
         said = user_words(_last_user_text(state))
         request = said.lower()
         # Deterministic shortcuts for explicit utility requests avoid spending a routing call.
         if "context" in names and request.startswith(("context ", "tạo context", "tạo project context", "generate context")):
-            return {"next": "context", "delegated": []}
+            return "prefix", {"next": "context", "delegated": []}
         if "search" in names and request.startswith(("search ", "tìm trong source", "tìm kiếm trong code", "grep ")):
-            return {"next": "search", "delegated": []}
+            return "prefix", {"next": "search", "delegated": []}
         if "research" in names and request.startswith((
             "research ", "web research", "tìm kiếm web", "tìm tin tức",
             "tin tức ", "tìm thông tin trên internet", "tìm kiếm trên internet"
         )):
-            return {"next": "research", "delegated": []}
+            return "prefix", {"next": "research", "delegated": []}
         if len(agents) == 1:
-            return {"next": names[0], "delegated": []}
+            return "single", {"next": names[0], "delegated": []}
         if keyword_routing_enabled():
             chosen = keyword_route(said, names, _last_agent(state))
             if chosen:
-                return {"next": chosen, "delegated": []}
+                follow_up = " ".join(said.casefold().split()).rstrip(" .!") in _FOLLOW_UPS
+                return ("follow_up" if follow_up else "keyword"), {"next": chosen, "delegated": []}
         if "chat" in names and not llm_router_enabled():
-            return {"next": "chat", "delegated": [], "handoff_targets": handoff_targets}
+            return "chat", {"next": "chat", "delegated": [], "handoff_targets": handoff_targets}
         shown = said
         if said != _last_user_text(state).strip():
             shown += "\n(Tin nhắn có kèm ngữ cảnh từ giao diện: file đang mở / đoạn code đang chọn / tệp đính kèm.)"
@@ -220,10 +243,10 @@ def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
             router = llm_factory("supervisor")
         except TypeError:  # backward compatibility for injected test/custom factories
             router = llm_factory()
-        route = router.with_structured_output(Route).invoke(prompt)
+        picked = router.with_structured_output(Route).invoke(prompt)
         TRACKER.mark_routing()
-        selected = list(dict.fromkeys(n for n in getattr(route, "delegate_agents", []) if n in safe_names))
+        selected = list(dict.fromkeys(n for n in getattr(picked, "delegate_agents", []) if n in safe_names))
         if len(selected) >= 2:
-            return {"next": "orchestrator", "delegated": selected}
-        return {"next": route.agent if route.agent in names else default, "delegated": []}
+            return "llm", {"next": "orchestrator", "delegated": selected}
+        return "llm", {"next": picked.agent if picked.agent in names else default, "delegated": []}
     return supervisor

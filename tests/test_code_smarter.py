@@ -190,7 +190,7 @@ def test_thinking_budget_defaults_and_overrides(monkeypatch):
 def test_strong_pool_puts_non_lite_first(monkeypatch):
     built = []
 
-    def fake_models(pool, thinking_budget=None):
+    def fake_models(pool, thinking_budget=None, max_output_tokens=None):
         built.append((list(pool), thinking_budget))
         return [SimpleNamespace(model=m) for m in pool]
     monkeypatch.setattr("hub.model_router.get_llm_models", fake_models)

@@ -31,7 +31,7 @@ from .memory.store import recall_report
 from .skills import SkillRegistry
 from .tools.builtin import register_builtin_tools
 from .tools.mcp import has_mcp_servers, load_mcp_tools
-from .usage import privacy_report, usage_report
+from .usage import privacy_report, record_turn, usage_report
 
 
 
@@ -471,6 +471,7 @@ def _resume_pending_at_start(app, config: dict, store: MemoryStore, thread_id: s
     agent = result.get("handoff") or result.get("next") or getattr(last, "name", None)
     print_agent_reply(agent or "hub", last.content, model=" → ".join(TRACKER.turn_models) or None)
     store.save_turn(thread_id, f"(trả lời yêu cầu đang chờ) {answer}", last.content, agent)
+    record_turn(answer, agent, "cli")
     compact_thread(app.checkpointer, thread_id)
 
 
@@ -518,6 +519,7 @@ def main():
                     _print_turn_notes()
                     print_agent_reply("vision", answer, model=" → ".join(TRACKER.turn_models) or None)
                     store.save_turn(thread_id, f"[ảnh {', '.join(p.name for p in image_paths)}] {text}", answer, "vision")
+                    record_turn(text, "vision", "cli", source="command")
                     continue
                 print(_paint("  ↳ Đã đọc nội dung ảnh, chuyển cho agent", "dim", _color_enabled()))
                 text = routed
@@ -541,7 +543,7 @@ def main():
             print(models_report())
             continue
         if cmd == "/usage":
-            print(usage_report())
+            print(usage_report(text[len(cmd):].strip()))
             continue
         if cmd == "/privacy":
             print(privacy_report())
@@ -640,6 +642,7 @@ def main():
             _print_turn_notes()
             print_agent_reply(agent, reply, model=" → ".join(TRACKER.turn_models) or None)
             store.save_turn(thread_id, asked, reply, agent)
+            record_turn(asked, agent, "cli", source="command")
             continue
         if cmd == "/reset":
             delete_thread(app.checkpointer, thread_id)       # readable history stays in MemoryStore
@@ -688,6 +691,7 @@ def main():
         model_label = " → ".join(TRACKER.turn_models) or None
         print_agent_reply(label, reply, model=model_label)
         store.save_turn(thread_id, body, reply, agent or forced)
+        record_turn(body, agent or forced, "cli")
         project_root = _current_project(app, config)
         if project_root:
             store.set_active_project(thread_id, project_root)

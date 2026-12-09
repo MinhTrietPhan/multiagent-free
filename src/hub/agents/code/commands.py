@@ -41,6 +41,15 @@ _PIP = {"pip", "pip3", "pip.exe"}
 _PKG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-\[\],<>=!~]*$")
 _ARG = re.compile(r"^[\w.,=+/@-]+$")
 _SECRET_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
+# Programs that should keep running until closed: exiting by themselves within the smoke window is a failure.
+_GUI = ("pygame", "tkinter", "turtle", "PyQt5", "PyQt6", "PySide2", "PySide6", "kivy", "arcade", "pyglet", "ursina",
+        "panda3d", "wx")
+_SERVER = ("flask", "fastapi", "uvicorn", "django", "aiohttp", "tornado", "gradio", "streamlit", "socketserver",
+           "http.server", "websockets")
+# Safe to start without a screen (SDL dummy, Qt offscreen) or without a window at all: run automatically.
+_HEADLESS = ("pygame", "PyQt5", "PyQt6", "PySide2", "PySide6", *_SERVER)
+_IMPORT = re.compile(r"^\s*(?:import|from)\s+([\w.]+)", re.MULTILINE)
+ENTRY_NAMES = {"main.py", "app.py", "game.py", "run.py", "server.py", "__main__.py"}
 _TRACEBACK = re.compile(r"Traceback \(most recent call last\)|^\w*Error: |^\s+at .+\(.+:\d+:\d+\)", re.MULTILINE)
 
 
@@ -202,7 +211,8 @@ def _env(kind: str) -> dict[str, str]:
                 "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_INPUT": "1", "npm_config_yes": "true",
                 "PYGAME_HIDE_SUPPORT_PROMPT": "1"})
     if kind == "smoke" or kind == "npm":
-        env.update({"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy", "MPLBACKEND": "Agg", "CI": "1"})
+        env.update({"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy", "MPLBACKEND": "Agg", "CI": "1",
+                    "QT_QPA_PLATFORM": "offscreen"})
     return env
 
 
@@ -284,6 +294,84 @@ def _missing_module(output: str, root: Path) -> str | None:
     return match.group(1)
 
 
+def _imports(path: Path) -> list[str]:
+    try:
+        return _IMPORT.findall(path.read_text(encoding="utf-8", errors="replace")[:200_000])
+    except OSError:
+        return []
+
+
+def program_kind(root: Path, script: str) -> tuple[str, str]:
+    """("gui"|"server"|"", library) for a script, looking one level into the project modules it imports."""
+    root = Path(root)
+    path = root / script
+    names = _imports(path)
+    for module in list(names):
+        local = root / (module.replace(".", "/") + ".py")
+        if local.is_file() and local != path:
+            names += _imports(local)
+    for name in names:
+        if name.split(".")[0] in _GUI or name in _GUI:
+            return "gui", name
+    for name in names:
+        if name in _SERVER or name.split(".")[0] in _SERVER:
+            return "server", name
+    return "", ""
+
+
+def is_entry(root: Path, rel: str, text: str | None = None) -> bool:
+    name = rel.rsplit("/", 1)[-1]
+    if not rel.endswith(".py") or name.startswith("test_") or "/tests/" in f"/{rel}":
+        return False
+    if name in ENTRY_NAMES:
+        return True
+    if text is None:
+        try:
+            text = (Path(root) / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+    return bool(re.search(r"^if\s+__name__\s*==\s*['\"]__main__['\"]", text, re.MULTILINE))
+
+
+def auto_smoke(root: Path, changed: list[str], planned: list[Command]) -> list[Command]:
+    """After a patch: start the changed entry program once (0 requests) when it is a GUI/server that can run headless.
+
+    Plain scripts are not started automatically (they may write files or wait for input); the model asks for those."""
+    already = {c.parts[0] for c in planned if c.kind == "smoke" and c.parts}
+    for rel in changed:
+        if rel in already or not is_entry(root, rel):
+            continue
+        kind, library = program_kind(root, rel)
+        if kind and (library.split(".")[0] in _HEADLESS or library in _HEADLESS):
+            return [Command(f"python {rel}", AUTO, "smoke", f"tự chạy thử {kind} sau khi sửa", SMOKE_SECONDS,
+                            parts=[rel])]
+    return []
+
+
+# "mở lên không chạy", "game tự tắt", "won't start": the user says the program does not run
+RUN_FAILURE = re.compile(r"không chạy|chạy không (?:được|lên)|không mở được|mở (?:lên )?không (?:lên|được|chạy)|"
+                         r"không (?:lên|hiện) (?:cửa sổ|hình|gì)|thoát ngay|tự (?:tắt|thoát)|crash|bị đứng|"
+                         r"won'?t (?:run|start|open)|doesn'?t (?:run|start|open)|not (?:running|starting)",
+                         re.IGNORECASE)
+
+
+def entry_candidates(root: Path, limit: int = 40) -> list[str]:
+    """Top-level program files: the usual entry names first, then other top-level scripts with a main guard."""
+    root = Path(root)
+    named = [n for n in sorted(ENTRY_NAMES) if (root / n).is_file()]
+    others = [p.name for p in sorted(root.glob("*.py"))[:limit] if p.name not in ENTRY_NAMES and is_entry(root, p.name)]
+    return named + others
+
+
+def probe_entry(root: Path, default_timeout: int, python: str = "") -> tuple[str, dict] | None:
+    """Run the project's GUI/server entry once, BEFORE proposing a fix for "it does not run" (0 requests)."""
+    for rel in entry_candidates(root):
+        smoke = auto_smoke(root, [rel], [])
+        if smoke:
+            return rel, run_command(smoke[0], root, default_timeout, python)
+    return None
+
+
 def run_command(command: Command, root: Path, default_timeout: int, python: str = "") -> dict:
     """Run one classified command and judge the result. Never raises."""
     result = {"cmd": command.text, "ok": False, "skipped": False, "output": "", "seconds": 0.0, "kind": command.kind}
@@ -306,6 +394,15 @@ def run_command(command: Command, root: Path, default_timeout: int, python: str 
             result["output"] = (output + f"\n\nQuá thời gian {timeout}s.").strip()
         return result
     if code == 0:
+        script = command.parts[0] if command.kind == "smoke" and command.parts else ""
+        kind, library = program_kind(Path(root), script) if script.endswith(".py") else ("", "")
+        if kind:
+            # a game/GUI/server that returns on its own never showed its window or served anything
+            result["output"] = (output + f"\n\nChương trình {kind} ({library}) THOÁT NGAY sau {seconds:.1f}s (mã 0) "
+                                "thay vì chạy liên tục: thiếu vòng lặp chính, thiếu lời gọi hàm chính ở cuối file "
+                                "(`if __name__ == \"__main__\": main()`), hoặc vòng lặp thoát sớm.").strip()
+            result["note"] = f"thoát ngay sau {seconds:.1f}s"
+            return result
         result["ok"] = True
         return result
     if smoke and re.search(r"\bEOFError\b", output):

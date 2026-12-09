@@ -32,9 +32,11 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from ...memory.store import data_dir
+from ...model_router import TRACKER, OutputTruncated, _is_lite
 from ...progress import report as progress
 from ..qa.project import add_workspace_root, discover_projects, resolve_project_root, workspace_roots
-from .commands import ASK, AUTO, DENY, classify_all, from_dicts, render_command_question, run_command, to_dicts
+from .commands import (ASK, AUTO, DENY, RUN_FAILURE, auto_smoke, classify_all, from_dicts, probe_entry,
+                       render_command_question, run_command, to_dicts)
 from .explore import error_locations, files_in_notes, find_recipes, focus_terms, save_recipe, unregistered
 from .newproject import NewProject, check_new_root, desktop_dir, detect_new_project, unique_target
 from .loop import MAX_TEST_RUNS, Scratchpad, call_signature, describe_call, normalize_calls, run_tool
@@ -58,7 +60,7 @@ RESET = {
     "llm_calls": 0, "repair_attempts": 0, "round": 1, "passes": 0, "context": "", "context_files": [], "explore_log": [],
     "touched": [], "read_next": [], "focus_lines": {}, "recipes": [], "findings": [], "learned": "",
     "summary_log": [], "next_action": "", "pending_question": "", "stopped": False,
-    "feedback": "", "model_key": "", "proposal": {}, "changes": [], "diff_text": "", "warnings": [],
+    "feedback": "", "model_key": "", "proposal_model": "", "proposal": {}, "changes": [], "diff_text": "", "warnings": [],
     "checks_plan": [], "approved": False, "cancelled": False, "applied_all": [], "backup_dirs": [],
     "check_results": [], "need_repair": False, "last_errors": [], "notes": [], "done": False, "error": "",
     "new_project": False, "commands_plan": [], "command_results": [], "commands_wait": False, "retry_commands": [],
@@ -78,6 +80,9 @@ def _last_user_text(state) -> str:
 
 
 BIG_KINDS = {"feature", "new_project"}
+TRUNCATED_NUDGE = ("Lần trả lời trước BỊ CẮT giữa chừng vì quá dài ({detail}); không có gì được áp dụng. "
+                   "Lần này trả lời NGẮN: dùng modify cho từng chỗ cần sửa (old_str ngắn, đủ duy nhất), KHÔNG replace "
+                   "cả file lớn, không lặp lại nội dung. Việc lớn thì làm phần chính trước, phần còn lại ghi vào remaining.")
 # The model explained that the user must pick a direction but left `question` empty: ask with its own words (0 request)
 _NEEDS_CHOICE = re.compile(r"\?|lựa chọn|người dùng chọn|cần (?:bạn|người dùng) (?:chọn|quyết định)|quyết định|"
                            r"hướng nào|cách nào|choose|which (?:approach|option)", re.IGNORECASE)
@@ -258,9 +263,24 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                            "context_files": [], "read_next": [], "focus_lines": {}})
             return update
         focus = {rel: set(lines) for rel, lines in (state.get("focus_lines") or {}).items()}
+        extra = list(state.get("read_next", []))
+        if not repair and not state.get("passes") and RUN_FAILURE.search(state.get("base_request", "")) \
+                and settings.auto_run_tests and budget.try_spend():
+            # "mở lên không chạy": see what actually happens before guessing, and read the WHOLE entry file
+            probe = probe_entry(root, settings.command_timeout, settings.python_path)
+            if probe:
+                rel, result = probe
+                extra = [rel, *extra]
+                status = "CHẠY ĐƯỢC" if result.get("ok") else "LỖI"
+                detail = result.get("note") or ""
+                update["feedback"] = (f"<run_result>\nPython đã chạy thử `python {rel}` trước khi bạn sửa: {status}"
+                                      f"{' (' + detail + ')' if detail else ''}, {result.get('seconds', 0)}s.\n"
+                                      f"{(result.get('output') or '(không có output)')[-2500:]}\n</run_result>\n"
+                                      "Người dùng nói chương trình không chạy: dựa vào kết quả chạy thật ở trên, "
+                                      "đọc HẾT file chính (cả phần cuối) trước khi sửa.")
         context, shown, notes = build_context(
             root, state["request"], state.get("touched", []), settings.max_context_chars, budget,
-            extra=state.get("read_next", []), slim=repair, focus_lines=focus,
+            extra=extra, slim=repair, focus_lines=focus,
             recipes=[] if repair else state.get("recipes", []))
         update.update({"context": context, "context_files": shown, "tool_calls": budget.used,
                        "read_next": [], "focus_lines": {}, "notes": [*state.get("notes", []), *notes]})
@@ -285,6 +305,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         seen: set[tuple] = set()
         turns = tests_run = 0
         nudge = ""               # set once when the model returned nothing usable (no edits, no tools, no question)
+        truncated = False        # one retry after an answer cut off at the output limit
         while True:
             if llm_calls >= settings.max_llm_calls:
                 return {"error": f"Đã dùng hết max_llm_calls={settings.max_llm_calls} lần gọi Gemini cho tác vụ này; "
@@ -305,6 +326,14 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
             llm_calls += 1
             try:
                 step = ask_model(key, AgentStep, prompt)
+            except OutputTruncated as exc:     # never apply a cut-off answer: ask once more for small edits
+                if truncated or llm_calls >= settings.max_llm_calls:
+                    return {"error": f"Gemini trả lời bị cắt cụt 2 lần ({exc}); không áp dụng gì. Thử chia yêu cầu "
+                                     "nhỏ hơn.", "tool_calls": budget.used, "llm_calls": llm_calls, "explore_log": trace}
+                truncated = True
+                nudge = TRUNCATED_NUDGE.format(detail=exc)
+                progress("Câu trả lời bị cắt giữa chừng: yêu cầu làm lại ngắn gọn…")
+                continue
             except RuntimeError as exc:  # ModelRouter: quota / no model available
                 return {"error": f"Gemini không khả dụng: {exc}", "tool_calls": budget.used, "llm_calls": llm_calls,
                         "explore_log": trace}
@@ -344,7 +373,8 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                     shown.append(read_path)
             if not ran:          # only repeats or nothing allowed: another turn would see nothing new
                 break
-        return {"proposal": step.model_dump(exclude={"tool_calls"}), "model_key": key, "tool_calls": budget.used,
+        return {"proposal": step.model_dump(exclude={"tool_calls"}), "model_key": key,
+                "proposal_model": TRACKER.last_model, "tool_calls": budget.used,
                 "llm_calls": llm_calls, "context": context, "context_files": shown, "explore_log": trace}
 
     def validate(state: CodeState) -> dict:
@@ -359,7 +389,10 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                 reason += f" (vẫn muốn đọc thêm: {', '.join(proposal['need_files'][:4])})"
             return {"error": f"Không có chỉnh sửa để áp dụng. {reason}"}
         root = Path(state["project_root"])
-        changes, errors, warnings = build_changes(root, edits, allow_shrink=wants_shrink(state.get("base_request", "")))
+        plan_text = "\n".join([state.get("base_request", ""), state.get("request", ""),
+                                *[str(p) for p in proposal.get("plan") or []]])
+        changes, errors, warnings = build_changes(root, edits, allow_shrink=wants_shrink(state.get("base_request", "")),
+                                                  lite=_is_lite(state.get("proposal_model") or ""), plan_text=plan_text)
         if errors:
             feedback = "Patch bị Python từ chối:\n" + "\n".join(f"- {e}" for e in errors)
             involved = [normalize_rel(e.get("path", "")) for e in edits if e.get("path")]
@@ -375,7 +408,10 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         checks = (plan_checks(root, [c["path"] for c in changes], settings.python_path)
                   if settings.auto_run_tests else [])
         wanted = proposal.get("commands") or state.get("retry_commands") or []
-        commands = to_dicts(classify_all(wanted, root)) if settings.auto_run_tests else []
+        planned = classify_all(wanted, root) if settings.auto_run_tests else []
+        if settings.auto_run_tests:     # the changed game/server is started once: "compiles" is not "runs"
+            planned += auto_smoke(root, [c["path"] for c in changes], planned)
+        commands = to_dicts(planned)
         return {"changes": changes, "diff_text": "\n".join(c["diff"] for c in changes),
                 "warnings": warnings, "checks_plan": checks, "commands_plan": commands, "need_repair": False,
                 "last_errors": [], "tool_calls": budget.used}

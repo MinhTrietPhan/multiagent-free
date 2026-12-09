@@ -205,6 +205,7 @@ def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, chec
         if target:
             from ...model_router import TRACKER
             TRACKER.mark_routing()            # this request decided who answers: show it as routing in /usage
+            TRACKER.handoff = target          # turns log: chat → target (hub.usage.record_turn)
             report(f"Chuyển sang agent {target}…")
             return {"handoff": target, "mcp_pending": [], "mcp_next": "end"}
         reply = _HANDOFF.sub("", reply).strip()

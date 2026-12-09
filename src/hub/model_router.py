@@ -108,6 +108,28 @@ def _fmt_wait(seconds: int) -> str:
     return f"{seconds}s" if seconds < 120 else (f"{seconds // 60} phút" if seconds < 7200 else f"{seconds // 3600} giờ")
 
 
+class OutputTruncated(Exception):
+    """Gemini stopped because it hit the output limit (finish_reason MAX_TOKENS): the answer is cut off mid-way.
+
+    Never retried on another model (the same prompt would run away again) and never applied: a cut-off
+    `replace` once wrote a file without its last 70 lines. The code agent asks again once for smaller edits."""
+
+    def __init__(self, model: str, output_tokens: int = 0):
+        self.model, self.output_tokens = model, output_tokens
+        super().__init__(f"{model}: câu trả lời bị cắt vì chạm giới hạn độ dài ({output_tokens} token)")
+
+
+def _finish_reason(raw) -> str:
+    meta = getattr(raw, "response_metadata", None) or {}
+    reason = meta.get("finish_reason") or meta.get("finishReason") or ""
+    return str(getattr(reason, "name", reason)).upper()
+
+
+def _check_truncated(model, raw, usage: dict) -> None:
+    if _finish_reason(raw).endswith("MAX_TOKENS"):
+        raise OutputTruncated(getattr(model, "model", "?"), int((usage or {}).get("output_tokens") or 0))
+
+
 @dataclass
 class UsageTracker:
     """Per-process counters: requests per model, cooldowns, and what happened in the current turn.
@@ -124,10 +146,22 @@ class UsageTracker:
     turn_cached: int = 0
     turn_input_tokens: int = 0
     turn_output_tokens: int = 0
+    # how this turn was routed (for the turns log, see hub.usage.record_turn); "" = not routed = resumed turn
+    last_model: str = ""          # model that answered the latest call (code agent: lite models get stricter checks)
+    route_source: str = ""
+    route_agent: str = ""
+    handoff: str = ""
+    turn_started: float = field(default_factory=time.time)
 
     def begin_turn(self):
         self.turn_models, self.route_models, self.turn_events = [], [], []
         self.turn_calls = self.turn_cached = self.turn_input_tokens = self.turn_output_tokens = 0
+        self.route_source = self.route_agent = self.handoff = ""
+        self.turn_started = time.time()
+
+    def note_route(self, source: str, agent: str):
+        """Supervisor: forced | prefix | keyword | follow_up | chat | llm | single."""
+        self.route_source, self.route_agent = source, agent
 
     def mark_routing(self):
         """Supervisor gọi sau khi route xong: các model đã dùng tới giờ là để điều phối, không phải để trả lời."""
@@ -141,6 +175,7 @@ class UsageTracker:
 
     def success(self, model: str, input_tokens: int = 0, output_tokens: int = 0):
         self.calls[model] = self.calls.get(model, 0) + 1
+        self.last_model = model
         self.turn_calls += 1
         self.turn_input_tokens += int(input_tokens or 0)
         self.turn_output_tokens += int(output_tokens or 0)
@@ -294,6 +329,7 @@ class ModelRouter:
     def _call(model, data, schema, **kwargs):
         if schema is None:
             result = model.invoke(data, **kwargs)
+            _check_truncated(model, result, _usage(result))
             return result, _usage(result)
         try:
             runnable = model.with_structured_output(schema, include_raw=True)
@@ -301,6 +337,7 @@ class ModelRouter:
             runnable = model.with_structured_output(schema)
         out = runnable.invoke(data, **kwargs)
         if isinstance(out, dict) and "parsed" in out and "raw" in out:
+            _check_truncated(model, out.get("raw"), _usage(out.get("raw")))
             if out.get("parsed") is None and out.get("parsing_error") is not None:
                 error = out["parsing_error"]
                 raise error if isinstance(error, Exception) else ValueError(str(error))
@@ -422,6 +459,25 @@ def thinking_budget(agent: str | None) -> int | None:
     return THINKING_DEFAULTS.get(agent or "")
 
 
+# Output cap per agent (tokens, thinking included). A normal patch is 2-8k tokens; 32k still fits a ~2000-line file
+# rewrite, and a model that runs away (repeating itself) stops at half of Gemini's 65k default, saving time and TPM.
+MAX_OUTPUT_DEFAULTS = {"code": 32768, "code_strong": 32768}
+
+
+def max_output_tokens(agent: str | None) -> int | None:
+    """HUB_MAX_OUTPUT_<AGENT> overrides (0 = model default)."""
+    raw = os.getenv(f"HUB_MAX_OUTPUT_{agent.upper()}", "").strip() if agent else ""
+    if raw:
+        try:
+            value = int(raw)
+        except ValueError:
+            return MAX_OUTPUT_DEFAULTS.get(agent or "")
+        return value if value > 0 else None
+    if agent == "code_strong" and os.getenv("HUB_MAX_OUTPUT_CODE", "").strip():
+        return max_output_tokens("code")
+    return MAX_OUTPUT_DEFAULTS.get(agent or "")
+
+
 def is_thinking_config_error(error: Exception) -> bool:
     """A 400 from a model called with a thinking budget (Gemini often says only "invalid argument")."""
     text = str(error).casefold()
@@ -442,10 +498,11 @@ def get_model_router(agent: str | None = None):
     if agent == "code_strong" and not preferred:
         rest = [m for m in rest if not _is_lite(m)] + [m for m in rest if _is_lite(m)]
     pool = ([preferred] if preferred else []) + rest
-    budget = thinking_budget(agent)
+    budget, cap = thinking_budget(agent), max_output_tokens(agent)
     if budget is None:
-        return ModelRouter(get_llm_models(pool), agent=agent)
-    return ModelRouter(get_llm_models(pool, thinking_budget=budget), agent=agent, plain_models=get_llm_models(pool))
+        return ModelRouter(get_llm_models(pool, max_output_tokens=cap), agent=agent)
+    return ModelRouter(get_llm_models(pool, thinking_budget=budget, max_output_tokens=cap), agent=agent,
+                       plain_models=get_llm_models(pool, max_output_tokens=cap))
 
 
 def get_llm(agent: str | None = None):

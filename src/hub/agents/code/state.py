@@ -32,6 +32,7 @@ class CodeState(TypedDict, total=False):
     touched: list[str]      # files already changed in this run (re-read first when repairing)
     feedback: str           # why the previous proposal was rejected / failed
     model_key: str
+    proposal_model: str          # model that wrote the proposal (lite models get stricter checks)
 
     proposal: dict          # Proposal.model_dump()
     changes: list[dict]     # validated changes (full new text + diff), not yet applied

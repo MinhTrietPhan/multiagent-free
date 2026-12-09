@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -69,7 +70,8 @@ def _sha256(path: Path) -> str:
 _KIND_RULES = (
     ("test", ("pytest", "unit test", "viết test", "thêm test", "kiểm thử")),
     ("refactor", ("refactor", "tái cấu trúc", "đổi tên", "rename")),
-    ("debug", ("bug", "lỗi", "traceback", "debug", "fix", "sửa lỗi")),
+    ("debug", ("bug", "lỗi", "traceback", "debug", "fix", "sửa lỗi", "không chạy", "chạy không được",
+               "không mở được", "mở không lên", "mở lên không", "thoát ngay", "tự tắt", "crash", "bị đứng")),
     # big changes: better model + more thinking + bigger request budget (the rules stay the same)
     ("feature", ("cải thiện", "cai thien", "nâng cấp", "nang cap", "nâng cao", "hoàn thiện", "hoan thien", "viết lại",
                  "làm lại", "chuyển thành", "biến game", "thành 3d", "3d", "thêm nhiều", "giao diện mới", "tính năng",
@@ -473,6 +475,34 @@ SHRINK_WORDS = ("rút gọn", "rut gon", "gọn lại", "xoá", "xóa", "bỏ b�
                 "shorten", "simplify", "remove", "delete", "trim", "strip down")
 MIN_REPLACE_RATIO = 0.5          # a replace shorter than half the old file is usually a truncated/elided answer
 MIN_REPLACE_CHECK_LINES = 40
+# Lite models may rewrite small files only: a long `replace` from them was cut off (lost the game loop's end).
+LITE_REPLACE_MAX_LINES = 200
+# A model stuck in a loop writes the same lines again and again (seen: 65k output tokens of repetition).
+REPEAT_RUN = 25            # identical non-blank lines in a row
+REPEAT_MIN_CHARS = 6000    # long text that compresses this well is repetition, not code
+REPEAT_RATIO = 0.06
+
+
+def repetitive(text: str) -> str:
+    """Why `text` looks like runaway repeated output ("" = it does not)."""
+    run, last, longest = 0, None, 0
+    for line in (text or "").split("\n"):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        run = run + 1 if stripped == last else 1
+        last = stripped
+        longest = max(longest, run)
+    if longest >= REPEAT_RUN:
+        return f"một dòng lặp lại {longest} lần liên tiếp"
+    data = (text or "").encode("utf-8")
+    if len(data) >= REPEAT_MIN_CHARS and len(zlib.compress(data)) < REPEAT_RATIO * len(data):
+        return "nội dung lặp đi lặp lại (nén còn dưới 6%)"
+    return ""
+
+
+def _mentioned(name: str, text: str) -> bool:
+    return bool(re.search(rf"(?<![\w]){re.escape(name)}(?![\w])", text or "", re.IGNORECASE))
 # "# ... rest of the code unchanged" / "// ... giữ nguyên": an elided answer, not real code
 _ELIDED = re.compile(r"^\s*(?:#|//|/\*|<!--)?\s*(?:\.\.\.|…).*(?:unchanged|rest of|giữ nguyên|như cũ|existing code|"
                      r"không đổi|same as before)", re.IGNORECASE | re.MULTILINE)
@@ -483,10 +513,14 @@ def wants_shrink(request: str) -> bool:
     return any(word in text for word in SHRINK_WORDS)
 
 
-def build_changes(root: Path, edits: list[dict], allow_shrink: bool = False) -> tuple[list[dict], list[str], list[str]]:
+def build_changes(root: Path, edits: list[dict], allow_shrink: bool = False, lite: bool = False,
+                  plan_text: str | None = None) -> tuple[list[dict], list[str], list[str]]:
     """Apply edits in memory. Returns (changes, errors, warnings); nothing touches the disk.
 
-    `allow_shrink`: the request asks to shorten/remove code, so a much shorter `replace` is expected."""
+    `allow_shrink`: the request asks to shorten/remove code, so a much shorter `replace` is expected.
+    `lite`: the patch came from a lite model: no `replace` of files over LITE_REPLACE_MAX_LINES lines.
+    `plan_text`: the request + the model's plan. When given, a Python function/class or the
+    `if __name__ == "__main__"` block may only disappear if it is named there (a cut-off answer loses them)."""
     root = Path(root).resolve()
     if not edits:
         return [], ["Không có chỉnh sửa nào được đề xuất."], []
@@ -534,6 +568,12 @@ def build_changes(root: Path, edits: list[dict], allow_shrink: bool = False) -> 
         failed = False
         for number, edit in enumerate(group, 1):
             action = edit.get("action")
+            loop = repetitive(edit.get("new_str") or edit.get("content") or "")
+            if loop:
+                errors.append(f"{rel}: chỉnh sửa #{number} có {loop}: model bị lặp, không phải code thật. "
+                              "Viết lại phần cần sửa bằng modify ngắn gọn.")
+                failed = True
+                break
             if any(has_placeholder(edit.get(k) or "") for k in ("old_str", "new_str", "content")):
                 # The gateway restores every placeholder it created; a leftover one would write
                 # "⟦SECRET_1⟧" into the file instead of the real value.
@@ -559,6 +599,11 @@ def build_changes(root: Path, edits: list[dict], allow_shrink: bool = False) -> 
                     failed = True
                 elif not content.strip():
                     errors.append(f"{rel}: nội dung replace rỗng (muốn xoá file thì nói rõ trong analysis).")
+                    failed = True
+                elif lite and original.count("\n") > LITE_REPLACE_MAX_LINES:
+                    errors.append(f"{rel}: file dài {original.count(chr(10))} dòng: model lite không được viết lại "
+                                  f"cả file (> {LITE_REPLACE_MAX_LINES} dòng, dễ bị cắt cụt). Dùng modify cho từng "
+                                  "chỗ cần sửa.")
                     failed = True
                 elif original is not None and _has_secrets(original):
                     errors.append(f"{rel}: file có dòng chứa giá trị bí mật đã bị che; không viết lại cả file, "
@@ -652,6 +697,16 @@ def build_changes(root: Path, edits: list[dict], allow_shrink: bool = False) -> 
             warnings.append(f"{rel}: patch xoá {removed} dòng; hãy kiểm tra kỹ.")
         before = top_symbols(original) if rel.endswith(".py") else []
         after = top_symbols(text) if rel.endswith(".py") else []
+        if plan_text is not None and original is not None and rel.endswith(".py"):
+            lost = [s for s in before if s not in after and not _mentioned(s, plan_text)]
+            if _main_guard_start(original) is not None and _main_guard_start(text) is None \
+                    and not _mentioned("__main__", plan_text):
+                lost.append('khối if __name__ == "__main__"')
+            if lost:
+                errors.append(f"{rel}: patch làm MẤT {', '.join(f'`{s}`' for s in lost[:6])} nhưng plan không ghi "
+                              "là xoá/đổi tên. Có thể câu trả lời bị cắt cụt hoặc bỏ sót code: giữ lại các phần đó "
+                              "(dùng modify), hoặc nếu thật sự muốn xoá thì ghi rõ tên trong plan.")
+                continue
         changes.append({
             "path": rel, "action": "create" if original is None else "modify", "new_text": text,
             "newline": newline, "orig_hash": digest, "diff": diff, "added": added, "removed": removed,

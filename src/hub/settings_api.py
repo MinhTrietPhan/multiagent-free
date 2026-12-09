@@ -40,6 +40,8 @@ ENV_FIELDS: list[tuple[str, str, str, str, str]] = [
     ("HUB_THINKING_CODE_STRONG", "Thinking cho Code Agent mạnh (token)", "int", "model", "Mặc định 8192"),
     ("HUB_THINKING_CHAT", "Thinking cho Chat (token)", "int", "model", "Mặc định 1024"),
     ("HUB_THINKING_QA", "Thinking cho QA (token)", "int", "model", "Mặc định 1024"),
+    ("HUB_MAX_OUTPUT_CODE", "Độ dài trả lời tối đa của Code Agent (token)", "int", "model",
+     "Mặc định 32768; 0 = mặc định của model (65536). Bị cắt thì không áp dụng, agent hỏi lại ngắn gọn"),
     ("HUB_LLM_CACHE", "Dùng lại câu trả lời giống hệt (cache)", "bool", "model", ""),
     ("HUB_KEYWORD_ROUTER", "Định tuyến bằng từ khoá (tiết kiệm request)", "bool", "model", ""),
     ("HUB_LLM_ROUTER", "Tốn 1 request LLM để điều phối câu mơ hồ (tắt: Chat trả lời hoặc tự chuyển việc)", "bool",
