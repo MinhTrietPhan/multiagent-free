@@ -22,7 +22,10 @@ _INTENT = re.compile(
     re.IGNORECASE,
 )
 _DESKTOP = re.compile(r"(?<!\w)(?:desktop|màn\s+hình\s+chính|mh\s+chính)(?!\w)", re.IGNORECASE)
-_WIN_PATH = re.compile(r"[\"'`]?([A-Za-z]:[\\/][^\"'`<>|\n]*?)[\"'`]?(?=\s+(?:rồi|và|đi|nhé|nha|với|để)\b|[\s,.;!?]*$|[,;!?]\s)")
+# An absolute path in the message: Windows (D:\code, D:/code) or POSIX (/home/me/code: at least two levels, so
+# "/code" or "and/or" never count). Ends before "rồi/và/đi/nhé..." or at the end of the sentence.
+_WIN_PATH = re.compile(r"(?:^|(?<=[\s\"'`]))[\"'`]?((?:[A-Za-z]:[\\/]|/(?=[^\s/]+/[^\s/]))[^\"'`<>|\n]*?)[\"'`]?"
+                       r"(?=\s+(?:rồi|và|đi|nhé|nha|với|để)\b|[\s,.;!?]*$|[,;!?]\s)")
 _EXISTING_REF = re.compile(r"(?<!\w)(?:dự\s+án|project|repo|app|code)\s+(?:này|hiện\s+tại|đang\s+mở|của\s+tôi|của\s+mình)(?!\w)"
                            r"|(?<!\w)vào\s+(?:dự\s+án|project|repo|app|file)(?!\w)", re.IGNORECASE)
 _FILE_NAME = re.compile(r"\b[\w/.-]+\.(?:py|js|ts|tsx|jsx|go|rs|java|cs|cpp|c|h|rb|php|html|css|json|toml|ya?ml|md)\b")
