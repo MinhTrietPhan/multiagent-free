@@ -2,7 +2,7 @@
   "name": "agent-hub-vscode",
   "displayName": "Agent Hub",
   "description": "Chat with the local Agent Hub (LangGraph + Gemini) inside VS Code; review Code Agent edits in the native diff.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "local",
   "private": true,
   "license": "UNLICENSED",
@@ -55,6 +55,11 @@
       {
         "command": "agentHub.showLog",
         "title": "Agent Hub: Mở log"
+      },
+      {
+        "command": "agentHub.openSettings",
+        "title": "Agent Hub: Cài đặt",
+        "icon": "$(gear)"
       }
     ],
     "menus": {
@@ -63,6 +68,11 @@
           "command": "agentHub.newChat",
           "when": "view == agentHub.chat",
           "group": "navigation"
+        },
+        {
+          "command": "agentHub.openSettings",
+          "when": "view == agentHub.chat",
+          "group": "navigation@9"
         }
       ],
       "editor/context": [
@@ -99,7 +109,7 @@
   },
   "scripts": {
     "build:ext": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=out/extension.js --sourcemap",
-    "build:webview": "esbuild webview/chat.js --bundle --platform=browser --format=iife --target=es2020 --outfile=media/chat.js --minify",
+    "build:webview": "esbuild webview/chat.js --bundle --platform=browser --format=iife --target=es2020 --outfile=media/chat.js --minify && esbuild webview/settings.js --bundle --platform=browser --format=iife --target=es2020 --outfile=media/settings.js --minify",
     "build": "npm run build:ext && npm run build:webview",
     "typecheck": "tsc --noEmit",
     "package": "npm run typecheck && npm run build && vsce package --no-dependencies --allow-missing-repository --skip-license"

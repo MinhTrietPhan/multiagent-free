@@ -1,6 +1,6 @@
 [project]
 name = "agent-hub"
-version = "0.2.0"
+version = "0.3.0"
 description = "Multi-agent hub (LangGraph supervisor + Gemini) with a repo-context agent"
 requires-python = ">=3.11"
 dependencies = [

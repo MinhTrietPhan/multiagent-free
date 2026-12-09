@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 
-from ...questions import (APPROVAL, AGENT_QUESTION, CHOICE, COMMAND, DIFF_PAGE as _DIFF_PAGE, FILE_LINE as _FILE_LINE,
+from ...questions import (APPROVAL, AGENT_QUESTION, CHOICE, COMMAND, TOOL, DIFF_PAGE as _DIFF_PAGE, FILE_LINE as _FILE_LINE,
                           MAX_OPTIONS, MENU, choice_options, classify)
 
 PREFIX = "a"                 # callback_data = "a|<token>|<answer>" (Telegram limit: 64 bytes)
@@ -53,6 +53,8 @@ def buttons_for(question: str) -> list[list[tuple[str, str]]]:
         return rows
     if kind == COMMAND:                                          # code agent wants to run pip/npm/...
         return [[("▶ Cho phép", "y"), ("Bỏ qua", "n")]]
+    if kind == TOOL:                                             # chat agent wants to call an MCP tool
+        return [[("▶ Cho phép", "y"), ("✓ Luôn cho phép", "a")], [("Bỏ qua", "n")]]
     if kind == AGENT_QUESTION:                   # free-text answer; only "stop" is a button
         return [[("⏹ Dừng (giữ phần đã làm)", "dừng")]]
     if kind == MENU:                                             # context agent menu

@@ -2,18 +2,22 @@ import * as vscode from "vscode";
 import { Backend } from "./backend";
 import { ChatView } from "./chatView";
 import { DiffReview } from "./diff";
+import { SettingsPanel } from "./settingsPanel";
 
 export function activate(context: vscode.ExtensionContext): void {
   const log = vscode.window.createOutputChannel("Agent Hub");
   const backend = new Backend(log);
   const diff = new DiffReview();
-  const chat = new ChatView(context, backend, diff);
+  const settings = new SettingsPanel(context, backend);
+  const chat = new ChatView(context, backend, diff, () => settings.show());
 
   context.subscriptions.push(
     log,
     backend,
     diff,
     chat,
+    settings,
+    vscode.commands.registerCommand("agentHub.openSettings", (section?: string) => settings.show(section)),
     vscode.window.registerWebviewViewProvider(ChatView.id, chat, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.commands.registerCommand("agentHub.newChat", () => chat.newChat()),
     vscode.commands.registerCommand("agentHub.askSelection", () => chat.askSelection()),

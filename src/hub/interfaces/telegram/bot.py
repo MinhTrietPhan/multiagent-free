@@ -26,7 +26,7 @@ from ...memory import MemoryStore
 from ...model_router import TRACKER
 from ...registry import AGENTS
 from ...tools.builtin import register_builtin_tools
-from ...tools.mcp import load_mcp_tools
+from ...tools.mcp import has_mcp_servers, load_mcp_tools
 from ...checkpoint import compact_thread, delete_thread, has_state, pending_interrupt
 from ...memory.store import recall_report
 from ...progress import listening
@@ -481,7 +481,7 @@ def main() -> None:
 
     # Match CLI startup: register built-in tools and optional MCP tools once.
     tool_registry = register_builtin_tools()
-    if os.getenv("HUB_MCP_SERVERS", "").strip():
+    if has_mcp_servers():
         try:
             asyncio.run(load_mcp_tools(tool_registry))
         except Exception:

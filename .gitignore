@@ -14,3 +14,4 @@ vscode-extension/node_modules/
 vscode-extension/out/
 vscode-extension/*.vsix
 vscode-extension/media/chat.js
+vscode-extension/media/settings.js

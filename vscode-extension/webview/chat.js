@@ -141,6 +141,16 @@ function answer(text) {
   vscode.postMessage({ type: "answer", text });
 }
 
+/** "• server · tool\n  {args}" lines of an MCP tool question → markdown list with the arguments as code. */
+function toolCalls(text) {
+  const out = [];
+  for (const line of text.split("\n").slice(1)) {
+    if (line.startsWith("• ")) out.push(`- **${line.slice(2)}**`);
+    else if (line.startsWith("  ") && out.length) out.push(`  \`${line.trim().replace(/`/g, "'")}\``);
+  }
+  return out.join("\n");
+}
+
 function questionMessage(q) {
   disableQuestions();
   let html;
@@ -155,6 +165,8 @@ function questionMessage(q) {
       `<details class="more"><summary>Kế hoạch và diff dạng chữ</summary>${md.render(q.text)}</details>`;
   } else if (q.kind === "command") {
     html = `<div class="q-title">⚙️ Agent muốn chạy lệnh</div>${md.render(q.text.replace(/^⚙️ Agent muốn chạy lệnh[^\n]*\n?/, ""))}`;
+  } else if (q.kind === "tool") {
+    html = `<div class="q-title">🔌 Agent muốn dùng tool MCP</div>${md.render(toolCalls(q.text))}`;
   } else if (q.kind === "agent_question") {
     html = `<div class="q-title">Code Agent hỏi bạn</div>${md.render(q.text.replace(/^CODE AGENT hỏi bạn[^\n]*\n?/, ""))}`;
   } else {
@@ -169,6 +181,10 @@ function questionMessage(q) {
     row.appendChild(button("✕ Từ chối", () => answer("n")));
   } else if (q.kind === "command") {
     row.appendChild(button("▶ Cho phép", () => answer("y"), "primary"));
+    row.appendChild(button("Bỏ qua", () => answer("n")));
+  } else if (q.kind === "tool") {
+    row.appendChild(button("▶ Cho phép", () => answer("y"), "primary"));
+    row.appendChild(button("✓ Luôn cho phép", () => answer("a")));
     row.appendChild(button("Bỏ qua", () => answer("n")));
   } else if (q.kind === "choice") {
     (q.options || []).forEach((o) => row.appendChild(button(`${o.answer}. ${o.label.split(" — ")[0]}`, () => answer(o.answer))));
@@ -328,6 +344,7 @@ function choose(index) {
       input.value = "";
       closeSuggestions();
       if (item.name === "new") vscode.postMessage({ type: "newChat" });
+      if (item.name === "settings") vscode.postMessage({ type: "openSettings" });
       return;
     }
     input.value = `/${item.name} ` + after.replace(/^\S*\s?/, "");

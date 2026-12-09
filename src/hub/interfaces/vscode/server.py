@@ -82,6 +82,9 @@ class Server:
             elif method == "commands":
                 from .commands import command_list
                 emit({"type": "result", "commands": command_list()})
+            elif str(method).startswith("settings."):
+                from ...settings_api import handle as settings_handle
+                emit({"type": "result", **settings_handle(method, params)})
             elif method == "ping":
                 emit({"type": "result", "version": PROTOCOL_VERSION})
             else:
@@ -100,6 +103,7 @@ class Server:
     def serve(self, lines) -> None:
         worker = threading.Thread(target=self._worker, daemon=True)
         worker.start()
+        side: list[threading.Thread] = []
         self.write({"type": "ready", "version": PROTOCOL_VERSION})
         for line in lines:
             line = line.strip()
@@ -112,9 +116,17 @@ class Server:
             except ValueError as exc:
                 self.write({"type": "error", "message": f"JSON không hợp lệ: {exc}"})
                 continue
-            self._jobs.put(request)
+            if str(request.get("method") or "").startswith("settings."):
+                # The settings page must answer while an agent is busy on the worker thread.
+                thread = threading.Thread(target=self.handle, args=(request,), daemon=True)
+                thread.start()
+                side.append(thread)
+            else:
+                self._jobs.put(request)
         self._jobs.put(None)
         worker.join()
+        for thread in side:
+            thread.join(timeout=60)
 
 
 def main() -> None:

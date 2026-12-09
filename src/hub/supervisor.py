@@ -87,6 +87,18 @@ def user_words(text: str) -> str:
     return (text[:match.start()] if match else text or "").strip()
 
 
+def _mentions_mcp(text: str) -> bool:
+    """The message names an enabled MCP server ("github", "postgres"...) or says "mcp": the chat agent has the tools."""
+    if re.search(r"\bmcp\b", text):
+        return True
+    try:
+        from .tools.mcp import load_mcp_servers
+        names = [n.casefold() for n, e in load_mcp_servers().items() if e.get("enabled", True) and len(n) >= 3]
+    except Exception:
+        return False
+    return any(re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w-])", text) for n in names)
+
+
 def keyword_route(request: str, names: list[str], last_agent: str | None = None) -> str | None:
     """Python routing for unambiguous messages; ``None`` means "ask the LLM".
 
@@ -108,6 +120,8 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None)
         return "chat"
     if chat and not file_or_ident and _has(text, _ABOUT_HUB):
         return "chat"
+    if chat and _mentions_mcp(text):
+        return "chat"                   # "xem issue mới trên github": a connected MCP server has the tools
     if "code" in names and wants_new_project(original):
         return "code"                   # "làm cho tôi game rắn ở desktop": build a new project
     kinds: set[str] = set()

@@ -10,6 +10,7 @@ import re
 
 APPROVAL, AGENT_QUESTION, MENU, CHOICE, TEXT = "approval", "agent_question", "menu", "choice", "text"
 COMMAND = "command"          # the Code Agent asks to run commands (pip install, npm install, ...)
+TOOL = "tool"                # the Chat agent asks to call an MCP tool (y / a = always / n)
 MAX_OPTIONS = 8
 FILE_LINE = re.compile(r"^\s+[+~] \S", re.MULTILINE)
 DIFF_PAGE = re.compile(r"Diff file (\d+)/(\d+)")
@@ -20,6 +21,8 @@ def classify(question: str) -> str:
     text = question or ""
     if text.startswith("⚙️ Agent muốn chạy lệnh"):
         return COMMAND
+    if text.startswith("🔌 Agent muốn dùng tool MCP"):
+        return TOOL
     if "y = áp dụng" in text:
         return APPROVAL
     if text.startswith("CODE AGENT hỏi bạn"):
@@ -36,7 +39,7 @@ def choice_options(question: str) -> list[tuple[int, str]]:
     return [(int(n), label) for n, label in OPTION.findall(question or "") if int(n) > 0][:MAX_OPTIONS]
 
 
-_CANCEL_ANSWER = {APPROVAL: "n", COMMAND: "n", CHOICE: "0", MENU: "0"}
+_CANCEL_ANSWER = {APPROVAL: "n", COMMAND: "n", TOOL: "n", CHOICE: "0", MENU: "0"}
 _SHORT_NO = {"n", "no", "không", "khong", "huỷ", "hủy", "huy", "thôi", "cancel", "từ chối", "bỏ qua", "0"}
 
 
@@ -55,7 +58,7 @@ def looks_like_answer(kind: str, text: str) -> bool:
         return False
     if kind == CHOICE and (re.match(r"^[A-Za-z]:[\\/]|^~|^\.|^/", value) is not None):     # a folder path
         return True
-    limit = {APPROVAL: 3, COMMAND: 3, CHOICE: 5, MENU: 3}[kind]
+    limit = {APPROVAL: 3, COMMAND: 3, TOOL: 3, CHOICE: 5, MENU: 3}[kind]
     return len(value.split()) <= limit and len(value) <= 80
 
 

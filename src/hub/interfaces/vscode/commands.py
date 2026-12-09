@@ -10,6 +10,7 @@ from pathlib import Path
 # name, usage, description; `client` commands never reach the server
 COMMANDS: list[dict] = [
     {"name": "new", "usage": "", "description": "Cuộc trò chuyện mới", "client": True},
+    {"name": "settings", "usage": "", "description": "Mở trang cài đặt (model, MCP, Code Agent…)", "client": True},
     {"name": "help", "usage": "", "description": "Danh sách lệnh và agent"},
     {"name": "review", "usage": "[đường dẫn]", "description": "Review thay đổi chưa commit của project (1 request)"},
     {"name": "undo", "usage": "[list | <id> | yes <id>]", "description": "Xem / hoàn tác lần sửa code gần nhất"},

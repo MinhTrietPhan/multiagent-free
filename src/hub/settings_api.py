@@ -1,0 +1,399 @@
+"""Settings page backend (UI-agnostic): read everything the page shows, validate and save what it edits.
+
+Sections:
+* overview  — versions, paths, workspace roots, agents and the model each one uses, optional packages;
+* env       — a curated set of `.env` keys (models, privacy, research, Telegram...). Secrets are never
+              returned, only "set / not set" plus the last 4 characters; an empty secret field keeps the value;
+* code      — Code Agent settings (`code-agent.json`, same validation as `/code config`; `auto` stays hand-only);
+* mcp       — MCP servers the hub connects to (`mcp.json`) + a connection test, and how to use the hub AS a server;
+* reports   — /usage, /privacy, /doctor text.
+
+Writing `.env` keeps comments and unknown keys, backs the old file up to `.env.bak`, and refuses values with
+newlines. A changed `.env` needs a backend restart (the VS Code extension does it right after saving).
+"""
+from __future__ import annotations
+
+import importlib.util
+import os
+import re
+import shutil
+import sys
+from dataclasses import asdict, fields
+from pathlib import Path
+
+HUB_DIR = Path(__file__).resolve().parents[2]
+
+# (key, label, type, section, help). Types: text, secret, bool, int, select:<a|b>, list (; separated)
+ENV_FIELDS: list[tuple[str, str, str, str, str]] = [
+    ("GOOGLE_API_KEY", "Gemini API key", "secret", "model", "Lấy ở aistudio.google.com/apikey"),
+    ("HUB_MODELS", "Pool model (thứ tự thử)", "text", "model", "Cách nhau bằng dấu phẩy; model đầu được thử trước"),
+    ("HUB_MODEL_CHAT", "Model cho Chat", "model", "model", "Trống = dùng pool"),
+    ("HUB_MODEL_QA", "Model cho QA", "model", "model", "Trống = dùng pool"),
+    ("HUB_MODEL_SUPERVISOR", "Model định tuyến", "model", "model", "Trống = dùng pool"),
+    ("HUB_MODEL_CODE", "Model Code Agent", "model", "model", "Trống = dùng pool"),
+    ("HUB_MODEL_CODE_STRONG", "Model Code Agent (mạnh)", "model", "model", "Dùng khi sửa lỗi lần 2, refactor, dự án mới"),
+    ("HUB_MODEL_RESEARCH", "Model Research", "model", "model", "Trống = dùng pool"),
+    ("HUB_LIMITS", "Giới hạn free tier", "text", "model", "model:15rpm,250000tpm,1000rpd;model2:..."),
+    ("HUB_LLM_CACHE", "Dùng lại câu trả lời giống hệt (cache)", "bool", "model", ""),
+    ("HUB_KEYWORD_ROUTER", "Định tuyến bằng từ khoá (tiết kiệm request)", "bool", "model", ""),
+    ("HUB_WORKSPACE_ROOTS", "Workspace (CLI/Telegram)", "list", "workspace",
+     "Thư mục agent được làm việc, cách nhau bằng ; — VS Code dùng các folder đang mở"),
+    ("HUB_PROJECT_SCAN_DEPTH", "Độ sâu tìm dự án", "int", "workspace", "Mặc định 4"),
+    ("HUB_CHECKPOINT", "Lưu câu hỏi đang chờ", "select:sqlite|memory", "workspace", "sqlite = còn sau khi khởi động lại"),
+    ("HUB_REDACT", "Che dữ liệu nhạy cảm trước khi gửi", "bool", "privacy", "Không nên tắt"),
+    ("HUB_REDACT_EMAIL", "Che email", "bool", "privacy", ""),
+    ("HUB_REDACT_PHONE", "Che số điện thoại", "bool", "privacy", ""),
+    ("HUB_REDACT_ENTROPY", "Che chuỗi ngẫu nhiên dài (có thể là secret)", "bool", "privacy", ""),
+    ("HUB_REDACT_TERMS", "Từ riêng cần che", "text", "privacy", "Tên công ty/khách hàng…, cách nhau bằng ; hoặc ,"),
+    ("HUB_PRIVATE_GLOBS", "File không bao giờ đọc/gửi", "text", "privacy", "Glob, cách nhau bằng ;"),
+    ("HUB_EGRESS_LOG", "Ghi nhật ký dữ liệu gửi đi", "bool", "privacy", ""),
+    ("HUB_EGRESS_LOG_FULL", "Lưu cả nội dung prompt (đã che) vào nhật ký", "bool", "privacy", ""),
+    ("HUB_RESEARCH_LLM", "Research dùng Gemini", "bool", "research", "Tắt = chỉ Python, không cần key"),
+    ("HUB_RESEARCH_LANGUAGE", "Ngôn ngữ research", "text", "research", "vd vi"),
+    ("HUB_RESEARCH_REGION", "Khu vực research", "text", "research", "vd vn-vi"),
+    ("HUB_RESEARCH_TOP_ITEMS", "Số tin trong bản tin", "int", "research", ""),
+    ("HUB_IMAGES", "Cho phép gửi ảnh", "bool", "media", ""),
+    ("HUB_IMAGE_MAX_MB", "Dung lượng ảnh tối đa (MB)", "int", "media", ""),
+    ("HUB_DOC_MAX_MB", "Dung lượng tài liệu tối đa (MB)", "int", "media", ""),
+    ("HUB_TELEGRAM_BOT_TOKEN", "Telegram bot token", "secret", "telegram", "Từ @BotFather"),
+    ("HUB_TELEGRAM_ALLOWED_USER_ID", "Telegram user id được dùng bot", "text", "telegram", "Chỉ tài khoản này dùng được bot"),
+]
+ENV_SECTIONS = {"model": "Model & API", "workspace": "Workspace", "privacy": "Quyền riêng tư", "research": "Research",
+                "media": "Ảnh & tài liệu", "telegram": "Telegram"}
+_ENV_KEYS = {f[0]: f for f in ENV_FIELDS}
+_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+
+
+# --------------------------------------------------------------------------- .env
+def env_path() -> Path:
+    """The .env this process loaded (VS Code starts the backend in the hub folder)."""
+    for candidate in (Path.cwd() / ".env", HUB_DIR / ".env"):
+        if candidate.is_file():
+            return candidate
+    return Path.cwd() / ".env"
+
+
+def _read_env_file(path: Path) -> dict[str, str]:
+    from dotenv import dotenv_values
+    try:
+        return {k: v or "" for k, v in dotenv_values(path).items()} if path.is_file() else {}
+    except OSError:
+        return {}
+
+
+def _mask(value: str) -> str:
+    return f"••••{value[-4:]}" if len(value) >= 8 else "••••"
+
+
+def env_fields() -> list[dict]:
+    values = _read_env_file(env_path())
+    out = []
+    for key, label, kind, section, help_text in ENV_FIELDS:
+        raw = values.get(key, "")
+        item = {"key": key, "label": label, "type": kind, "section": section, "help": help_text,
+                "in_file": key in values}
+        if kind == "secret":
+            effective = raw or os.getenv(key, "")
+            item.update(value="", set=bool(effective), hint=_mask(effective) if effective else "")
+        else:
+            item["value"] = raw
+            effective = os.getenv(key)
+            if effective is not None and effective != raw:
+                item["effective"] = effective         # e.g. HUB_WORKSPACE_ROOTS set by VS Code
+        out.append(item)
+    return out
+
+
+def _validate_env(key: str, value: str) -> str:
+    kind = _ENV_KEYS[key][2]
+    value = str(value if value is not None else "").strip()
+    if "\n" in value or "\r" in value:
+        raise ValueError(f"{key}: không được xuống dòng")
+    if not value:
+        return ""
+    if kind == "bool":
+        lowered = value.casefold()
+        if lowered in {"true", "1", "yes", "on"}:
+            return "true"
+        if lowered in {"false", "0", "no", "off"}:
+            return "false"
+        raise ValueError(f"{key}: phải là true/false")
+    if kind == "int":
+        if not re.fullmatch(r"\d{1,7}", value):
+            raise ValueError(f"{key}: phải là số nguyên dương")
+        return value
+    if kind.startswith("select:"):
+        options = kind.split(":", 1)[1].split("|")
+        if value not in options:
+            raise ValueError(f"{key}: phải là một trong {', '.join(options)}")
+    if kind in {"model", "text"} and key.startswith("HUB_MODEL_") and not re.fullmatch(r"[\w.\-]+", value):
+        raise ValueError(f"{key}: tên model không hợp lệ")
+    if kind == "list":
+        parts = [p.strip().strip('"') for p in value.split(";") if p.strip()]
+        missing = [p for p in parts if not Path(p).expanduser().is_dir()]
+        if missing:
+            raise ValueError(f"{key}: không tìm thấy thư mục {', '.join(missing)}")
+        return ";".join(parts)
+    return value
+
+
+def _quote(value: str) -> str:
+    if value == "" or re.fullmatch(r"[\w.,:;/\\@%+=\-]+", value):
+        return value
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def save_env(changes: dict[str, str | None]) -> dict:
+    """Update only the given keys. None/"" removes a key (default applies); an empty secret means unchanged."""
+    clean: dict[str, str] = {}
+    for key, value in changes.items():
+        if key not in _ENV_KEYS:
+            raise ValueError(f"{key}: không chỉnh được từ trang cài đặt")
+        if _ENV_KEYS[key][2] == "secret" and not str(value or "").strip():
+            continue
+        clean[key] = _validate_env(key, value)
+    if not clean:
+        return {"changed": [], "path": str(env_path())}
+    path = env_path()
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    if path.is_file():
+        shutil.copy2(path, path.with_name(".env.bak"))
+    done: set[str] = set()
+    out: list[str] = []
+    for line in lines:
+        match = _LINE.match(line)
+        key = match.group(1) if match else None
+        if key in clean:
+            if key in done:
+                continue                            # duplicate definition: keep only the updated one
+            done.add(key)
+            if clean[key]:
+                out.append(f"{key}={_quote(clean[key])}")
+            continue
+        out.append(line)
+    for key, value in clean.items():
+        if key not in done and value:
+            out.append(f"{key}={_quote(value)}")
+    tmp = path.with_name(".env.tmp")
+    tmp.write_text("\n".join(out).rstrip("\n") + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    for key, value in clean.items():                # this process too (the UI restarts the backend anyway)
+        if value:
+            os.environ[key] = value
+        else:
+            os.environ.pop(key, None)
+    return {"changed": sorted(clean), "path": str(path), "restart": True}
+
+
+# --------------------------------------------------------------------------- code agent
+def code_settings() -> dict:
+    from .agents.code.settings import BOOL_FIELDS, INT_BOUNDS, MODEL_STRATEGIES, load_settings_checked, settings_path
+    settings, warnings = load_settings_checked()
+    items = []
+    for f in fields(settings):
+        item = {"key": f.name, "value": getattr(settings, f.name)}
+        if f.name in INT_BOUNDS:
+            item.update(type="int", min=INT_BOUNDS[f.name][0], max=INT_BOUNDS[f.name][1])
+        elif f.name in BOOL_FIELDS:
+            item["type"] = "bool"
+        elif f.name == "model_strategy":
+            item.update(type="select", options=list(MODEL_STRATEGIES))
+        elif f.name == "approval_mode":
+            item.update(type="readonly", help="`auto` chỉ bật được bằng cách sửa tay file JSON")
+        else:
+            item["type"] = "text"
+        items.append(item)
+    return {"fields": items, "path": str(settings_path()), "warnings": warnings}
+
+
+def save_code_settings(values: dict) -> dict:
+    from .agents.code.settings import _coerce, load_settings, save_settings
+    current = asdict(load_settings())
+    for key, value in values.items():
+        if key not in current:
+            raise ValueError(f"{key}: không có khoá này")
+        if key == "approval_mode":
+            continue                                    # never from the UI (same rule as /code config)
+        current[key] = _coerce(key, value)
+    from .agents.code.settings import CodeSettings
+    path = save_settings(CodeSettings(**current))
+    return {"path": str(path), "changed": sorted(values)}
+
+
+# --------------------------------------------------------------------------- overview
+def _version() -> str:
+    try:
+        text = (HUB_DIR / "pyproject.toml").read_text(encoding="utf-8")
+        match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
+        return match.group(1) if match else "?"
+    except OSError:
+        return "?"
+
+
+def _has(module: str) -> bool:
+    try:
+        return importlib.util.find_spec(module) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def overview() -> dict:
+    from .agents.qa.project import registered_roots, workspace_roots
+    from .config import MODEL_POOL
+    from .memory.store import data_dir
+    from .registry import AGENTS
+    agents = []
+    for agent in AGENTS:
+        preferred = os.getenv(f"HUB_MODEL_{agent.name.upper()}", "").strip()
+        agents.append({"name": agent.name, "description": agent.description.split(":", 1)[0],
+                       "model": preferred or (MODEL_POOL[0] if MODEL_POOL else "?"), "pinned": bool(preferred)})
+    extras = {"telegram": "telegram", "mcp (server hub-mcp)": "mcp",
+              "research": "ddgs", "pdf": "pypdf", "docx": "docx", "tokens": "tiktoken"}
+    return {
+        "version": _version(), "python": sys.executable, "python_version": sys.version.split()[0],
+        "hub_dir": str(HUB_DIR), "env_file": str(env_path()), "env_exists": env_path().is_file(),
+        "data_dir": str(data_dir()), "workspaces": [str(p) for p in workspace_roots()],
+        "created_projects": registered_roots(), "models": MODEL_POOL, "agents": agents,
+        "api_key": bool(os.getenv("GOOGLE_API_KEY")), "telegram": bool(os.getenv("HUB_TELEGRAM_BOT_TOKEN")),
+        "packages": {label: _has(module) for label, module in extras.items()},
+        "user_memory": str(data_dir() / "user_memory.md"),
+    }
+
+
+def remove_created_project(path: str) -> dict:
+    """Forget a project the Code Agent created (the folder itself is not touched)."""
+    from .agents.qa.project import _registry_path, registered_roots
+    import json
+    roots = [r for r in registered_roots() if r.casefold() != str(path).casefold()]
+    _registry_path().write_text(json.dumps({"roots": roots}, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"created_projects": roots}
+
+
+# --------------------------------------------------------------------------- mcp
+def mcp_state() -> dict:
+    from .tools.mcp import load_mcp_servers, mcp_config_path
+    python = sys.executable.replace("\\", "/")
+    hub = str(HUB_DIR).replace("\\", "/")
+    from .tools.mcp_client import _read_cache, config_hash
+    cache = _read_cache()
+    servers = load_mcp_servers()
+    for name, entry in servers.items():
+        cached = cache.get(name) or {}
+        fresh = cached.get("hash") == config_hash(entry)
+        entry["tools"] = [t["name"] for t in cached.get("tools") or []] if fresh else None   # None: not listed yet
+    return {
+        "servers": servers, "path": str(mcp_config_path()), "server_ready": _has("mcp"),
+        "install": f'"{python}" -m pip install -e "{hub}[mcp]"',
+        "as_server": {
+            "claude_code": f'claude mcp add agent-hub -- "{python}" -m hub.mcp_server',
+            "json": {"mcpServers": {"agent-hub": {"command": python, "args": ["-m", "hub.mcp_server"], "cwd": hub}}},
+        },
+        "imports": [name for name, path in _import_sources().items() if path.is_file()],
+    }
+
+
+def save_mcp_server(name: str, entry: dict, old_name: str = "") -> dict:
+    from .tools.mcp import load_mcp_servers, save_mcp_servers
+    servers = {k: v for k, v in load_mcp_servers().items() if v.get("source") != "env"}
+    if "allowed_tools" not in entry and (old_name or name) in servers:      # the form does not edit this list
+        entry = {**entry, "allowed_tools": servers[old_name or name].get("allowed_tools") or []}
+    if old_name and old_name != name:
+        servers.pop(old_name, None)
+    servers[name] = entry
+    save_mcp_servers(servers)
+    return mcp_state()
+
+
+def delete_mcp_server(name: str) -> dict:
+    from .tools.mcp import load_mcp_servers, save_mcp_servers
+    servers = {k: v for k, v in load_mcp_servers().items() if v.get("source") != "env" and k != name}
+    save_mcp_servers(servers)
+    return mcp_state()
+
+
+def test_mcp_server(name: str = "", entry: dict | None = None) -> dict:
+    from .tools.mcp import _clean, load_mcp_servers
+    from .tools.mcp_client import remember_tools
+    from .tools.mcp_probe import probe
+    saved = entry is None
+    if saved:
+        entry = load_mcp_servers().get(name)
+        if entry is None:
+            return {"ok": False, "error": f"Không có server {name}", "tools": []}
+    else:
+        entry = _clean(name or "test", entry)
+    result = probe(entry)
+    if saved and result["ok"]:                   # agents see this tool list (no server start to build a prompt)
+        remember_tools(name, entry, result.get("full_tools") or [])
+    result.pop("full_tools", None)
+    return result
+
+
+def _import_sources() -> dict[str, Path]:
+    appdata = Path(os.getenv("APPDATA", Path.home() / "AppData" / "Roaming"))
+    return {"Claude Desktop": appdata / "Claude" / "claude_desktop_config.json",
+            "Cursor": Path.home() / ".cursor" / "mcp.json"}
+
+
+def import_mcp(source: str) -> dict:
+    """Copy servers from another app's MCP config (only names the hub does not have yet)."""
+    import json
+    from .tools.mcp import load_mcp_servers, save_mcp_servers
+    path = _import_sources().get(source)
+    if path is None or not path.is_file():
+        raise ValueError(f"Không tìm thấy cấu hình MCP của {source}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    servers = {k: v for k, v in load_mcp_servers().items() if v.get("source") != "env"}
+    added = []
+    for name, raw in (data.get("mcpServers") or {}).items():
+        if name in servers or name == "agent-hub":
+            continue
+        servers[name] = {**raw, "enabled": False}      # imported disabled: the user turns them on
+        added.append(name)
+    save_mcp_servers(servers)
+    return {**mcp_state(), "added": added}
+
+
+# --------------------------------------------------------------------------- reports
+def report(name: str) -> str:
+    if name == "usage":
+        from .usage import usage_report
+        return usage_report()
+    if name == "privacy":
+        from .usage import privacy_report
+        return privacy_report()
+    if name == "doctor":
+        from .doctor import run_doctor
+        return run_doctor()
+    raise ValueError(f"Không có báo cáo {name}")
+
+
+def get_all() -> dict:
+    return {"overview": overview(), "env": env_fields(), "env_sections": ENV_SECTIONS, "code": code_settings(),
+            "mcp": mcp_state()}
+
+
+def handle(method: str, params: dict) -> dict:
+    """Dispatch of the `settings.*` protocol methods."""
+    if method == "settings.get":
+        return get_all()
+    if method == "settings.saveEnv":
+        return save_env(params.get("values") or {})
+    if method == "settings.saveCode":
+        save_code_settings(params.get("values") or {})
+        return {"code": code_settings()}
+    if method == "settings.report":
+        return {"text": report(str(params.get("name") or ""))}
+    if method == "settings.mcpSave":
+        return {"mcp": save_mcp_server(str(params.get("name") or ""), params.get("entry") or {},
+                                       str(params.get("old_name") or ""))}
+    if method == "settings.mcpDelete":
+        return {"mcp": delete_mcp_server(str(params.get("name") or ""))}
+    if method == "settings.mcpTest":
+        test = test_mcp_server(str(params.get("name") or ""), params.get("entry"))
+        return {"test": test, "mcp": mcp_state()}
+    if method == "settings.mcpImport":
+        return {"mcp": import_mcp(str(params.get("source") or ""))}
+    if method == "settings.forgetProject":
+        return {"overview": {**overview(), **remove_created_project(str(params.get("path") or ""))}}
+    raise ValueError(f"Không có lệnh {method}")

@@ -34,6 +34,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
     private readonly context: vscode.ExtensionContext,
     private readonly backend: Backend,
     private readonly diff: DiffReview,
+    private readonly openSettings: () => void = () => undefined,
   ) {
     const update = () => this.postActiveFile();
     this.listeners.push(
@@ -75,6 +76,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
         return this.showDiff();
       case "newChat":
         return this.newChat();
+      case "openSettings":
+        return this.openSettings();
       case "cancel":
         if (this.busy) this.backend.stop();
         return;
@@ -118,7 +121,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
     if (question) {
       // "y" to a patch goes through answer() (unsaved-file checks). Anything else is sent as a message:
       // the backend treats a short reply as the answer and a new request as "skip the question".
-      if ((question.kind === "approval" || question.kind === "command") && !attachments.length && /^(y|yes|có|ok)$/i.test(text.trim())) {
+      if ((question.kind === "approval" || question.kind === "command" || question.kind === "tool") && !attachments.length && /^(y|yes|có|ok)$/i.test(text.trim())) {
         return this.answer(text);
       }
       this.question = undefined;
@@ -351,6 +354,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 function approvalLabel(question: QuestionEvent, text: string): string {
   const t = text.trim().toLowerCase();
   if (question.kind === "command") return /^(y|yes|có|ok)$/.test(t) ? "▶ Cho phép chạy lệnh" : "Bỏ qua lệnh";
+  if (question.kind === "tool") return /^(y|yes|có|ok)$/.test(t) ? "▶ Cho phép dùng tool" : t === "a" ? "✓ Luôn cho phép tool này" : "Bỏ qua tool";
   if (question.kind !== "approval") return text;
   if (/^(y|yes|có|ok)$/.test(t)) return "✓ Chấp nhận";
   if (/^diff/.test(t)) return text;

@@ -30,7 +30,7 @@ from .memory import MemoryStore
 from .memory.store import recall_report
 from .skills import SkillRegistry
 from .tools.builtin import register_builtin_tools
-from .tools.mcp import load_mcp_tools
+from .tools.mcp import has_mcp_servers, load_mcp_tools
 from .usage import privacy_report, usage_report
 
 
@@ -479,7 +479,7 @@ def main():
     names = [a.name for a in AGENTS]
     store = MemoryStore()
     registry = register_builtin_tools()
-    if __import__("os").getenv("HUB_MCP_SERVERS", "").strip():
+    if has_mcp_servers():
         import asyncio
         try:
             asyncio.run(load_mcp_tools(registry))

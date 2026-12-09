@@ -61,7 +61,7 @@ Các extra (cài thêm khi cần):
 | `images` | `/paste` ảnh từ clipboard và thu nhỏ ảnh lớn (`pillow`); ảnh PNG/JPG/WebP kéo vào terminal vẫn dùng được khi thiếu extra này |
 | `dev` | `pytest` |
 | `tokens` | Đếm token chính xác (`tiktoken`); mặc định ước lượng chars/4 |
-| `mcp` | MCP: dùng tool MCP bên ngoài (`langchain-mcp-adapters`) và chạy Agent Hub làm MCP server `hub-mcp` (`mcp`) |
+| `mcp` | Chạy Agent Hub làm MCP server `hub-mcp` (`mcp`). Dùng tool của MCP server khác thì **không** cần gói này |
 
 Điền `GOOGLE_API_KEY` trong `.env` nếu dùng QA, Supervisor hoặc Code Agent. Research Agent dùng Gemini cho planner/summarizer; đặt `HUB_RESEARCH_LLM=false` để chạy hoàn toàn bằng Python mà không cần API key.
 
@@ -195,7 +195,7 @@ Extension trong `vscode-extension/` đưa hub vào VS Code: khung chat ở thanh
 cd D:\Trietdeptrai\agent-hub\vscode-extension
 npm install
 npm run package
-code --install-extension agent-hub-vscode-0.2.0.vsix --force
+code --install-extension agent-hub-vscode-0.3.0.vsix --force
 ```
 
 Rồi trong VS Code Settings (JSON) đặt Python đã cài agent-hub và thư mục chứa `.env`:
@@ -215,6 +215,25 @@ Rồi trong VS Code Settings (JSON) đặt Python đã cài agent-hub và thư m
 - Trước khi áp dụng, extension cảnh báo nếu file có thay đổi chưa lưu hoặc đã đổi từ lúc agent đọc.
 - Nút **+** trên khung chat mở cuộc trò chuyện mới. Lịch sử và câu hỏi đang chờ được giữ khi đóng/mở lại VS Code.
 - Log backend: lệnh **Agent Hub: Mở log**.
+
+**Trang Cài đặt**: bấm biểu tượng ⚙ trên khung chat, gõ `/settings`, hoặc chạy lệnh **Agent Hub: Cài đặt**. Trang này có:
+- **Tổng quan**: phiên bản, Python, đường dẫn `.env` và thư mục dữ liệu, agent nào dùng model nào, gói tuỳ chọn đã cài chưa.
+- **Model & API, Workspace, Quyền riêng tư, Research, Ảnh & tài liệu, Telegram**: sửa các khoá trong `.env`.
+  - Secret (API key, token) không bao giờ hiện ra, chỉ hiện "Đã đặt (••••1234)". Để trống ô secret là giữ nguyên giá trị cũ.
+  - Mỗi lần lưu, bản cũ được giữ ở `.env.bak`, rồi backend tự khởi động lại.
+  - Bot Telegram chạy riêng, nên phải khởi động lại bot thì mới nhận cài đặt mới.
+- **Code Agent**: số vòng, giới hạn request, tự chạy kiểm tra… (giống `/code config`). Chế độ `auto` vẫn chỉ bật được bằng cách sửa tay file JSON.
+- **MCP**:
+  - Thêm, sửa, bật/tắt, xoá các MCP server mà hub kết nối tới: lệnh chạy local (stdio) hoặc URL (HTTP).
+  - **Agent Chat tự dùng tool của các server đang bật** khi câu hỏi cần, vd "xem issue mới trên github", "dùng tool calc tính…".
+    - Trước mỗi lần gọi, agent hỏi **Cho phép / Luôn cho phép / Bỏ qua**, hiện rõ tool và tham số.
+    - "Luôn cho phép" chỉ áp dụng cho đúng tool đó. Muốn bỏ thì bấm "Hỏi lại trước khi gọi" ở trang MCP.
+    - Mỗi câu hỏi gọi tối đa 3 vòng tool. Kết quả tool được gửi cho Gemini dưới dạng dữ liệu, qua gateway như mọi prompt (có che dữ liệu nhạy cảm và ghi nhật ký gửi đi).
+    - Câu nhắc tên server (vd "github") hoặc chữ "mcp" được chuyển thẳng cho agent Chat. CLI và Telegram cũng hỏi như vậy (Telegram có nút).
+  - **Kiểm tra kết nối** liệt kê tool của server, không cần cài thêm gói.
+  - Nhập server từ Claude Desktop hoặc Cursor. Server được nhập vào ở trạng thái tắt.
+  - Lệnh và cấu hình JSON để dùng chính Agent Hub làm MCP server.
+- **Lượng dùng & kiểm tra**: `/usage`, `/privacy`, `/doctor`.
 
 **Cách hoạt động**: extension chạy `python -m hub.interfaces.vscode.server` (`hub-serve`), nói chuyện bằng JSON lines qua stdin/stdout. Workspace folder đang mở được đặt làm `HUB_WORKSPACE_ROOTS`, nên Code Agent chỉ sửa trong các thư mục đó (thêm thư mục khác bằng `agentHub.extraWorkspaceRoots`). Mọi request Gemini vẫn đi qua gateway như CLI. VS Code chỉ dùng chế độ duyệt: nếu Code Agent đang ở `approval_mode=auto`, backend từ chối thay vì sửa file mà không cho xem diff.
 
@@ -522,7 +541,7 @@ HUB_PROJECT_SCAN_DEPTH=4
 - **MemoryStore:** SQLite conversation history có chỉ mục FTS5 (không dấu; dùng LIKE nếu SQLite không có FTS5), cùng user/project Markdown memory.
 - **SkillRegistry:** nạp `SKILL.md`.
 - **ToolRegistry:** shared tools; tool có side effect yêu cầu xác nhận.
-- **MCP:** client tùy chọn (`HUB_MCP_SERVERS`) và server `hub-mcp` (xem [MCP server](#mcp-server-dùng-agent-hub-từ-claude-code-claude-desktop-cursor)).
+- **MCP:** client tùy chọn (`<HUB_DATA_DIR>/mcp.json`, sửa ở trang Cài đặt của VS Code; vẫn đọc `HUB_MCP_SERVERS`) và server `hub-mcp` (xem [MCP server](#mcp-server-dùng-agent-hub-từ-claude-code-claude-desktop-cursor)).
 
 ## Tests
 
