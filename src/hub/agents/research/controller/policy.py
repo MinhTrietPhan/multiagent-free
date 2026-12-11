@@ -1,8 +1,9 @@
 """Deterministic research policy: when to keep going and when to stop.
 
-The LLM only plans the queries (see ``planner.py``); every loop decision here is
-plain Python with hard budgets, so research can never run away and the choice is
-reproducible in tests.
+The reader LLM (``reader.py``) can end research early ("the question is answered") or
+ask for more searches and links; these rules are the floor under it. They decide alone
+when the LLM is off or failed, and the hard budgets (rounds, pages, deadline) always apply,
+so research can never run away.
 """
 from __future__ import annotations
 
@@ -54,10 +55,19 @@ def min_items(state: ResearchState) -> int:
         return 5
 
 
+ANSWER_MIN_PAGES = 3
+
+
 def evidence_sufficient(state: ResearchState) -> tuple[bool, str]:
-    """Intent-aware stop rule: a digest needs breadth, a verify needs independence."""
+    """Intent-aware stop rule: a digest needs breadth, a verify needs independence,
+    an answer needs a few good pages from more than one site."""
     usable = usable_articles(state)
     if not usable:
+        return False, ""
+    if state.intent == "answer":
+        domains = {article.source for article in usable if article.source}
+        if len(usable) >= ANSWER_MIN_PAGES and len(domains) >= 2:
+            return True, f"đủ {len(usable)} trang liên quan từ {len(domains)} nguồn"
         return False, ""
     if state.intent == "verify":
         story = best_story(state)
@@ -110,6 +120,9 @@ def finalize_evidence(state: ResearchState, reason: str = "") -> None:
         if state.intent == "verify":
             sources = independent_source_count(best_story(state))
             state.evidence_level = "corroborated" if sources >= 2 else "single_source"
+        elif state.intent == "answer":
+            domains = {article.source for article in usable if article.source}
+            state.evidence_level = "corroborated" if len(domains) >= 2 else "single_source"
         else:
             # Digest quality is breadth of corroborated stories, not the top one.
             state.evidence_level = "corroborated" if corroborated >= 2 else "single_source"

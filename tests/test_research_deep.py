@@ -92,9 +92,13 @@ def test_deep_answer_citations_follow_report_numbering():
     items, _ = summarizer.summarize("marker", articles, deep=True)
 
     assert '"answer"' in llm.prompts[0]
-    assert summarizer.answer == "Ý chính từ bài thứ hai [1] và bài đầu [2]. Bài ba [news2.com] bị loại."
+    # A page the answer cites is always listed (even if the model also "dropped" it), so [3] leads somewhere.
+    assert summarizer.answer == "Ý chính từ bài thứ hai [1] và bài đầu [2]. Bài ba [3] bị loại."
     assert items[0].url == articles[1].url
-    # Non-deep calls never keep a stale answer.
+    assert [item.url for item in items][2] == articles[2].url
+    assert all(entry["url"] != articles[2].url for entry in _)
+    # A later call never keeps a stale answer.
+    llm.payload = json.dumps({"items": [{"i": 1, "summary": LONG}]})
     summarizer.summarize("marker", articles)
     assert summarizer.answer == ""
 
@@ -158,17 +162,15 @@ def test_split_deep_prefix():
 
 
 class DeepPlanner:
-    def __init__(self):
+    def __init__(self, intent="digest"):
         self.forced = None
-        self.gap_calls = []
+        self.histories = []
+        self.intent = intent
 
-    def plan(self, query, force_llm=False):
+    def plan(self, query, force_llm=False, history=""):
         self.forced = force_llm
-        return ResearchPlan(queries=["xe điện"], intent="digest", origin="llm")
-
-    def gap_queries(self, query, findings, tried, max_queries=2):
-        self.gap_calls.append((query, list(findings), list(tried)))
-        return ["giá pin xe điện"]
+        self.histories.append(history)
+        return ResearchPlan(queries=["xe điện"], intent=self.intent, origin="llm")
 
 
 class Searcher:
@@ -184,39 +186,86 @@ class Searcher:
 
 
 def _fetch(url):
-    return f"Bài viết về xe điện tại {url}. " * 20, url, "2026-11-19T08:00:00+00:00"
+    links = [{"url": f"{url}/bao-cao-gia-pin-xe-dien.pdf", "text": "Báo cáo giá pin xe điện 2026"},
+             {"url": "https://ads.example/x", "text": "Mua ngay"}]
+    return f"Bài viết về xe điện tại {url}. " * 20, url, "2026-11-19T08:00:00+00:00", links
 
 
-def test_deep_run_forces_llm_plan_checks_gaps_and_reports_answer():
+class RoutedLLM:
+    """Answers reader prompts and summary prompts differently (they share one factory)."""
+
+    def __init__(self, reader_payloads, summary_payload):
+        self.reader_payloads = list(reader_payloads)
+        self.summary_payload = summary_payload
+        self.prompts = []
+
+    def invoke(self, prompt):
+        self.prompts.append(prompt)
+        if "nhà nghiên cứu đang đọc" in prompt:
+            payload = self.reader_payloads.pop(0) if self.reader_payloads else {"enough": True}
+            return SimpleNamespace(content=json.dumps(payload))
+        return SimpleNamespace(content=json.dumps(self.summary_payload))
+
+
+def test_deep_run_reads_takes_notes_follows_links_and_answers():
     planner = DeepPlanner()
     searcher = Searcher()
-
-    def factory(_agent):
-        return FakeLLM(json.dumps({"answer": "Xe điện rẻ dần nhờ giá pin giảm [1].",
-                                   "items": [{"i": 1, "summary": LONG}]}))
-
+    llm = RoutedLLM(
+        reader_payloads=[
+            {"notes": [{"n": 1, "fact": "Giá pin giảm 20% trong năm 2026"}, {"n": 99, "fact": "bịa ra"}],
+             "enough": False, "missing": "số liệu giá pin", "queries": ["giá pin xe điện"], "follow": ["L1"]},
+            {"notes": [], "enough": True},
+        ],
+        summary_payload={"answer": "Xe điện rẻ dần nhờ giá pin giảm [1].",
+                         "items": [{"i": 1, "summary": LONG}]})
     pipeline = ResearchPipeline(searcher=searcher, fetcher=_fetch, planner=planner,
-                                summarizer=ArticleSummarizer(llm_factory=factory, enabled=True))
+                                summarizer=ArticleSummarizer(llm_factory=lambda _agent: llm, enabled=True))
     pipeline.workers = 1
     pipeline.min_items = 2
-    state, items, dropped = pipeline.run("xe điện", deep=True)
+    state, items, dropped = pipeline.run("xe điện", deep=True, history="Hỏi: xe điện\nĐáp: ...")
 
-    assert planner.forced is True
-    assert len(planner.gap_calls) == 1
-    assert "giá pin xe điện" in searcher.calls            # gap query searched even after "enough" evidence
-    assert state.deep and state.gap_checked
-    assert state.llm_calls == 3                            # plan + gap + summary
+    assert planner.forced is True and planner.histories == ["Hỏi: xe điện\nĐáp: ..."]
+    assert state.deep and state.reflections == 2
+    assert [note.fact for note in state.notes] == ["Giá pin giảm 20% trong năm 2026"]   # [99] is not a page
+    assert any(article.via and article.url.endswith(".pdf") for article in state.articles)   # followed L1
+    assert "https://ads.example/x" not in {article.url for article in state.articles}
+    assert state.reader_done and "đủ" in state.stop_reason
+    assert state.llm_calls == 4                            # plan + 2 reads + answer
     assert state.max_search_rounds == pipeline.max_rounds + pipeline.deep_extra_rounds
+    summary_prompt = llm.prompts[-1]
+    assert "Giá pin giảm 20% trong năm 2026" in summary_prompt     # notes reach the final answer
     report = format_report(state, items, dropped)
-    assert "### Trả lời" in report and "giá pin giảm [1]" in report
-    assert "deep" in report and "3 lần gọi LLM" in report
+    assert "### Tổng quan" in report and "giá pin giảm [1]" in report
+    assert "deep" in report and "4 lần gọi LLM" in report and "mở 1 link nguồn" in report
 
 
-def test_normal_run_has_no_gap_check_and_no_answer():
+def test_reader_queries_are_searched_before_planned_fallbacks():
+    planner = DeepPlanner(intent="answer")
+    searcher = Searcher()
+    llm = RoutedLLM(
+        reader_payloads=[{"notes": [{"n": 1, "fact": "Pin LFP rẻ hơn NMC"}], "enough": False,
+                          "missing": "giá cụ thể", "queries": ["LFP battery price per kWh 2026"]},
+                         {"notes": [{"n": 4, "fact": "Giá pin LFP khoảng 60 USD/kWh"}], "enough": True}],
+        summary_payload={"answer": "Pin LFP khoảng 60 USD/kWh [2], rẻ hơn NMC [1].",
+                         "items": [{"i": 1, "summary": "Nguồn so sánh LFP và NMC."}]})
+    pipeline = ResearchPipeline(searcher=searcher, fetcher=_fetch, planner=planner,
+                                summarizer=ArticleSummarizer(llm_factory=lambda _agent: llm, enabled=True))
+    pipeline.workers = 1
+    state, items, dropped = pipeline.run("so sánh pin LFP và NMC xe điện")
+
+    assert searcher.calls[1] == "LFP battery price per kWh 2026"
+    assert state.intent == "answer" and state.reader_done
+    report = format_report(state, items, dropped)
+    assert "### Trả lời" in report and "### Nguồn" in report
+    assert "60 USD/kWh [" in report
+    assert len(items) == 2                                  # the cited page was added as a source
+
+
+def test_normal_digest_has_no_reading_step_and_no_answer_without_llm():
     planner = DeepPlanner()
     pipeline = ResearchPipeline(searcher=Searcher(), fetcher=_fetch, planner=planner,
                                 summarizer=ArticleSummarizer(enabled=False))
     pipeline.workers = 1
     state, items, dropped = pipeline.run("xe điện")
-    assert planner.forced is False and planner.gap_calls == []
+    assert planner.forced is False and state.reflections == 0
     assert state.answer == "" and "### Trả lời" not in format_report(state, items, dropped)

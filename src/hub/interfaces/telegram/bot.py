@@ -523,7 +523,7 @@ def main() -> None:
                       "/privacy — dữ liệu đã gửi lên LLM",
                       "/recall <từ khoá> — tìm lại hội thoại cũ (không gọi LLM)",
                       "/schedule HH:MM <lệnh> · list · del <id> — chạy lệnh mỗi ngày",
-                      "/research deep <câu hỏi> — research sâu (tối đa 3 lần gọi LLM)",
+                      "/research deep <câu hỏi> — research sâu (tối đa 6 lần gọi LLM)",
                       "Gửi link (https://…) — tóm tắt trang đó (1 lần gọi LLM)",
                       "Gửi file PDF/DOCX/TXT/MD/code — caption là câu hỏi (1 lần gọi LLM)",
                       "Gửi ảnh — caption là câu hỏi (1 lần gọi LLM); caption /code … hoặc /qa … để agent "

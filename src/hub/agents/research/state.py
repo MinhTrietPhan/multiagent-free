@@ -20,6 +20,15 @@ class Article:
     relevance_score: float = 0.0
     final_score: float = 0.0
     fetch_error: str | None = None
+    links: list[dict[str, str]] = field(default_factory=list)   # outgoing links {url, text} found on the page
+    via: str = ""                         # set when the page was reached by following a link from another page
+
+
+@dataclass
+class Note:
+    """One fact the reader extracted from a fetched page (``article`` = index in ``state.articles``)."""
+    fact: str
+    article: int
 
 
 @dataclass
@@ -27,7 +36,11 @@ class ResearchState:
     query: str
     plan: ResearchPlan | None = None
     intent: str = "digest"
-    terms: list[str] = field(default_factory=list)
+    question: str = ""                    # standalone question (follow-ups rewritten with the conversation)
+    history: str = ""                     # recent conversation, for the planner only
+    terms: list[str] = field(default_factory=list)          # ranking: question + planner keywords
+    core_terms: list[str] = field(default_factory=list)     # the user's own topic words (relevance gate)
+    extra_terms: list[str] = field(default_factory=list)    # planner keywords, e.g. the English names
     search_rounds: int = 0
     fetched_count: int = 0
     max_search_rounds: int = 3
@@ -36,6 +49,7 @@ class ResearchState:
     min_items: int = 5
     deadline_at: float = 0.0
     pending_urls: list[dict[str, str]] = field(default_factory=list)
+    follow_urls: list[dict[str, str]] = field(default_factory=list)   # links the reader chose to open next
     seen_urls: set[str] = field(default_factory=set)
     queries_tried: list[str] = field(default_factory=list)
     all_search_results: list[dict[str, str]] = field(default_factory=list)
@@ -49,21 +63,30 @@ class ResearchState:
     evidence_level: str = "insufficient"
     evidence_score: float = 0.0
     stop_reason: str = ""
-    deep: bool = False                    # /research deep: LLM plan + gap check + cited answer
+    deep: bool = False                    # /research deep: bigger budgets, more reflection rounds
     gap_checked: bool = False
     gap_queries: list[str] = field(default_factory=list)
-    answer: str = ""                      # deep mode synthesis, citations as [n] of the report items
+    notes: list[Note] = field(default_factory=list)
+    reflections: int = 0
+    max_reflections: int = 0
+    reader_done: bool = False             # the reader judged the question answered
+    missing: str = ""                     # what the reader said is still missing
+    read_upto: int = 0                    # articles[:read_upto] were already shown to the reader
+    answer: str = ""                      # cited synthesis, citations as [n] of the report items
     llm_calls: int = 0
 
     def compact(self) -> dict[str, Any]:
         """Small, log-friendly summary (no article bodies)."""
         return {
             "query": self.query[:300],
+            "question": self.question[:300],
             "intent": self.intent,
             "search_rounds": self.search_rounds,
             "fetched_count": self.fetched_count,
             "pending_count": len(self.pending_urls),
             "article_count": len(self.articles),
+            "notes": len(self.notes),
+            "reflections": self.reflections,
             "max_search_rounds": self.max_search_rounds,
             "max_pages": self.max_pages,
             "evidence_level": self.evidence_level,

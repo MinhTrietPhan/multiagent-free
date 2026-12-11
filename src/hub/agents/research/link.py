@@ -1,7 +1,7 @@
 """Summarize (or answer a question about) one web page the user pasted: 1 Gemini request.
 
 Python fetches the page with the research fetcher (public HTTP(S) only: localhost, private IPs
-and URLs with credentials are refused; pages are cached 24h), keeps the lead sentence plus the
+and URLs with credentials are refused; tables kept, PDFs read; pages are cached 24h), keeps the lead sentence plus the
 sentences that match the question (``HUB_LINK_CHARS``), and sends only that text and the domain,
 never the full URL. Without an LLM (``HUB_RESEARCH_LLM=false`` or an error) the first sentences
 are shown instead.
@@ -14,14 +14,14 @@ from urllib.parse import urlparse
 
 from ...model_router import get_llm
 from ...progress import report
-from .collectors.fetch import fetch_article_meta, validate_public_url
+from .collectors.fetch import fetch_page, validate_public_url
 from .controller.pipeline import CachedFetcher
 from .controller.planner import llm_enabled
 from .processors.synthesize import _text, first_sentences, key_sentences
 from .ranking.engine import query_terms
 
 URL_RE = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
-DEFAULT_LINK_CHARS = 6000
+DEFAULT_LINK_CHARS = 12000
 MIN_TEXT_CHARS = 200
 _TRAILING = ".,;:!?)]}>…”’\""
 
@@ -33,7 +33,7 @@ def find_url(text: str) -> str | None:
 
 def _link_chars() -> int:
     try:
-        return max(1500, min(20000, int(os.getenv("HUB_LINK_CHARS", str(DEFAULT_LINK_CHARS)))))
+        return max(1500, min(40000, int(os.getenv("HUB_LINK_CHARS", str(DEFAULT_LINK_CHARS)))))
     except ValueError:
         return DEFAULT_LINK_CHARS
 
@@ -67,7 +67,7 @@ def summarize_link(text: str, *, fetcher=None, llm_factory=None, enabled: bool |
         validator(url)
     except ValueError as exc:
         return f"Không mở link này: {exc}. Chỉ đọc được trang công khai (không localhost/mạng nội bộ)."
-    fetch = fetcher or CachedFetcher(fetch_article_meta, _cache_ttl())
+    fetch = fetcher or CachedFetcher(fetch_page, _cache_ttl())
     report(f"Tải trang {_domain(url)}…")
     try:
         result = fetch(url)

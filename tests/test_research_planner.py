@@ -38,9 +38,10 @@ def _planner(fake, enabled=True, mode="llm"):
 def test_valid_llm_json_is_validated_and_cleaned():
     fake = FakeLLM(
         '```json\n{"intent": "verify", "queries": ["OpenAI ra mắt GPT-6", '
-        '"GPT-6 xác nhận chính thức", "query 3", "query 4"], '
-        '"domains": ["vnexpress.net", "evil.example", "reuters.com"], '
-        '"recency_days": 99, "language": "vi"}\n```'
+        '"GPT-6 xác nhận chính thức", "query 3", "query 4", "query 5"], '
+        '"keywords": ["GPT-6", "OpenAI", "ra mắt", "launch"], '
+        '"domains": ["https://www.openai.com/blog", "not a domain", "reuters.com"], '
+        '"recency_days": 999, "language": "vi", "question": "OpenAI đã ra mắt GPT-6 chưa?"}\n```'
     )
     planner, seen = _planner(fake)
     plan = planner.plan("Có đúng OpenAI vừa ra mắt GPT-6 không?")
@@ -48,9 +49,11 @@ def test_valid_llm_json_is_validated_and_cleaned():
     assert seen == ["research"]
     assert plan.origin == "llm"
     assert plan.intent == "verify"
-    assert len(plan.queries) == 3
-    assert plan.domains == ["vnexpress.net", "reuters.com"]
-    assert plan.recency_days == 30          # clamped to 1-30
+    assert len(plan.queries) == 4
+    assert plan.domains == ["openai.com", "reuters.com"]
+    assert plan.recency_days == 365         # clamped to 0-365
+    assert plan.question == "OpenAI đã ra mắt GPT-6 chưa?"
+    assert "launch" in plan.keywords
     assert fake.prompts
 
 
@@ -113,7 +116,8 @@ def test_auto_mode_plans_simple_digest_without_llm():
     assert seen == [] and fake.prompts == []
     assert plan.origin == "python"
     assert plan.recency_days == 1
-    assert plan.queries[0] == "tin AI hôm nay"
+    assert plan.queries[0] == "AI"                    # the topic, not the "tin … hôm nay" wrapper
+    assert "tin AI hôm nay" in plan.queries
 
 
 def test_auto_mode_uses_llm_for_verify_and_long_questions():
@@ -150,14 +154,28 @@ def test_deterministic_intent_recency_and_mode(monkeypatch):
     assert planner_mode("llm") == "llm"
 
 
-def test_gap_queries_skip_already_tried_and_bad_json():
-    fake = FakeLLM('{"missing": "số liệu", "queries": ["xe điện Việt Nam", "giá pin xe điện 2026", "a"]}')
-    planner, seen = _planner(fake)
-    queries = planner.gap_queries("xe điện", ["vnexpress | VinFast | doanh số tăng"], ["xe điện Việt Nam"])
-    assert queries == ["giá pin xe điện 2026"]
-    assert "VinFast" in fake.prompts[0]
+def test_questions_that_are_not_news_get_the_answer_intent():
+    assert detect_intent("so sánh FastAPI và Django") == "answer"
+    assert detect_intent("cách cài CUDA trên Windows") == "answer"
+    assert detect_intent("thông tin về luật đất đai 2024") == "answer"     # "thông tin" is not news
+    assert detect_intent("giá vàng hôm nay") == "answer"                   # wants the price, not 5 stories
+    assert detect_intent("tin công nghệ hôm nay") == "digest"
+    assert detect_intent("bản tin AI tuần này") == "digest"
+    plan = fallback_plan("so sánh FastAPI và Django")
+    assert plan.intent == "answer" and plan.recency_days == 0           # knowledge has no time window
+    assert not any("mới nhất" in query for query in plan.queries)
+    assert fallback_plan("giá vàng hôm nay").recency_days == 1
 
-    broken, _ = _planner(FakeLLM("không phải JSON"))
-    assert broken.gap_queries("xe điện", [], ["xe điện"]) == []
-    off, seen_off = _planner(fake, enabled=False)
-    assert off.gap_queries("xe điện", [], []) == [] and seen_off == []
+
+def test_auto_mode_plans_questions_and_follow_ups_with_the_llm():
+    fake = FakeLLM('{"intent": "answer", "question": "giá iPhone 17 Pro tại Việt Nam", '
+                   '"queries": ["giá iPhone 17 Pro Việt Nam", "iPhone 17 Pro price Vietnam"]}')
+    planner, seen = _planner(fake, mode="auto")
+    plan = planner.plan("thế còn giá của nó?", history="Hỏi: iPhone 17 Pro có gì mới\nĐáp: ...")
+    assert seen == ["research"]
+    assert plan.question == "giá iPhone 17 Pro tại Việt Nam"
+    assert "iPhone 17 Pro có gì mới" in fake.prompts[0] and "<history>" in fake.prompts[0]
+
+    # A short news round-up without a reference to the conversation still costs nothing.
+    cheap, seen_cheap = _planner(FakeLLM("{}"), mode="auto")
+    assert cheap.plan("tin AI hôm nay", history="Hỏi: chào").origin == "python" and seen_cheap == []

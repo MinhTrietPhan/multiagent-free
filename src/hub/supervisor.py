@@ -206,7 +206,7 @@ def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
     def supervisor(state) -> dict:
         source, out = route(state)
         TRACKER.note_route(source, out["next"])
-        return {"handoff": "", "handoff_targets": [], **out}
+        return {"handoff": "", "handoff_task": "", "handoff_targets": [], **out}
 
     def route(state) -> tuple[str, dict]:
         """(how it was routed, state update); the source goes to the turns log (hub.usage.record_turn)."""

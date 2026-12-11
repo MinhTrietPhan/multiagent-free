@@ -103,3 +103,19 @@ def test_parse_handoff():
     assert parse_handoff("```handoff\ncode\n```", targets) == "code"
     assert parse_handoff('```handoff\n{"agent": "rm -rf"}\n```', targets) == ""
     assert parse_handoff("không có khối nào", targets) == ""
+
+
+def test_research_handoff_carries_a_standalone_task_for_one_turn():
+    llm = ScriptedLLM(['```handoff\n{"agent": "research", "task": "giá iPhone 17 Pro tại Việt Nam"}\n```'])
+    tasks = []
+
+    def research(state):
+        tasks.append(state.get("handoff_task"))
+        return {"messages": [AIMessage("research xong", name="research")]}
+
+    chat = AgentSpec("chat", "chat", build_chat_graph(llm_factory=lambda key: llm, tools_provider=lambda: {}))
+    app = build_hub([chat, AgentSpec("research", "research", research)], llm_factory=no_router,
+                    checkpointer=MemorySaver())
+    assert send(app, "thế còn giá của nó?").name == "research"
+    assert send(app, "research giá vàng", forced="research").name == "research"
+    assert tasks == ["giá iPhone 17 Pro tại Việt Nam", ""]      # the supervisor clears it every turn

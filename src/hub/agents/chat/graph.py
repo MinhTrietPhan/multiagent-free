@@ -10,7 +10,8 @@
 * Tool output goes back to Gemini marked as DATA (it passes the gateway like every prompt: redaction, egress log).
 * Handoff: when the supervisor sent an ambiguous message here (no routing request), the prompt lists the other
   agents. A reply that is only a ```handoff {"agent": "code"} block ends this node without an answer and the hub
-  runs that agent on the same message (see hub.graph). One handoff per turn.
+  runs that agent on the same message (see hub.graph). One handoff per turn. For research the block may also carry
+  "task": the question rewritten to stand alone (a follow-up such as "thế còn giá của nó?" names "nó").
 """
 from __future__ import annotations
 
@@ -37,7 +38,8 @@ _HANDOFF = re.compile(r"```handoff\s*(.*?)```", re.DOTALL)
 HANDOFF_AGENTS = {
     "qa": "đọc code của dự án đang mở để trả lời câu hỏi về chính dự án đó (hàm X làm gì, luồng Y chạy thế nào)",
     "code": "sửa/tạo/xoá file trong dự án, sửa lỗi, thêm tính năng, viết test, tạo dự án mới (người dùng duyệt diff)",
-    "research": "tra web: tin tức, giá cả, phiên bản mới nhất, kiểm chứng thông tin, đọc và tóm tắt một link",
+    "research": "tra web có nguồn: câu hỏi cần thông tin trên internet (giá, thông số, phiên bản, tài liệu, so sánh, "
+                "hướng dẫn mới), tin tức, kiểm chứng thông tin, đọc và tóm tắt một link",
     "search": "tìm hàm/class/chuỗi trong code của dự án",
     "context": "tạo PROJECT_CONTEXT.md mô tả dự án",
 }
@@ -64,7 +66,8 @@ của dự án, tra web…), đừng trả lời và đừng gợi ý gõ lệnh
 ```handoff
 {{"agent": "<tên agent>"}}
 ```
-Hệ thống sẽ chuyển nguyên tin nhắn cho agent đó. Agent có thể nhận việc:
+Hệ thống sẽ chuyển nguyên tin nhắn cho agent đó. Riêng research: thêm "task" là câu hỏi viết lại đầy đủ, tự hiểu được
+không cần hội thoại (vd {{"agent": "research", "task": "giá iPhone 17 Pro Max chính hãng tại Việt Nam"}}). Agent có thể nhận việc:
 {agents}
 Tự trả lời (KHÔNG chuyển) khi: trò chuyện, kiến thức/lập trình chung, code mẫu trong câu trả lời, hỏi về Agent Hub,
 hoặc cuộc trò chuyện đã đủ thông tin để trả lời."""
@@ -79,6 +82,7 @@ class ChatState(TypedDict, total=False):
     mcp_next: str               # approve | think | end (set by think)
     handoff_targets: list[str]  # from the supervisor: agents this turn may be handed to
     handoff: str                # set when the model handed the turn over
+    handoff_task: str           # optional standalone question for the agent that takes the turn
 
 
 def _schema_hint(schema: dict) -> str:
@@ -148,15 +152,23 @@ def render_handoff_agents(targets: list[str]) -> str:
 
 def parse_handoff(reply: str, targets: list[str]) -> str:
     """The agent named by a ```handoff block, if it is one of the allowed targets."""
+    return parse_handoff_block(reply, targets)[0]
+
+
+def parse_handoff_block(reply: str, targets: list[str]) -> tuple[str, str]:
+    """(agent, task) from a ```handoff block; agent is "" unless it is an allowed target."""
     match = _HANDOFF.search(reply or "")
     if not match:
-        return ""
+        return "", ""
     raw = match.group(1).strip()
+    task = ""
     try:
-        name = str((json.loads(raw) or {}).get("agent") or "")
+        data = json.loads(raw) or {}
+        name = str(data.get("agent") or "")
+        task = " ".join(str(data.get("task") or "").split())[:500]
     except (ValueError, AttributeError):
         name = raw.strip().strip('"{} ').removeprefix("agent:").strip(' "')
-    return name if name in targets else ""
+    return (name, task) if name in targets else ("", "")
 
 
 def _allowed(server: str, tool: str) -> bool:
@@ -178,7 +190,8 @@ def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, chec
             return call_tool(server, tool, arguments)
 
     def entry(state) -> dict:
-        return {"mcp_pending": [], "mcp_log": [], "mcp_round": 0, "mcp_decision": "", "mcp_next": "", "handoff": ""}
+        return {"mcp_pending": [], "mcp_log": [], "mcp_round": 0, "mcp_decision": "", "mcp_next": "", "handoff": "",
+                "handoff_task": ""}
 
     def think(state) -> dict:
         question = _last_user_text(state).strip()
@@ -201,13 +214,13 @@ def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, chec
             messages.append(HumanMessage(render_log(log) + note))
         report("Đang trả lời…" if not log else "Đang đọc kết quả tool…")
         reply = _text(llm_factory("chat").invoke(messages).content).strip()
-        target = parse_handoff(reply, targets) if targets else ""
+        target, task = parse_handoff_block(reply, targets) if targets else ("", "")
         if target:
             from ...model_router import TRACKER
             TRACKER.mark_routing()            # this request decided who answers: show it as routing in /usage
             TRACKER.handoff = target          # turns log: chat → target (hub.usage.record_turn)
             report(f"Chuyển sang agent {target}…")
-            return {"handoff": target, "mcp_pending": [], "mcp_next": "end"}
+            return {"handoff": target, "handoff_task": task, "mcp_pending": [], "mcp_next": "end"}
         reply = _HANDOFF.sub("", reply).strip()
         calls, problems = parse_calls(reply, tools) if tools else ([], [])
         if calls or (problems and rounds + 1 < MAX_ROUNDS):

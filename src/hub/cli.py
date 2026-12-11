@@ -373,7 +373,7 @@ def help_text() -> str:
     for a in AGENTS:
         lines.append(f"  /{a.name} <nội dung>   {a.description.split(':')[0]}")
     lines += ['Không có prefix -> Python định tuyến theo từ khoá; chỉ câu mơ hồ mới tốn 1 request LLM điều phối.',
-              '/research deep <câu hỏi> -> research sâu: kế hoạch LLM + tìm phần còn thiếu + câu trả lời có trích dẫn (≤3 request).',
+              '/research deep <câu hỏi> -> research sâu: thêm vòng tìm, trang đọc và bước đọc-ghi chú (≤6 request).',
               'Câu có link https://… -> tóm tắt/trả lời theo trang đó (1 request).',
               '/doc <đường dẫn> | <câu hỏi> -> hỏi file PDF/DOCX/TXT/MD/code hoặc ảnh (1 request; bỏ câu hỏi để tóm tắt).',
               'Ảnh: kéo file ảnh vào terminal, hoặc Win+Shift+S rồi /paste [câu hỏi] (1 request). '

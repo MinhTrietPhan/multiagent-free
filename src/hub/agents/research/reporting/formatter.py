@@ -1,7 +1,8 @@
 """Render the final research report.
 
-Reader-first: the question and the clean stories come first. Technical
-diagnostics (pages read, blocked sites, filtered items, queries) live in a
+Reader-first: the question, then the cited answer (questions and claims) or the overview and
+the clean stories (news). Sources are numbered so every [n] in the answer leads to a link.
+Technical diagnostics (pages read, blocked sites, filtered items, reading rounds) live in a
 compact footer, and extra detail only appears with ``HUB_RESEARCH_DEBUG=true``.
 
 The report is assembled from whole blocks and never cuts an article summary
@@ -16,7 +17,7 @@ from datetime import datetime, timezone
 from ..processors.synthesize import SummaryItem
 from ..state import ResearchState
 
-DEFAULT_REPORT_CHARS = 3500
+DEFAULT_REPORT_CHARS = 7000
 _DROP_LABELS = {
     "duplicate": "trùng lặp",
     "clickbait": "giật tít",
@@ -38,7 +39,7 @@ _FAILURE_LABELS = {
 
 def _report_chars() -> int:
     try:
-        return max(800, min(6000, int(os.getenv("HUB_RESEARCH_REPORT_CHARS",
+        return max(800, min(20000, int(os.getenv("HUB_RESEARCH_REPORT_CHARS",
                                                str(DEFAULT_REPORT_CHARS)))))
     except ValueError:
         return DEFAULT_REPORT_CHARS
@@ -135,6 +136,16 @@ def _item_block(index: int, state: ResearchState, item: SummaryItem) -> list[str
     return block
 
 
+def _source_block(index: int, state: ResearchState, item: SummaryItem) -> list[str]:
+    """Compact source entry under an answer: number, title, site, date, what it contributed."""
+    meta = " · ".join(part for part in (item.domain, _when(item.published_at)) if part)
+    block = [f"**[{index}] {item.headline}**" + (f" — *{meta}*" if meta else "")]
+    if item.summary:
+        block.append(item.summary)
+    block.append(item.url)
+    return block
+
+
 def _debug_block(state: ResearchState) -> list[str]:
     if not _debug():
         return []
@@ -147,6 +158,8 @@ def _debug_block(state: ResearchState) -> list[str]:
                      f"{', '.join(state.plan.domains) or 'không'}")
     if state.blocked_domains:
         lines.append(f"- Bỏ qua domain bị chặn: {', '.join(sorted(state.blocked_domains))}")
+    for action in [a for a in state.actions if a.startswith(("READ", "FOLLOW"))][:6]:
+        lines.append(f"- {action[:180]}")
     for warning in state.warnings[:6]:
         lines.append(f"- {warning[:180]}")
     return lines
@@ -163,6 +176,11 @@ def _footer(state: ResearchState, dropped: list[dict]) -> list[str]:
     stats = f"Đã đọc {state.fetched_count}/{state.max_pages} trang"
     if state.search_rounds:
         stats += f" · {state.search_rounds} vòng"
+    followed = sum(1 for article in state.articles if getattr(article, "via", ""))
+    if followed:
+        stats += f" · mở {followed} link nguồn"
+    if getattr(state, "notes", None):
+        stats += f" · {len(state.notes)} ghi chú"
     if getattr(state, "llm_calls", 0):
         stats += f" · {state.llm_calls} lần gọi LLM"
     if state.stop_reason:
@@ -174,37 +192,55 @@ def _footer(state: ResearchState, dropped: list[dict]) -> list[str]:
 def format_report(state: ResearchState, items: list[SummaryItem],
                   dropped: list[dict] | None = None) -> str:
     budget = _report_chars()
+    question_like = state.intent in {"answer", "verify"}
     target = state.min_items if state.intent == "digest" else None
     sources = sorted({item.domain for item in items if item.domain})
-    count = (f"{len(items)}/{target} tin" if target and len(items) < target
-             else f"{len(items)} tin")
+    unit = "nguồn" if question_like else "tin"
+    count = (f"{len(items)}/{target} {unit}" if target and len(items) < target
+             else f"{len(items)} {unit}")
 
-    header = [f"## 🔎 {state.query}", ""]
+    title = (getattr(state, "question", "") or state.query).strip()
+    header = [f"## 🔎 {title}", ""]
     if items:
-        context = f"*{count} · {len(sources)} nguồn*"
+        context = f"*{count} · {len(sources)} trang web*" if question_like else f"*{count} · {len(sources)} nguồn*"
         if state.search_rounds:
-            context = f"*{count} · {len(sources)} nguồn · {state.search_rounds} vòng*"
+            context = context[:-1] + f" · {state.search_rounds} vòng*"
         if getattr(state, "deep", False):
             context = context[:-1] + " · deep*"
         header += [context, ""]
     answer = (getattr(state, "answer", "") or "").strip()
     if answer:
-        # Deep mode: the direct, cited answer comes first; the items below are its sources.
-        header += ["### Trả lời", _clip_words(answer, max(400, budget // 3)), "", "### Nguồn chính", ""]
+        share = 0.75 if question_like else 0.35
+        heading = "### Trả lời" if question_like else "### Tổng quan"
+        listing = "### Nguồn" if question_like else "### Tin chính"
+        header += [heading, _clip_words(answer, max(400, int(budget * share))), "", listing, ""]
+    missing = (getattr(state, "missing", "") or "").strip()
 
     if not items:
-        header += [
-            "Chưa tìm được tin phù hợp để tóm tắt. Nguồn tìm thấy có thể bị chặn, "
-            "quá ngắn hoặc trùng nhau.",
-            "",
-            "Thử câu hỏi cụ thể hơn, ví dụ: **“AI ở Việt Nam tuần này”** hoặc "
-            "**“OpenAI ra mắt gì mới”**.",
-            "",
-        ]
+        if question_like:
+            header += [
+                "Chưa tìm được trang nào đủ liên quan để trả lời. Nguồn tìm thấy có thể bị chặn, "
+                "quá ngắn hoặc lạc đề.",
+                "",
+                "Thử nêu cụ thể hơn (tên sản phẩm, phiên bản, năm) hoặc dùng **/research deep …** "
+                "để tìm rộng hơn.",
+                "",
+            ]
+        else:
+            header += [
+                "Chưa tìm được tin phù hợp để tóm tắt. Nguồn tìm thấy có thể bị chặn, "
+                "quá ngắn hoặc trùng nhau.",
+                "",
+                "Thử câu hỏi cụ thể hơn, ví dụ: **“AI ở Việt Nam tuần này”** hoặc "
+                "**“OpenAI ra mắt gì mới”**.",
+                "",
+            ]
 
-    blocks = [_item_block(index, state, item)
-              for index, item in enumerate(items, 1)]
+    render_item = _source_block if (question_like and answer) else _item_block
+    blocks = [render_item(index, state, item) for index, item in enumerate(items, 1)]
     footer_lines = _footer(state, dropped or [])
+    if missing and not getattr(state, "reader_done", False) and question_like:
+        footer_lines.insert(0, f"Còn thiếu: {_clip_words(missing, 160)}")
     debug_lines = _debug_block(state)
 
     def render(selected: list[list[str]], omitted: int) -> str:
@@ -212,7 +248,7 @@ def format_report(state: ResearchState, items: list[SummaryItem],
         for block in selected:
             body += block + [""]
         if omitted:
-            body += [f"*… còn {omitted} tin chưa hiển thị.*", ""]
+            body += [f"*… còn {omitted} {unit} chưa hiển thị.*", ""]
         tail: list[str] = []
         if footer_lines:
             tail += ["---"] + [f"`{line}`" for line in footer_lines]

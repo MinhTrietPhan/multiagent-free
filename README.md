@@ -7,7 +7,7 @@ Agent Hub là nền tảng multi-agent chạy local bằng Python, LangGraph và
 | `qa` | Hỏi đáp, phân tích kiến trúc/source code | Gemini |
 | `search` | Tìm kiếm read-only trong source dự án | Python |
 | `context` | Tạo/cập nhật Project Context | Python |
-| `research` | Lập kế hoạch, search web, fetch/extract, dedup, kiểm chứng chéo, rank và tóm tắt | Gemini (1–2 request/lần; `deep` ≤3) + Python |
+| `research` | Trả lời câu hỏi bằng web (so sánh, giá, cách làm, tài liệu), tổng hợp tin, kiểm chứng: tìm, đọc, ghi chú, đi theo link, tìm tiếp phần còn thiếu, trả lời có trích dẫn | Gemini (tin tức 1, câu hỏi 3–4 request; `deep` ≤6) + Python |
 | `code` | Đọc, sửa và tạo source code trong dự án; xin phê duyệt trước khi ghi file; tự kiểm tra sau khi sửa | Gemini (thường 1–2 request/tác vụ) + Python |
 
 Dự án được tối ưu cho **Gemini API miễn phí**: ít request, ít token, và **không gửi dữ liệu nhạy cảm** lên Google. Xem [Gemini free tier: tiết kiệm và bảo mật](#gemini-free-tier-tiết-kiệm-và-bảo-mật) và [docs/OPTIMIZATION_PROPOSAL.md](docs/OPTIMIZATION_PROPOSAL.md).
@@ -24,11 +24,12 @@ Mọi request Gemini -> LLM Gateway (model_router.py)
   redact (privacy.py) -> cache -> rate limit -> gọi/failover -> ledger + egress log -> khôi phục placeholder
 
 Research Agent
-  -> Planner (Python cho câu digest ngắn; Gemini cho câu phức tạp/kiểm chứng/deep)
-  -> Python tools: Search (DDGS + Google News RSS + RSS báo Việt) / Cluster / Select / Fetch+Extract / Rank (có cache)
-  -> Evidence policy (digest ≥5 câu chuyện, verify ≥2 nguồn độc lập)
-  -> [deep] Gap check (Gemini: truy vấn cho phần còn thiếu)
-  -> Article Summarizer (Gemini: bài đánh số [i], không gửi URL; deep có câu trả lời trích dẫn)
+  -> Planner (Python cho tin tức ngắn; Gemini cho câu hỏi/kiểm chứng/câu hỏi tiếp: câu hỏi độc lập, truy vấn, từ khoá 2 thứ tiếng)
+  -> vòng: Search (Brave/Tavily nếu có key, DDGS, Wikipedia, Hacker News, Google News RSS, RSS báo Việt)
+           -> Select -> Fetch (HTML, bảng, PDF, link ra; Playwright cho trang JS) -> Rank (có cache)
+           -> Reader (Gemini: ghi chú theo trang, đủ chưa, còn thiếu gì, truy vấn mới, link cần mở)
+  -> Evidence policy (sàn Python: digest ≥5 câu chuyện, verify ≥2 nguồn độc lập, answer ≥3 trang từ ≥2 site)
+  -> Synthesis (Gemini: câu trả lời trích dẫn [n] từ ghi chú + trang; không gửi URL)
   -> Report
 
 Code Agent (LangGraph subgraph)
@@ -55,7 +56,7 @@ Các extra (cài thêm khi cần):
 
 | Extra | Dùng cho |
 |---|---|
-| `research` | Research Agent (ddgs, requests, trafilatura, beautifulsoup4) |
+| `research` | Research Agent (ddgs, requests, trafilatura, beautifulsoup4, pypdf) |
 | `telegram` | Telegram Bot (`python-telegram-bot`) |
 | `docs` | Hỏi file PDF/DOCX bằng `/doc` và file gửi qua Telegram (`pypdf`, `python-docx`); file văn bản/code không cần extra này |
 | `images` | `/paste` ảnh từ clipboard và thu nhỏ ảnh lớn (`pillow`); ảnh PNG/JPG/WebP kéo vào terminal vẫn dùng được khi thiếu extra này |
@@ -255,7 +256,7 @@ Rồi trong VS Code Settings (JSON) đặt Python đã cài agent-hub và thư m
 
 | Tool | Làm gì | Request Gemini |
 |---|---|---|
-| `research(query, deep=false)` | Research có nguồn | 1–3 |
+| `research(query, deep=false)` | Research có nguồn: trả lời câu hỏi, tổng hợp tin, kiểm chứng | 1–4 (`deep` ≤6) |
 | `ask_project(question, project_path)` | Hỏi về code của một dự án (QA Agent) | 1 |
 | `search_code(query, project_path, max_results=30)` | Tìm hàm/class/chuỗi trong dự án | 0 |
 | `project_context(project_path, mode="map")` | Bản đồ dự án `map`/`balanced`/`full`, trả về dạng chữ (không ghi file) | 0 |
@@ -468,48 +469,60 @@ src/hub/agents/code/
 
 ## Research Agent
 
-Pipeline: **lập kế hoạch → tìm kiếm → gom câu chuyện → chọn URL → tải & trích nội dung → xếp hạng → kiểm tra bằng chứng → LLM tóm tắt/lọc → báo cáo**.
+Research chạy như một người tra cứu: **lập kế hoạch → tìm → đọc & ghi chú → (tìm tiếp phần còn thiếu / mở link trong trang) → trả lời có trích dẫn**. Vòng lặp và ngân sách là Python; Gemini chỉ lập kế hoạch, đọc và viết câu trả lời.
 
+- **Ba loại yêu cầu** (`intent`), Python tự nhận ra:
+  - `answer`: mọi câu hỏi không phải tin tức, như so sánh, giá, thông số, cách làm, giải thích, tài liệu. Không giới hạn độ mới trừ khi câu có "hôm nay/tuần này/mới nhất…".
+  - `digest`: tổng hợp tin ("tin AI hôm nay", "bản tin công nghệ"), mặc định 7 ngày gần nhất.
+  - `verify`: kiểm chứng ("có thật không", "tin đồn", "fact check"), trả về **Kết luận** kèm nguồn.
 - **Planner** (`HUB_RESEARCH_PLANNER=auto`):
-  - Câu digest ngắn như "tin AI hôm nay" hay "giá vàng tuần này" được **Python lập kế hoạch**, 0 request. Python tự nhận `intent` và `recency_days` từ "hôm nay/tuần này/tháng này" và các dấu hiệu kiểm chứng.
-  - Câu dài, câu cần kiểm chứng, hoặc chế độ `deep` mới gọi Gemini: tối đa 3 query, `intent` (`digest` = tổng hợp tin, `verify` = kiểm chứng), domain ưu tiên và `recency_days`.
+  - Tin tức ngắn được **Python lập kế hoạch** (0 request), tìm theo chủ đề ("AI") chứ không theo vỏ câu ("tin … hôm nay").
+  - Câu hỏi, kiểm chứng, câu hỏi tiếp và `deep` gọi Gemini để viết **câu hỏi độc lập** (hiểu được "thế còn giá của nó?" nhờ 4 lượt hội thoại gần nhất), 2–4 truy vấn (tiếng Anh cho chủ đề kỹ thuật), **từ khoá cả tiếng Việt và tiếng Anh**, domain ưu tiên và `recency_days`.
   - Domain chỉ để cộng điểm, **không chặn** nguồn khác. LLM lỗi hoặc hết quota thì dùng kế hoạch Python, research vẫn chạy.
-- **Search**: `ddgs` (DuckDuckGo news + text), **Google News RSS** (`hl=vi&gl=VN`) và **RSS trực tiếp** từ VnExpress / Thanh Niên / VietnamNet (URL gốc, ngày đăng thật). Kết quả gộp và dedup theo URL; một backend lỗi thì các backend còn lại vẫn chạy.
-- **Gom câu chuyện trước khi tải**: các headline cùng chủ đề được cluster; điểm "hot" đến từ **nhiều publisher độc lập**, độ mới, uy tín nguồn và thứ hạng tìm kiếm. MSN/aggregator bị phạt và không tự tạo điểm hot. Mỗi vòng tải 1 bài/câu chuyện (riêng `verify`: 2 bản từ publisher khác nhau cho câu chuyện trọng tâm).
-- **Chọn trước khi tải**: tối đa 4 URL/vòng, ≤2 bài/domain; domain trả 401/403/CAPTCHA được ghi nhớ và bỏ qua trong các vòng sau, không tiêu thêm ngân sách trang.
-- **Fetch**: `requests`, chỉ HTTP(S), chặn localhost/private/reserved IP, giới hạn redirect, timeout và 2 MB/trang. Trafilatura trích nội dung; Playwright là fallback cho trang render JS. Tối đa 12k ký tự/bài.
-- **Ngày đăng thật**: JSON-LD `datePublished` → `article:published_time` → Trafilatura metadata. Thiếu ngày thì bị hạ tín hiệu thay vì tự bịa.
-- **Ranking** (cộng = 1.0): relevance 40%, độ mới 25%, uy tín nguồn 20%, xác nhận chéo 10%, độ đầy đủ 5%. Câu hỏi toàn stopword tự chuyển sang trọng số mới/uy tín.
-- **Điều kiện dừng** theo intent:
-  - `digest`: ≥5 câu chuyện khác nhau từ ≥2 domain. Planner trả ít query vẫn tự sinh query nối tiếp cho tới khi đủ ngân sách thật, không dừng sớm.
-  - `verify`: câu chuyện trọng tâm có ≥2 **nguồn độc lập** (fingerprint nội dung; bản syndication không được tính là nguồn thứ hai).
-- **Summarizer** (Gemini, 1 request/lần):
-  - Chọn top 5 tin sạch, 2–3 câu/tin, nêu số liệu nếu có, loại trùng/giật tít/PR/ngoài chủ đề. Một nguồn không bao giờ bị gắn "độ tin cậy cao".
-  - **Không gửi URL cho model.** Mỗi bài được gửi dạng `[i] nguồn | ngày | tiêu đề`, model trả về số `i`, Python tự gắn lại URL thật.
-  - Mỗi bài được nén còn câu mở đầu và **các câu có từ khoá của câu hỏi**, khoảng 800 ký tự (`HUB_RESEARCH_SUMMARY_ARTICLE_CHARS`). Nhờ vậy cùng ngân sách model đọc được gần gấp đôi số câu chuyện.
-  - LLM lỗi thì trích **2 câu hoàn chỉnh**, không cắt giữa câu.
-- **Cache mạng**: trang đã tải được lưu 24 giờ theo canonical URL, kết quả tìm kiếm lưu 30 phút. Chạy lại cùng câu hỏi không phải tải lại từ báo.
-- **Chế độ sâu** `/research deep <câu hỏi>` (hoặc `sâu <câu hỏi>`), dành cho câu so sánh hoặc giải thích:
-  - Dùng kế hoạch Gemini và có thêm vòng/trang (`HUB_RESEARCH_DEEP_EXTRA_ROUNDS/PAGES`).
-  - Sau vòng tải đầu, **một** lần gọi kiểm tra phần còn thiếu để thêm tối đa 2 truy vấn.
-  - Báo cáo mở đầu bằng **câu trả lời có trích dẫn** `[n]` khớp với số thứ tự của từng tin bên dưới. Tối đa 3 request.
-- **Report**: ≤3500 ký tự, mỗi tin có domain, thời gian, số nguồn đưa tin và URL. Chẩn đoán nằm gọn ở cuối: đã lọc, trang lỗi, số trang/vòng, số lần gọi LLM, lý do dừng. Đặt `HUB_RESEARCH_DEBUG=true` mới hiện query và warning chi tiết.
+  - Chat chuyển việc sang research (`handoff`) kèm `task` là câu hỏi đã viết lại đầy đủ.
+- **Search** (gộp, dedup theo URL; một backend lỗi thì các backend khác vẫn chạy):
+  - **Brave / Tavily**: có `BRAVE_API_KEY` / `TAVILY_API_KEY` thì tự dùng trước. **Nên đặt một trong hai**: DuckDuckGo (`ddgs`) hay trả link hỏng hoặc rỗng.
+  - `ddgs` (web + news, vùng theo ngôn ngữ câu hỏi), **Wikipedia** và **Hacker News** (API miễn phí, chỉ cho câu hỏi; tắt bằng `HUB_RESEARCH_WIKI/HN=false`).
+  - **Google News RSS** (`when:Nd` theo độ mới) và **RSS báo Việt**: dùng cho tin tức; câu hỏi chỉ dùng khi web có quá ít kết quả.
+- **Lọc trước khi tải**: kết quả phải chứa từ chủ đề của chính câu hỏi, hoặc ≥2 từ khoá của planner. Một từ chung chung như "python" không đủ để kéo bài lạc đề vào.
+- **Fetch**: chỉ HTTP(S), chặn localhost/IP nội bộ, giới hạn redirect, timeout, 2 MB/trang.
+  - Trafilatura trích nội dung **giữ bảng** (markdown). **PDF** đọc bằng pypdf (≤15 MB, 60 trang). Lưu tới 150 link ra của mỗi trang để bước đọc chọn mở tiếp.
+  - Playwright là fallback cho trang render JS và cho link Google News (chờ chuyển hướng tới bài gốc).
+  - Trang chống bot (CAPTCHA) bị bỏ qua và domain bị ghi nhớ trong lượt đó. Trang thật có nhúng reCAPTCHA cho form bình luận vẫn đọc được. Wikipedia được tải bằng User-Agent bot trung thực.
+  - Tối đa 30k ký tự/trang (`HUB_RESEARCH_CONTENT_CHARS`).
+- **Bước đọc** (Gemini, 1 request/vòng; câu hỏi thường ≤2 vòng, kiểm chứng 1, tin tức 0; `deep`: 4/3/2):
+  - Đọc các trang mới (câu mở đầu + câu khớp từ khoá + dòng bảng) và **ghi chú sự kiện kèm số trang**.
+  - Đánh giá **đã đủ để trả lời chưa** (cần ghi chú từ ≥2 trang), **còn thiếu gì**, đề xuất ≤2 truy vấn mới và ≤3 link trong trang cần mở (docs, bảng giá, PDF, nguồn gốc).
+  - Lỗi bước đọc thì pipeline quay về luật dừng Python, research vẫn chạy.
+- **Ranking**: relevance, độ mới, uy tín nguồn, xác nhận chéo, độ đầy đủ. Trọng số theo intent: câu hỏi không có mốc thời gian thì bỏ yếu tố độ mới. Trang chính chủ (tên miền chứa tên sản phẩm), docs, `.gov`, `.edu`, Wikipedia, GitHub, StackOverflow được cộng điểm uy tín.
+- **Điều kiện dừng**: bước đọc báo đủ, hoặc sàn Python (`digest` ≥5 câu chuyện từ ≥2 domain; `verify` ≥2 nguồn độc lập; `answer` ≥3 trang từ ≥2 site) khi không còn việc dở, hoặc hết vòng/trang/thời gian.
+- **Synthesis** (Gemini, 1 request):
+  - Mọi loại yêu cầu đều có **câu trả lời trực tiếp có trích dẫn** `[n]`: câu hỏi được trả lời bằng markdown (bảng so sánh, các bước), kiểm chứng có "Kết luận:", tin tức có phần tổng quan.
+  - Model nhận ghi chú của bước đọc cùng nội dung trang (câu hỏi 3,5k ký tự/trang, 42k tổng; tin tức 1,2k/16k; `deep` ×1,5).
+  - **Không gửi URL cho model.** Mỗi trang được đánh số `[i]`, Python gắn lại URL thật và đánh số lại trích dẫn. Trang nào được trích dẫn đều có trong danh sách nguồn.
+  - LLM lỗi thì trích **2 câu hoàn chỉnh** mỗi nguồn, không cắt giữa câu.
+- **Report** (≤7000 ký tự): câu hỏi có "Trả lời" + "Nguồn"; tin tức có "Tổng quan" + "Tin chính". Cuối báo cáo: phần còn thiếu, trang không đọc được, số trang/vòng/ghi chú/link đã mở/lần gọi LLM, lý do dừng. Đặt `HUB_RESEARCH_DEBUG=true` để xem truy vấn, ghi chú và link từng vòng.
+- **Cache mạng**: trang đã tải lưu 24 giờ, kết quả tìm kiếm 30 phút.
+- **Chế độ sâu** `/research deep <câu hỏi>` (hoặc `sâu <câu hỏi>`): luôn dùng kế hoạch Gemini, thêm 3 vòng, 10 trang, nhiều bước đọc hơn và ngân sách trả lời ×1,5.
 
-Chi phí:
+Chi phí (request Gemini):
 
-- Câu digest ngắn: **1 request** (chỉ tóm tắt), và 0 nếu trúng cache.
-- Câu phức tạp: 2 request.
-- `deep`: tối đa 3 request.
-- `HUB_RESEARCH_LLM=false` chạy thuần Python (0 request), vẫn có relevance, evidence và báo cáo sạch.
+- Tin tức ngắn: **1** (chỉ tổng hợp), 0 nếu trúng cache.
+- Câu hỏi: 3–4 (kế hoạch + 1–2 lần đọc + trả lời). Kiểm chứng: 3.
+- `deep`: tối đa 6.
+- `HUB_RESEARCH_LLM=false`: thuần Python (0 request), vẫn tìm, lọc, xếp hạng và trích câu từ nguồn, nhưng không có bước đọc và câu trả lời viết lại.
 
 ```env
 HUB_RESEARCH_LLM=true
 HUB_RESEARCH_PLANNER=auto
+BRAVE_API_KEY=
+TAVILY_API_KEY=
+HUB_RESEARCH_SEARCH_BACKENDS=ddgs,rss,vnrss
+HUB_RESEARCH_WIKI=true
+HUB_RESEARCH_HN=true
 HUB_RESEARCH_FETCH_CACHE_TTL=86400
 HUB_RESEARCH_SEARCH_CACHE_TTL=1800
-HUB_RESEARCH_SUMMARY_ARTICLE_CHARS=800
 HUB_MODEL_RESEARCH=
-HUB_RESEARCH_SEARCH_BACKENDS=ddgs,rss,vnrss
 HUB_RESEARCH_VN_FEEDS=https://vnexpress.net/rss/so-hoa.rss,https://thanhnien.vn/rss/cong-nghe.rss,https://vietnamnet.vn/rss/cong-nghe.rss
 HUB_RESEARCH_MAX_SEARCH_ROUNDS=3
 HUB_RESEARCH_PAGES_PER_ROUND=4
@@ -517,11 +530,15 @@ HUB_RESEARCH_MAX_PAGES=12
 HUB_RESEARCH_RESULTS_PER_QUERY=12
 HUB_RESEARCH_MIN_ITEMS=5
 HUB_RESEARCH_MAX_PER_DOMAIN=2
+HUB_RESEARCH_CONTENT_CHARS=30000
+HUB_RESEARCH_REPORT_CHARS=7000
+HUB_RESEARCH_DEEP_EXTRA_ROUNDS=3
+HUB_RESEARCH_DEEP_EXTRA_PAGES=10
 HUB_RESEARCH_DEADLINE_SECONDS=90
 HUB_RESEARCH_DEBUG=false
 ```
 
-**Tóm tắt link:** câu có `https://…` (không có `deep`) không chạy tìm kiếm mà tải đúng trang đó (cùng lớp chặn localhost/IP nội bộ và cache 24 giờ), giữ câu mở đầu và các câu khớp câu hỏi (`HUB_LINK_CHARS`, mặc định 6000 ký tự), rồi gọi Gemini **1 lần**. Gemini chỉ thấy domain, không thấy URL. LLM tắt hoặc lỗi thì trả về các câu đầu của bài.
+**Tóm tắt link:** câu có `https://…` (không có `deep`) không chạy tìm kiếm mà tải đúng trang đó (cùng lớp chặn localhost/IP nội bộ và cache 24 giờ), giữ câu mở đầu và các câu khớp câu hỏi (`HUB_LINK_CHARS`, mặc định 12000 ký tự; PDF cũng đọc được), rồi gọi Gemini **1 lần**. Gemini chỉ thấy domain, không thấy URL. LLM tắt hoặc lỗi thì trả về các câu đầu của bài.
 
 `benchmarks/README.md` mô tả cách tạo bộ nhãn tay để đánh giá chất lượng báo cáo (độ liên quan, trùng lặp, độ phủ nguồn).
 

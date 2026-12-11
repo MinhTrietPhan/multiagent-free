@@ -16,6 +16,9 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
 MAX_BYTES = 2_000_000
+MAX_PDF_BYTES = 15_000_000
+MAX_PDF_PAGES = 60
+MAX_LINKS = 150
 RETRYABLE_STATUS_CODES = {408, 425, 429, 500, 502, 503, 504}
 CHALLENGE_MARKERS = (
     "captcha",
@@ -25,6 +28,16 @@ CHALLENGE_MARKERS = (
     "cloudflare ray id",
     "attention required! | cloudflare",
 )
+
+
+# Wikimedia serves an anti-bot page to clients that claim to be a browser; it welcomes honest bots.
+BOT_USER_AGENT = "AgentHubResearch/1.0 (personal research assistant; python-requests)"
+HONEST_UA_HOSTS = ("wikipedia.org", "wikimedia.org", "wikidata.org", "wiktionary.org")
+
+
+def user_agent_for(url: str) -> str:
+    host = (urlparse(url).hostname or "").lower()
+    return BOT_USER_AGENT if any(host == h or host.endswith("." + h) for h in HONEST_UA_HOSTS) else USER_AGENT
 
 
 class FetchError(RuntimeError):
@@ -88,6 +101,24 @@ def fetch_html(
     max_redirects: int = 3,
     max_attempts: int = 2,
 ) -> tuple[str, str]:
+    """Fetch an HTML/text page: (decoded text, final URL)."""
+    body, final_url, _content_type, encoding = fetch_raw(
+        url, timeout=timeout, max_redirects=max_redirects, max_attempts=max_attempts)
+    return body.decode(encoding or "utf-8", errors="replace"), final_url
+
+
+def _is_pdf(content_type: str, url: str) -> bool:
+    return "application/pdf" in content_type or urlparse(url).path.lower().endswith(".pdf")
+
+
+def fetch_raw(
+    url: str,
+    timeout: int = 12,
+    max_redirects: int = 3,
+    max_attempts: int = 2,
+    accept_pdf: bool = False,
+) -> tuple[bytes, str, str, str]:
+    """(body bytes, final URL, content type, encoding). PDFs are accepted only when asked."""
     try:
         import requests
     except ImportError as exc:
@@ -95,7 +126,7 @@ def fetch_html(
 
     current = url
     headers = {
-        "User-Agent": USER_AGENT,
+        "User-Agent": user_agent_for(url),
         "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
         "Accept-Language": "en-US,en;q=0.8,vi;q=0.6",
     }
@@ -171,7 +202,8 @@ def fetch_html(
                 continue
 
             content_type = response.headers.get("Content-Type", "").lower()
-            if content_type and not any(
+            pdf = accept_pdf and _is_pdf(content_type, current)
+            if content_type and not pdf and not any(
                 item in content_type
                 for item in ("text/html", "application/xhtml", "text/plain")
             ):
@@ -180,34 +212,56 @@ def fetch_html(
                     f"Unsupported content type: {content_type}", category="unsupported_content"
                 )
 
+            limit = MAX_PDF_BYTES if pdf else MAX_BYTES
             chunks, size = [], 0
             try:
                 for chunk in response.iter_content(65536):
                     size += len(chunk)
-                    if size > MAX_BYTES:
-                        raise FetchError("Page exceeds 2 MB limit", category="size_limit")
+                    if size > limit:
+                        raise FetchError(f"Page exceeds {limit // 1_000_000} MB limit",
+                                         category="size_limit")
                     chunks.append(chunk)
                 encoding = response.encoding or "utf-8"
-                return b"".join(chunks).decode(encoding, errors="replace"), current
+                return b"".join(chunks), current, content_type, encoding
             finally:
                 response.close()
 
     raise FetchError("Too many redirects", category="redirect_error")
 
 
-def extract_text(html: str) -> str:
+def _challenge_page(html: str, text: str) -> bool:
+    """An anti-bot wall has almost no text. Real articles often embed reCAPTCHA scripts for their
+    comment/login forms, so the word "captcha" in the HTML alone must not discard them."""
+    if len(text.strip()) >= 600:
+        return False
     lowered = html.lower()
-    if any(marker in lowered for marker in CHALLENGE_MARKERS):
+    return any(marker in lowered for marker in CHALLENGE_MARKERS)
+
+
+def extract_text(html: str) -> str:
+    text = _extract_text(html)
+    if _challenge_page(html, text):
         raise FetchError(
             "Access challenge detected (CAPTCHA/anti-bot page); skipping this source",
             category="access_challenge",
         )
+    return text
+
+
+def _extract_text(html: str) -> str:
     try:
         import trafilatura
 
-        text = trafilatura.extract(
-            html, include_comments=False, include_tables=False, favor_precision=True
-        )
+        # Tables carry prices, specs and figures: keep them (as markdown rows).
+        try:
+            text = trafilatura.extract(
+                html, include_comments=False, include_tables=True, favor_precision=True,
+                output_format="markdown",
+            )
+        except (TypeError, ValueError):          # older trafilatura without markdown output
+            text = trafilatura.extract(
+                html, include_comments=False, include_tables=True, favor_precision=True
+            )
         if text:
             return text.strip()
     except ImportError:
@@ -299,19 +353,126 @@ def extract_published(html: str) -> str | None:
     return None
 
 
+def extract_pdf_text(data: bytes, max_pages: int = MAX_PDF_PAGES) -> str:
+    """Text of a PDF (reports, whitepapers, filings): the primary source behind many articles."""
+    try:
+        from io import BytesIO
+
+        from pypdf import PdfReader
+    except ImportError as exc:
+        raise FetchError("Đọc PDF cần pypdf: pip install -e '.[research]'",
+                         category="unsupported_content") from exc
+    try:
+        reader = PdfReader(BytesIO(data))
+        pages = []
+        for page in reader.pages[:max_pages]:
+            try:
+                pages.append(page.extract_text() or "")
+            except Exception:
+                continue
+    except Exception as exc:
+        raise FetchError(f"PDF không đọc được: {type(exc).__name__}", category="unsupported_content") from exc
+    text = "\n".join(" ".join(part.split()) for part in pages if part.strip())
+    if not text.strip():
+        raise FetchError("PDF không có lớp chữ (có thể là ảnh scan)", category="thin_content")
+    return text
+
+
+_ANCHOR = re.compile(r"<a\s[^>]*href=[\"']([^\"'#]+)[\"'][^>]*>(.*?)</a>", re.IGNORECASE | re.DOTALL)
+_TAGS = re.compile(r"<[^>]+>")
+_SKIP_LINK = re.compile(
+    r"^(mailto|tel|javascript):|facebook\.com/sharer|twitter\.com/intent|x\.com/intent|"
+    r"linkedin\.com/share|/login|/signin|/sign-in|/register|/dang-nhap|/subscribe|/cart|"
+    r"\.(?:jpg|jpeg|png|gif|webp|svg|mp4|mp3|zip|exe)(?:\?|$)",
+    re.IGNORECASE,
+)
+
+
+def extract_links(html: str, base_url: str, limit: int = MAX_LINKS) -> list[dict[str, str]]:
+    """Outgoing links with their anchor text, so research can follow a page to its own sources."""
+    from html import unescape
+
+    found: list[dict[str, str]] = []
+    seen: set[str] = set()
+    page = base_url.split("#", 1)[0]
+    for href, inner in _ANCHOR.findall(html or ""):
+        text = " ".join(unescape(_TAGS.sub(" ", inner)).split())[:160]
+        if len(text) < 3:
+            continue
+        url = urljoin(base_url, unescape(href.strip()))
+        if not url.startswith(("http://", "https://")) or _SKIP_LINK.search(url):
+            continue
+        url = url.split("#", 1)[0]
+        if url == page or url in seen:
+            continue
+        seen.add(url)
+        found.append({"url": url, "text": text})
+        if len(found) >= limit:
+            break
+    return found
+
+
+REDIRECT_HOSTS = ("news.google.com",)
+
+
+def is_redirect_page(url: str) -> bool:
+    """Aggregator links that only reach the article through a JavaScript redirect."""
+    host = (urlparse(url).hostname or "").lower()
+    return host in REDIRECT_HOSTS and "/articles/" in (urlparse(url).path or "")
+
+
+def _browser_fallback_enabled() -> bool:
+    return os.getenv("HUB_RESEARCH_BROWSER_FALLBACK", "true").lower() in {"1", "true", "yes", "on"}
+
+
+def fetch_page(url: str) -> tuple[str, str, str | None, list[dict[str, str]]]:
+    """Fetch one page: text, final URL, publication date (when published) and outgoing links.
+
+    HTML pages keep their tables; PDFs are read as text; thin JS-rendered pages are rendered
+    in a headless browser when Playwright is installed.
+    """
+    if is_redirect_page(url) and _browser_fallback_enabled():
+        # Plain HTTP only ever gets the redirect shell for these links: go straight to the browser.
+        try:
+            text, final_url = _fetch_with_browser(url)
+            return text, final_url, None, []
+        except FetchError as exc:
+            if exc.category in {"access_denied", "rate_limited"}:
+                raise
+        except Exception:
+            pass
+    body, final_url, content_type, encoding = fetch_raw(url, accept_pdf=True)
+    if _is_pdf(content_type, final_url) and body[:5] == b"%PDF-":
+        return extract_pdf_text(body), final_url, None, []
+    html = body.decode(encoding or "utf-8", errors="replace")
+    published = extract_published(html)
+    text = extract_text(html)
+    links = extract_links(html, final_url)
+    if len(text) >= 200 or not _browser_fallback_enabled():
+        return text, final_url, published, links
+
+    # Use a real browser only for a successful but JS-rendered/thin page.
+    # If Playwright is unavailable or rendering fails, preserve the HTTP result
+    # so the pipeline can still use the search snippet.
+    try:
+        browser_text, browser_url = _fetch_with_browser(final_url)
+        return browser_text, browser_url, published, links
+    except FetchError as exc:
+        if exc.category in {"access_denied", "rate_limited", "access_challenge"}:
+            raise
+        return text, final_url, published, links
+    except Exception:
+        return text, final_url, published, links
+
+
 def fetch_article_meta(url: str) -> tuple[str, str, str | None]:
     """Fetch one article: text, final URL and publication date (when published)."""
     html, final_url = fetch_html(url)
     published = extract_published(html)
     text = extract_text(html)
-    if len(text) >= 200 or os.getenv("HUB_RESEARCH_BROWSER_FALLBACK", "true").lower() not in {
-        "1", "true", "yes", "on"
-    }:
+    if len(text) >= 200 or not _browser_fallback_enabled():
         return text, final_url, published
 
-    # Use a real browser only for a successful but JS-rendered/thin page.
-    # If Playwright is unavailable or rendering fails, preserve the HTTP result
-    # so the pipeline can still use the search snippet.
     try:
         browser_text, browser_url = _fetch_with_browser(final_url)
         return browser_text, browser_url, published
@@ -361,6 +522,14 @@ def _fetch_with_browser(url: str, timeout: int = 15) -> tuple[str, str]:
                     category="access_denied" if response.status in {401, 403} else "rate_limited",
                     status_code=response.status,
                 )
+            if is_redirect_page(page.url):
+                # Google News article links redirect to the publisher with JavaScript: wait for it,
+                # as a reader's browser would, instead of reading the empty interstitial.
+                try:
+                    page.wait_for_url(lambda current: not is_redirect_page(current), timeout=10000)
+                    page.wait_for_load_state("domcontentloaded", timeout=timeout * 1000)
+                except Exception:
+                    raise FetchError("Redirect page did not lead to the article", category="thin_content")
             page.wait_for_timeout(1200)
             html = page.content()
             if len(html.encode("utf-8", errors="ignore")) > MAX_BYTES:

@@ -124,9 +124,10 @@ def test_syndicated_copy_is_not_counted_as_a_second_source():
     assert independent_source_count(state.articles) == 1
     assert state.evidence_level == "single_source"
     # The old bug stopped as soon as the planner's single query ran out even
-    # though page/round budget remained. It must now exhaust the real budget.
-    assert state.search_rounds == 3
-    assert "3 vòng" in state.stop_reason
+    # though page/round budget remained. It must now exhaust the real budget
+    # (a claim check gets one round more than a news digest).
+    assert state.search_rounds == 4
+    assert "4 vòng" in state.stop_reason
 
 
 def test_single_planner_query_does_not_stop_research_early():

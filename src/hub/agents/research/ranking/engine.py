@@ -4,7 +4,7 @@ import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
 
-from ..processors.source_quality import host_of, source_score
+from ..processors.source_quality import host_of, official_boost, source_score
 from ..state import Article
 
 # Function words only: content words like "giá", "AI", "vàng" must survive,
@@ -17,11 +17,22 @@ STOPWORDS = {
     # Generic news wrapper words: they must not become the only search term,
     # otherwise "tin hot hôm nay" matches every article on a news site.
     "tin", "tuc", "ve", "bai", "bao", "doc", "hot", "thoi", "su", "moi",
+    # Question words ("so sánh … là gì", "như thế nào", "bao nhiêu", "tại sao"): they say what kind
+    # of answer is wanted, not what it is about. Without diacritics "so" also matches "số", "sở", "sổ".
+    "so", "sanh", "gi", "nao", "sao", "nhu", "cach", "nen", "khong", "duoc", "nhieu", "vi", "tai",
+    "giua", "khac", "nhau", "hay", "hoac", "lam", "tot", "huong", "dan", "biet", "muon", "can",
+    "chi", "tiet", "phat", "trien", "thong", "tin", "de", "viec", "nguoi", "dung", "su", "theo",
+    "vs", "versus", "compare", "comparison", "difference", "between", "which", "who", "why", "whats",
+    "is", "are", "was", "were", "be", "does", "do", "did", "can", "should", "will", "about", "best",
+    "of", "in", "on", "to", "an", "or", "it", "its", "as", "at", "by", "vs", "my", "me", "you",
 }
 
 # (relevance, freshness, credibility, corroboration, completeness)
 DEFAULT_WEIGHTS = (0.40, 0.25, 0.20, 0.10, 0.05)
 GENERIC_WEIGHTS = (0.00, 0.45, 0.30, 0.15, 0.10)
+# Questions (how-to, specs, comparisons): the right page from the right source beats the newest one.
+ANSWER_WEIGHTS = (0.50, 0.00, 0.30, 0.05, 0.15)
+ANSWER_TIMED_WEIGHTS = (0.45, 0.15, 0.25, 0.05, 0.10)
 
 
 def fold(text: str) -> str:
@@ -56,13 +67,13 @@ def coverage(haystack: list[str], terms: list[str]) -> float:
 
 
 def relevance_score(article: Article, terms: list[str]) -> float:
-    text = f"{article.title} {article.snippet} {article.content[:800]}"
+    text = f"{article.title} {article.snippet} {article.content[:2500]}"
     return coverage(tokens(text), terms)
 
 
 def recency_score(published_at: str | None, window_days: float = 7) -> float | None:
     """1.0 = just published, 0.0 = older than the window, None = date unknown."""
-    if not published_at:
+    if not published_at or window_days <= 0:
         return None
     try:
         relative = re.fullmatch(r"\s*(\d+)\s+(minute|hour|day)s?\s+ago\s*",
@@ -86,10 +97,13 @@ def recency_score(published_at: str | None, window_days: float = 7) -> float | N
         return None
 
 
-def _weights(terms: list[str], intent: str, date_known: bool) -> tuple[float, ...]:
-    relevance, freshness, credibility, corroboration, completeness = (
-        DEFAULT_WEIGHTS if terms else GENERIC_WEIGHTS
-    )
+def _weights(terms: list[str], intent: str, date_known: bool,
+             recency_days: int = 7) -> tuple[float, ...]:
+    if intent == "answer" and terms:
+        weights = ANSWER_TIMED_WEIGHTS if recency_days > 0 else ANSWER_WEIGHTS
+    else:
+        weights = DEFAULT_WEIGHTS if terms else GENERIC_WEIGHTS
+    relevance, freshness, credibility, corroboration, completeness = weights
     if not date_known:
         # Unknown dates must not look fresh. In digest mode the lost freshness
         # weight moves to relevance/credibility so old reprints fall down.
@@ -116,12 +130,13 @@ def rank_articles(articles: list[Article], terms: list[str] | None = None,
         freshness = recency_score(article.published_at, recency_days)
         date_known = freshness is not None
         relevance, fresh_w, credibility, corroboration_w, completeness = _weights(
-            terms, intent, date_known)
+            terms, intent, date_known, recency_days)
         independent = len(set(article.corroborating_sources))
         relevance_fraction = relevance_score(article, terms)
         article.relevance_score = round(100 * relevance_fraction, 2)
         credibility_score = min(
-            1.0, source_score(article.url) + _preferred_boost(article.url, preferred_domains))
+            1.0, source_score(article.url) + _preferred_boost(article.url, preferred_domains)
+            + official_boost(article.url, terms))
         article.heuristic_score = round(100 * (
             relevance * relevance_fraction
             + fresh_w * (freshness or 0.0)
@@ -145,7 +160,7 @@ def rank_search_rows(rows: list[dict], terms: list[str], recency_days: int = 7,
         url = row.get("publisher_url") or row.get("url", "")
         score = (0.55 * relevance + 0.30 * source_score(url)
                  + 0.15 * (freshness if freshness is not None else 0.25)
-                 + _preferred_boost(url, preferred_domains))
+                 + _preferred_boost(url, preferred_domains) + official_boost(url, terms))
         scored.append((score, row))
     scored.sort(key=lambda item: item[0], reverse=True)
     return [row for _score, row in scored]

@@ -13,3 +13,4 @@ class HubState(TypedDict, total=False):
     active_project_root: str  # selected project retained across turns in this thread
     handoff_targets: list[str]  # agents the chat agent may hand this turn to (set by the supervisor)
     handoff: str                # agent the chat agent handed the turn to ("" = it answered itself)
+    handoff_task: str           # standalone rewrite of the question the chat agent passed along (research)
