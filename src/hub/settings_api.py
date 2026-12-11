@@ -26,7 +26,15 @@ HUB_DIR = Path(__file__).resolve().parents[2]
 # (key, label, type, section, help). Types: text, secret, bool, int, select:<a|b>, list (; separated)
 ENV_FIELDS: list[tuple[str, str, str, str, str]] = [
     ("GOOGLE_API_KEY", "Gemini API key", "secret", "model", "Lấy ở aistudio.google.com/apikey"),
-    ("HUB_MODELS", "Pool model (thứ tự thử)", "text", "model", "Cách nhau bằng dấu phẩy; model đầu được thử trước"),
+    ("HUB_MODELS", "Pool model (thứ tự thử)", "text", "model",
+     "Cách nhau bằng dấu phẩy; model đầu được thử trước. Model khác: groq:<model>, openrouter:<model>, ollama:<model>"),
+    ("GROQ_API_KEY", "Groq API key", "secret", "model", "Tuỳ chọn, cho model groq:… (gói free ở console.groq.com)"),
+    ("OPENROUTER_API_KEY", "OpenRouter API key", "secret", "model", "Tuỳ chọn, cho model openrouter:… (model :free)"),
+    ("OLLAMA_BASE_URL", "Địa chỉ Ollama", "text", "model", "Trống = http://localhost:11434/v1 (model chạy trên máy)"),
+    ("HUB_VISION_MODELS", "Model khác Gemini đọc được ảnh", "text", "model", "Cách nhau bằng dấu phẩy"),
+    ("HUB_EMBED_MODEL", "Embedding tìm code theo nghĩa", "text", "model",
+     "Tuỳ chọn, vd ollama:nomic-embed-text (chạy trên máy); trống = chỉ BM25"),
+    ("HUB_VOICE", "Tin nhắn thoại", "text", "model", "auto · local (faster-whisper trên máy) · gemini · off"),
     ("HUB_MODEL_CHAT", "Model cho Chat", "model", "model", "Trống = dùng pool"),
     ("HUB_MODEL_QA", "Model cho QA", "model", "model", "Trống = dùng pool"),
     ("HUB_MODEL_SUPERVISOR", "Model định tuyến", "model", "model", "Trống = dùng pool"),

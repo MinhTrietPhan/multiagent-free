@@ -196,6 +196,16 @@ def related_files(root: Path, request: str, explicit: list[str], seeds: list[str
         hits = [s for s in info.get("symbols", []) if s.casefold() in folded]
         if hits:
             bump(rel, 3, f"định nghĩa {', '.join(hits[:3])}")
+    if not scores and not explicit:
+        # A request in plain words ("sửa chỗ gửi email xác nhận"): no identifier to match, rank by meaning instead.
+        from ...code_search import search
+        try:
+            hits = search(root, request, limit=6)
+        except Exception:
+            hits = []
+        for hit in hits[:3]:
+            if not is_test_path(hit.rel):
+                bump(hit.rel, 2, f"nội dung liên quan{': ' + hit.symbol if hit.symbol else ''}")
     anchors = list(dict.fromkeys([*explicit, *[r for r in scores], *seeds]))
     for weight, anchor in [(1.0, a) for a in anchors[:6]]:
         if anchor not in index:

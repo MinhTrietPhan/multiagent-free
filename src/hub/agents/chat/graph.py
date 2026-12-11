@@ -42,7 +42,14 @@ HANDOFF_AGENTS = {
                 "hướng dẫn mới), tin tức, kiểm chứng thông tin, đọc và tóm tắt một link",
     "search": "tìm hàm/class/chuỗi trong code của dự án",
     "context": "tạo PROJECT_CONTEXT.md mô tả dự án",
-    "git": "git của dự án: xem trạng thái/diff, tạo nhánh, commit, push, mở pull request (người dùng duyệt từng lệnh)",
+    "git": "git của dự án: xem trạng thái/diff, tạo nhánh, commit, push, mở pull request, gộp nhánh (người dùng duyệt "
+           "từng lệnh)",
+    "run": "chạy lệnh trong dự án và cho xem output: chạy test, build, cài thư viện, chạy chương trình (vd `pytest`, "
+           "`npm run build`, `python main.py`); request = đúng lệnh cần chạy, hoặc test/build/install",
+    "data": "phân tích file dữ liệu CSV/TSV/JSON/Excel: tổng quan cột, tổng/trung bình/đếm theo nhóm, lọc, top, biểu "
+            "đồ; request = `<đường dẫn file> | <câu hỏi>` (bỏ đường dẫn nếu đang hỏi tiếp file vừa phân tích)",
+    "browse": "mở trang web / web app ở localhost trong trình duyệt ẩn: lỗi console, request hỏng, ảnh chụp, bản "
+              "điện thoại, bấm thử; request = `<url> [mobile] [bấm \"nút\"] | <câu hỏi>`",
 }
 _YES = {"y", "yes", "có", "co", "ok", "đồng ý", "dong y", "cho phép", "cho phep", "1"}
 _ALWAYS = {"a", "always", "luôn", "luon", "luôn cho phép", "luon cho phep", "2"}

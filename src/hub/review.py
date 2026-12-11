@@ -163,7 +163,38 @@ def build_review_prompt(diff: str, skill: str) -> str:
     )
 
 
-def run_review(arg: str = "", active: str | Path | None = None, llm_factory=get_llm) -> str:
+def run_pr(arg: str, active, llm_factory, runner=None) -> str | None:
+    """`/review pr 12 [gửi]`; None when the argument is not about a pull request."""
+    from . import pr_review
+    try:
+        parsed = pr_review.parse_args(arg)
+    except pr_review.PRError as exc:
+        return str(exc)
+    if parsed is None:
+        return None
+    number, action = parsed
+    try:
+        root = resolve_root("", active)
+    except ReviewError as exc:
+        return str(exc)
+    runner = runner or pr_review.ops.run
+    try:
+        if action == "post":
+            return pr_review.post_review(number, root, runner)
+        if action == "fix":
+            return (f"Để sửa theo góp ý: chuyển sang nhánh của PR (`gh pr checkout {number}`), rồi gõ "
+                    f"`/code sửa theo review PR #{number}`.")
+        return pr_review.review_pr(number, root, llm_factory, _skill_text(), runner, _max_chars())
+    except pr_review.PRError as exc:
+        return str(exc)
+    except Exception as exc:
+        return f"Review PR thất bại: {type(exc).__name__}: {exc}"
+
+
+def run_review(arg: str = "", active: str | Path | None = None, llm_factory=get_llm, runner=None) -> str:
+    pr = run_pr(arg, active, llm_factory, runner)
+    if pr is not None:
+        return pr
     try:
         root = resolve_root(arg, active)
         report("Thu thập git diff…")
@@ -181,8 +212,10 @@ def run_review(arg: str = "", active: str | Path | None = None, llm_factory=get_
     content = getattr(response, "content", response)
     if isinstance(content, list):
         content = "\n".join(b if isinstance(b, str) else b.get("text", "") for b in content)
+    from . import review_store
+    review_store.save(root, "local", f"review thay đổi chưa commit ở {root.name}", str(content).strip())
     lines = [f"## 🔍 Review · {root.name} · {len(files)} file · +{added}/−{removed}", "", str(content).strip(), "",
-             "---", f"`Đã xem: {', '.join(files)}`"]
+             "---", f"`Đã xem: {', '.join(files)}`", "Sửa theo góp ý: `/code sửa theo review`"]
     if skipped:
         lines.append(f"`Bỏ qua: {'; '.join(skipped)}`")
     return "\n".join(lines)

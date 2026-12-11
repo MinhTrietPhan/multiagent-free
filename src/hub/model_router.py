@@ -26,6 +26,7 @@ from functools import lru_cache
 from .config import MODEL_POOL
 from .llm import get_llm_models
 from .privacy import Redactor
+from .providers import has_audio, has_images, provider_of
 from .progress import detail as progress_detail
 from .usage import (LIMITER, TTLCache, UsageLedger, cache_key, estimate_tokens, llm_cache_ttl, log_egress,
                     max_wait_seconds, seconds_until_quota_reset)
@@ -222,7 +223,8 @@ def _image_marker(block: dict) -> str:
     url = image.get("url", "") if isinstance(image, dict) else str(image or "")
     mime = url[5:url.find(";")] if url.startswith("data:") and ";" in url else block.get("mime_type", "image")
     digest = hashlib.sha256(url.encode("utf-8", "replace")).hexdigest()[:12]
-    return f"[ảnh {mime} sha256:{digest}]"
+    kind = "âm thanh" if str(mime).startswith("audio/") else "ảnh"
+    return f"[{kind} {mime} sha256:{digest}]"
 
 
 def _content_text(content) -> str:
@@ -362,10 +364,16 @@ class ModelRouter:
 
         errors = []
         attempted = False
+        images = has_images(safe_input)
+        audio = has_audio(safe_input)
         for model in self.models:
             model_name = model.model
             if self.tracker.is_cooling(model_name):
                 continue
+            if images and not getattr(model, "accepts_images", True):
+                continue                        # a text-only provider model (see HUB_VISION_MODELS)
+            if audio and provider_of(model_name):
+                continue                        # voice: only Gemini models take audio
             wait = LIMITER.wait_seconds(model_name, estimate, _quiet(_store, "ledger"))
             if wait is None:
                 self.tracker.park(model_name, seconds_until_quota_reset(), "đã dùng hết RPD đặt trong HUB_LIMITS")
@@ -377,8 +385,8 @@ class ModelRouter:
             if wait > 0:
                 progress_detail(f"chờ lượt RPM/TPM của {model_name} ~{wait:.0f}s")
                 time.sleep(wait)
-            progress_detail(f"đổi sang {model_name}, chờ Gemini" if attempted
-                            else f"chờ Gemini ({model_name})")
+            who = provider_of(model_name).capitalize() or "Gemini"
+            progress_detail(f"đổi sang {model_name}, chờ {who}" if attempted else f"chờ {who} ({model_name})")
             attempted = True
             try:
                 logger.info('Trying model: %s', model_name)

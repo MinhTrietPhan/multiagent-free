@@ -1,0 +1,160 @@
+"""/data <file> [| question]: overview, statistics, group/filter/sort and charts of a data file.
+
+* No question (or "tổng quan", "cột") -> overview of every column: type, missing, distinct, min/mean/max, top values,
+  duplicates and the first rows. 0 requests.
+* A plain question ("tổng doanh thu theo khu vực", "top 5 sản phẩm theo số lượng") -> Python rules. 0 requests.
+* Anything with conditions or that the rules do not understand -> ONE request: Gemini sees the column names, types
+  and ≤3 example values per column (HUB_DATA_SAMPLES), never the rows, and returns a structured query.
+* The file stays remembered in the thread: the next `/data <question>` needs no path.
+"""
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+from langchain_core.messages import AIMessage
+
+from ...progress import report as progress
+from . import chart, query as dq
+from .table import DataError, Table, load, overview, schema_text
+
+_DATA_EXT = r"(?:csv|tsv|txt|json|jsonl|ndjson|xlsx|xlsm)"
+_QUOTED = re.compile(rf"[\"'`“”]([^\"'`“”\n]+?\.{_DATA_EXT})[\"'`“”]", re.IGNORECASE)
+_ABSOLUTE = re.compile(rf"(?<![\w./\\])(?:[A-Za-z]:[\\/]|~[\\/]|/)[^|\"'\n]*?\.{_DATA_EXT}(?=$|[\s|,;:])", re.IGNORECASE)
+_RELATIVE = re.compile(rf"(?<![\w./\\])[\w.\-\\/]+\.{_DATA_EXT}(?=$|[\s|,;:])", re.IGNORECASE)
+_SHEET = re.compile(r"\bsheet\s*[:=]?\s*(\"[^\"]+\"|'[^']+'|\S+)", re.IGNORECASE)
+OVERVIEW = {"", "tong quan", "mo ta", "describe", "overview", "xem", "cot", "cac cot", "thong tin", "info", "schema",
+            "xem qua", "tom tat", "summary", "phan tich", "co gi", "du lieu co gi"}
+_CACHE: dict[tuple, Table] = {}
+
+
+def _last_user_text(state) -> str:
+    for message in reversed(state.get("messages", [])):
+        if getattr(message, "type", "") == "human":
+            return message.content if isinstance(message.content, str) else str(message.content)
+    return ""
+
+
+def samples() -> int:
+    try:
+        return max(0, min(10, int(os.getenv("HUB_DATA_SAMPLES", "3"))))
+    except ValueError:
+        return 3
+
+
+def llm_enabled() -> bool:
+    return os.getenv("HUB_DATA_LLM", "true").strip().casefold() not in {"0", "false", "no", "off"}
+
+
+def parse_request(text: str) -> tuple[str, str, str]:
+    """(path or '', question, sheet) from '/data D:\\x\\sales.xlsx sheet Q1 | tổng doanh thu theo tháng'."""
+    value = re.sub(r"^/?data\b\s*", "", str(text or "").strip(), flags=re.IGNORECASE)
+    path = ""
+    for pattern in (_QUOTED, _ABSOLUTE, _RELATIVE):
+        match = pattern.search(value)
+        if match:
+            path = (match.group(1) if pattern is _QUOTED else match.group(0)).strip()
+            value = (value[:match.start()] + " " + value[match.end():]).strip()
+            break
+    sheet = ""
+    found = _SHEET.search(value)
+    if found and path:
+        sheet = found.group(1).strip("\"'")
+        value = (value[:found.start()] + value[found.end():]).strip()
+    question = value.strip().lstrip("|:,-").strip()
+    return path, question, sheet
+
+
+def resolve(path: str, state) -> Path:
+    candidate = Path(path).expanduser()
+    if candidate.is_absolute():
+        return candidate
+    bases = [Path(state["active_project_root"])] if state.get("active_project_root") else []
+    bases.append(Path.cwd())
+    for base in bases:
+        if (base / candidate).is_file():
+            return (base / candidate).resolve()
+    return (bases[0] / candidate) if bases else candidate
+
+
+def load_cached(path: Path, sheet: str) -> Table:
+    stat = path.stat()
+    key = (str(path.resolve()).casefold(), stat.st_mtime_ns, stat.st_size, sheet.casefold())
+    if key not in _CACHE:
+        progress(f"Đọc {path.name}…")
+        if len(_CACHE) >= 2:
+            _CACHE.pop(next(iter(_CACHE)))
+        _CACHE[key] = load(path, sheet)
+    return _CACHE[key]
+
+
+USAGE = ("Cách dùng: `/data <đường dẫn file> [| câu hỏi]` (CSV, TSV, JSON, Excel .xlsx).\n"
+         "- Không có câu hỏi: tổng quan từng cột (0 request).\n"
+         "- Vd: `/data D:\\so-lieu\\ban-hang.xlsx | tổng doanh thu theo khu vực`, `/data top 5 sản phẩm theo số lượng`, "
+         "`/data doanh thu trung bình theo tháng, vẽ biểu đồ`.\n"
+         "- File được nhớ trong cuộc trò chuyện: lần sau chỉ cần `/data <câu hỏi>`.")
+
+
+def build_data_node(llm_factory=None):
+    def ask_model(prompt: str) -> dq.Query:
+        if llm_factory is not None:
+            model = llm_factory("data")
+        else:
+            from ...model_router import get_llm
+            model = get_llm("data")
+        result = model.with_structured_output(dq.Query).invoke(prompt)
+        return result if isinstance(result, dq.Query) else dq.Query(**(result or {}))
+
+    def reply(text: str, dataset: dict | None = None) -> dict:
+        update = {"messages": [AIMessage(content=text, name="data")]}
+        if dataset:
+            update["active_dataset"] = dataset
+        return update
+
+    def node(state) -> dict:
+        raw, question, sheet = parse_request(_last_user_text(state))
+        remembered = state.get("active_dataset") or {}
+        if not raw and not remembered:
+            return reply("Chưa có file dữ liệu nào trong cuộc trò chuyện này.\n\n" + USAGE)
+        path = resolve(raw, state) if raw else Path(remembered["path"])
+        sheet = sheet or ("" if raw else remembered.get("sheet", ""))
+        try:
+            table = load_cached(path, sheet)
+        except DataError as exc:
+            return reply(f"{exc}\n\n{USAGE}")
+        except (OSError, ValueError) as exc:
+            return reply(f"Không đọc được {path.name}: {type(exc).__name__}: {exc}")
+        dataset = {"path": str(path), "sheet": table.sheet}
+        folded = dq.fold(question).strip(" ?.!")
+        if folded in OVERVIEW:
+            return reply(overview(table) + "\n\n_0 request · hỏi tiếp: `/data <câu hỏi>`_", dataset)
+
+        spec, requests = dq.rule_query(table, question), 0
+        if spec is None:
+            if not llm_enabled():
+                return reply("Câu này cần Gemini để hiểu (có điều kiện lọc hoặc cách hỏi lạ) nhưng HUB_DATA_LLM=false. "
+                             "Hỏi dạng `tổng <cột số> theo <cột>`, `top 5 <cột> theo <cột số>`, `đếm theo <cột>`.",
+                             dataset)
+            progress("Gemini đọc câu hỏi (chỉ thấy tên cột và vài giá trị mẫu)…")
+            try:
+                spec, requests = ask_model(dq.query_prompt(schema_text(table, samples()), question)), 1
+            except Exception as exc:
+                return reply(f"Không hỏi được Gemini ({type(exc).__name__}: {exc}).", dataset)
+            if spec.unsupported.strip():
+                return reply(f"Bảng `{table.name}` không trả lời được câu này: {spec.unsupported.strip()}\n\n"
+                             f"Các cột: {', '.join(table.columns)}", dataset)
+        try:
+            columns, rows, matched = dq.execute(table, spec)
+        except dq.QueryError as exc:
+            who = "Truy vấn Gemini đưa ra" if requests else "Câu hỏi"
+            return reply(f"{who} không chạy được: {exc}.\nHiểu là: {dq.describe(spec)}", dataset)
+        text = dq.render(table, spec, columns, rows, matched)
+        if spec.chart != "none":
+            saved = chart.save_chart(spec.chart, spec.title or dq.describe(spec), columns, rows, len(spec.group_by))
+            text += f"\n\nBiểu đồ: {saved}" if saved else "\n\n(Không vẽ được biểu đồ: kết quả không có nhóm nào.)"
+        cost = ("0 request (Python hiểu câu hỏi)" if not requests else
+                f"1 request: Gemini chỉ thấy tên cột, kiểu và ≤{samples()} giá trị mẫu mỗi cột, không thấy các dòng")
+        return reply(f"{text}\n\n_{cost}_", dataset)
+
+    return node

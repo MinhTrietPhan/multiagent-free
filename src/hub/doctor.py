@@ -70,15 +70,31 @@ def check_model() -> list[tuple[str, str]]:
     from .config import MODEL_POOL
     from .usage import parse_limits
 
+    from .providers import missing_key, ollama_reachable, provider_of
+
     rows = []
+    gemini = [m for m in MODEL_POOL if not provider_of(m)]
+    others = [m for m in MODEL_POOL if provider_of(m)]
     key_name = next((n for n in ("GOOGLE_API_KEY", "GEMINI_API_KEY") if os.getenv(n, "").strip()), "")
     if key_name:
         rows.append((OK, f"API key Gemini: đã đặt ({key_name})"))
-    else:
-        rows.append((FAIL, "API key Gemini: thiếu GOOGLE_API_KEY — QA/Code/Supervisor không chạy được "
-                           "(research vẫn chạy với HUB_RESEARCH_LLM=false)"))
+    elif gemini:
+        usable_others = [m for m in others if not missing_key(m)]
+        rows.append((WARN if usable_others else FAIL,
+                     "API key Gemini: thiếu GOOGLE_API_KEY — " + (
+                         f"chỉ dùng được {', '.join(usable_others)}" if usable_others else
+                         "QA/Code/Supervisor không chạy được (research vẫn chạy với HUB_RESEARCH_LLM=false)")))
     rows.append((OK, "MODEL_POOL: " + ", ".join(MODEL_POOL)) if MODEL_POOL
                 else (FAIL, "MODEL_POOL rỗng: đặt HUB_MODELS trong .env"))
+    for model in others:
+        if need := missing_key(model):
+            rows.append((WARN, f"{model}: thiếu {need} trong .env, model này bị bỏ qua"))
+        elif provider_of(model) == "ollama":
+            rows.append((OK, f"{model}: Ollama đang chạy (máy này, không gửi dữ liệu ra ngoài)") if ollama_reachable()
+                        else (WARN, f"{model}: không kết nối được Ollama ({os.getenv('OLLAMA_BASE_URL') or 'localhost:11434'}); "
+                                    "mở Ollama hoặc bỏ model này khỏi pool"))
+        else:
+            rows.append((OK, f"{model}: đã có key ({provider_of(model)}; prompt đã che dữ liệu nhạy cảm được gửi tới đây)"))
     try:
         limits = parse_limits()
     except Exception as exc:
@@ -189,8 +205,44 @@ def check_ping() -> list[tuple[str, str]]:
         return [(FAIL, f"Gọi thử Gemini thất bại: {type(exc).__name__}: {str(exc)[:200]}")]
 
 
+def _chromium_installed() -> bool:
+    folders = [os.getenv("PLAYWRIGHT_BROWSERS_PATH", "")]
+    folders += [str(Path(os.getenv("LOCALAPPDATA", "")) / "ms-playwright"), str(Path.home() / ".cache" / "ms-playwright"),
+                str(Path.home() / "Library" / "Caches" / "ms-playwright")]
+    return any(folder and Path(folder).is_dir() and any(Path(folder).glob("chromium*")) for folder in folders)
+
+
+def check_tools() -> list[tuple[str, str]]:
+    """Programs the newer agents call: gh (/review pr, /git pr), Chromium (/browse), speech (voice), embeddings."""
+    import shutil
+    from . import voice
+    from .code_search import embed_model
+    rows = []
+    rows.append((OK, "GitHub CLI (gh): có") if shutil.which("gh") else
+                (SKIP, "GitHub CLI (gh): chưa cài → cần cho /git pr, /review pr (cli.github.com, rồi `gh auth login`)"))
+    if not _has_module("playwright"):
+        rows.append((SKIP, "/browse: chưa cài Playwright → pip install -e \".[research-browser]\" && playwright install chromium"))
+    elif not _chromium_installed():
+        rows.append((WARN, "/browse: đã có Playwright nhưng thiếu Chromium → chạy `playwright install chromium`"))
+    else:
+        rows.append((OK, "/browse: Playwright + Chromium sẵn sàng"))
+    engine = voice.mode()
+    rows.append({"off": (SKIP, "Tin nhắn thoại: tắt (HUB_VOICE=off)"),
+                 "local": (OK, f"Tin nhắn thoại: Whisper trên máy ({os.getenv('HUB_WHISPER_MODEL', 'small')}), 0 request")
+                 if _has_module("faster_whisper") else (WARN, "HUB_VOICE=local nhưng chưa cài faster-whisper → pip install -e \".[voice]\""),
+                 "gemini": (OK, "Tin nhắn thoại: Gemini (1 request mỗi tin; cài faster-whisper để chạy trên máy)")}[engine])
+    model = embed_model()
+    if model:
+        from .providers import ollama_reachable
+        rows.append((OK, f"Tìm code theo nghĩa: BM25 + embedding Ollama `{model}`") if ollama_reachable() else
+                    (WARN, f"HUB_EMBED_MODEL={model} nhưng Ollama không chạy → chỉ dùng BM25 (vẫn chạy được)"))
+    else:
+        rows.append((OK, "Tìm code theo nghĩa: BM25 trên máy (thêm HUB_EMBED_MODEL=ollama:nomic-embed-text để mạnh hơn)"))
+    return rows
+
+
 SECTIONS = (
-    ("Model", check_model), ("Thư viện", check_packages), ("Lưu trữ", check_storage),
+    ("Model", check_model), ("Thư viện", check_packages), ("Công cụ", check_tools), ("Lưu trữ", check_storage),
     ("Workspace", check_workspace), ("Bảo mật", check_privacy), ("Bí mật trong git", check_env_files),
     ("Telegram", check_telegram),
 )

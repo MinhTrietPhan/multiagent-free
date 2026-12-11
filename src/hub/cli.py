@@ -349,6 +349,39 @@ def parse_route(text: str, names: list[str]) -> tuple[str | None, str]:
     return (None, text)
 
 
+PASTE_GAP = 0.08          # seconds: lines arriving faster than this after Enter were pasted together
+
+
+def _more_pending(timeout: float = PASTE_GAP) -> bool:
+    """More pasted lines are already waiting in the console (an interactive terminal only)."""
+    try:
+        if not sys.stdin.isatty():
+            return False
+        if os.name == "nt":
+            import msvcrt
+            end = time.monotonic() + timeout
+            while time.monotonic() < end:
+                if msvcrt.kbhit():
+                    return True
+                time.sleep(0.01)
+            return False
+        import select
+        return bool(select.select([sys.stdin], [], [], timeout)[0])
+    except (OSError, ValueError, ImportError):
+        return False
+
+
+def read_message(prompt: str, more=_more_pending, read=input, max_lines: int = 500) -> str:
+    """One message, even when several lines were pasted at once: the terminal hands them over one line
+    per input() call, which used to make every pasted line its own turn (and its own Gemini request)."""
+    lines = [read(prompt)]
+    while len(lines) < max_lines and more():
+        lines.append(read(""))
+    if len(lines) > 1:
+        print(_paint(f"(đã gộp {len(lines)} dòng dán vào một tin nhắn)", "dim", _color_enabled()))
+    return "\n".join(lines)
+
+
 def _chat_input(_prompt: str = "") -> str:
     if _prompt:
         print(_paint(_prompt, "yellow", _color_enabled()))
@@ -378,8 +411,12 @@ def help_text() -> str:
               '/doc <đường dẫn> | <câu hỏi> -> hỏi file PDF/DOCX/TXT/MD/code hoặc ảnh (1 request; bỏ câu hỏi để tóm tắt).',
               'Ảnh: kéo file ảnh vào terminal, hoặc Win+Shift+S rồi /paste [câu hỏi] (1 request). '
               'Kèm /code, /qa... (vd /paste /code sửa lỗi này) để agent dùng nội dung ảnh (+1 request).',
-              '/review [đường dẫn] -> review thay đổi chưa commit của project (1 request).',
-              '/git [diff | branch <tên> | commit ["msg"] | commit push | push | pr] -> git của project, mọi lệnh ghi đều hỏi trước (commit/PR không có message: 1 request).',
+              '/review [đường dẫn] -> review thay đổi chưa commit của project (1 request) · /review pr <số> [gửi] -> review PR GitHub qua gh, gửi để đăng góp ý lên PR · /code sửa theo review -> sửa theo góp ý.',
+              '/git [diff | branch <tên> | commit ["msg"] | commit push | push | pr | merge [nhánh]] -> git của project, mọi lệnh ghi đều hỏi trước (commit/PR không có message: 1 request).',
+              '/code plan <yêu cầu> -> việc lớn: lập kế hoạch nhiều bước (1 request), duyệt một lần, làm từng bước trên nhánh hub/… · /code tiếp · /code plan [huỷ | bỏ qua].',
+              '/run [test | build | install | <lệnh>] -> chạy lệnh trong project và xem output (0 request); cài đặt/lệnh lạ hỏi trước, shell/xoá file bị chặn.',
+              '/browse <url> [mobile] [bấm "nút"] [| câu hỏi] -> mở trang/web app localhost: lỗi console, request hỏng, ảnh chụp (0 request; có câu hỏi: 1).',
+              '/data <file csv/xlsx/json> [| câu hỏi] -> tổng quan cột, tổng/TB/đếm theo nhóm, top, biểu đồ SVG (thường 0 request; câu có điều kiện: 1 request, Gemini chỉ thấy tên cột).',
               '/undo · /undo list · /undo <id> · /undo yes <id> -> xem/hoàn tác lần sửa code của /code (0 request).',
               '/doctor [ping] -> kiểm tra cài đặt; ping gọi thử Gemini 1 request (không in giá trị key).',
               'Lệnh: /models · /usage · /privacy · /doctor · /agents · /skills · /tools · /tool <name> <JSON> · /history · '
@@ -388,13 +425,16 @@ def help_text() -> str:
 
 
 def models_report() -> str:
+    from .providers import missing_key
     nxt = TRACKER.next_model(MODEL_POOL)
     lines = ['Model pool (ưu tiên từ trên xuống, ▶ = model sẽ được gọi tiếp theo):']
     for m in MODEL_POOL:
         left = TRACKER.cooldown_left(m)
         status = f'   ✗ đang nghỉ, còn ~{left // 60 + 1} phút' if left else ''
-        lines.append(f"  {'▶' if m == nxt else ' '} {m:<28}{TRACKER.calls.get(m, 0):>4} request{status}")
-    lines.append('(Số request tính từ lúc mở chương trình; Gemini không trả quota còn lại.)')
+        if need := missing_key(m):
+            status = f'   ✗ bỏ qua: thiếu {need}'
+        lines.append(f"  {'▶' if m == nxt and not need else ' '} {m:<28}{TRACKER.calls.get(m, 0):>4} request{status}")
+    lines.append('(Số request tính từ lúc mở chương trình; nhà cung cấp không trả quota còn lại.)')
     return '\n'.join(lines)
 
 
@@ -503,7 +543,7 @@ def main():
     _resume_pending_at_start(app, config, store, thread_id)
     while True:
         try:
-            text = input(input_prompt()).strip()
+            text = read_message(input_prompt()).strip()
         except (EOFError, KeyboardInterrupt):
             break
         if not text:
@@ -656,6 +696,9 @@ def main():
         if text.startswith("/") and forced is None:
             print(f'Không có lệnh/agent "{cmd}". Gõ /help.')
             continue
+        if forced and not body:
+            from .registry import default_request
+            body = default_request(forced)
         if forced and not body:
             print(f"Thêm nội dung sau /{forced}. Ví dụ: /{forced} ...")
             continue

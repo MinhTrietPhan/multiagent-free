@@ -425,12 +425,61 @@ def _browser_fallback_enabled() -> bool:
     return os.getenv("HUB_RESEARCH_BROWSER_FALLBACK", "true").lower() in {"1", "true", "yes", "on"}
 
 
+_SO_QUESTION = re.compile(r"^https?://(?:www\.)?stackoverflow\.com/(?:q|questions)/(\d+)", re.IGNORECASE)
+SO_API = "https://api.stackexchange.com/2.3"
+
+
+def _so_json(path: str, params: dict) -> dict:
+    import requests
+    response = requests.get(f"{SO_API}{path}", params={"site": "stackoverflow", **params}, timeout=15,
+                            headers={"User-Agent": BOT_USER_AGENT, "Accept": "application/json"})
+    response.raise_for_status()
+    data = response.json()
+    return data if isinstance(data, dict) else {}
+
+
+def fetch_stackoverflow(url: str, api=_so_json, max_answers: int = 3) -> tuple[str, str, str | None] | None:
+    """A Stack Overflow question read through the free API (the site itself answers bots with 403):
+    the question, then the accepted answer and the best-voted ones. None for other URLs."""
+    match = _SO_QUESTION.match(url or "")
+    if not match:
+        return None
+    qid = match.group(1)
+    question = (api(f"/questions/{qid}", {"filter": "withbody"}).get("items") or [None])[0]
+    if not question:
+        raise FetchError("Stack Overflow API: không có câu hỏi này", category="not_found")
+    answers = api(f"/questions/{qid}/answers", {"filter": "withbody", "sort": "votes", "order": "desc",
+                                                "pagesize": 10}).get("items") or []
+    answers.sort(key=lambda a: (not a.get("is_accepted"), -int(a.get("score") or 0)))
+    parts = [f"Câu hỏi: {_text_of(question.get('title', ''))} ({question.get('score', 0)} điểm)",
+             _text_of(question.get("body", ""))]
+    for answer in answers[:max_answers]:
+        mark = "Câu trả lời ĐƯỢC CHẤP NHẬN" if answer.get("is_accepted") else "Câu trả lời"
+        parts += [f"{mark} ({answer.get('score', 0)} điểm):", _text_of(answer.get("body", ""))]
+    created = question.get("last_activity_date") or question.get("creation_date")
+    published = datetime.fromtimestamp(created, tz=timezone.utc).isoformat() if created else None
+    return "\n\n".join(p for p in parts if p.strip()), question.get("link") or url, published
+
+
+def _text_of(html_text: str) -> str:
+    """Body HTML -> text that keeps code blocks readable."""
+    import html as html_lib
+    text = re.sub(r"<pre[^>]*>\s*<code[^>]*>(.*?)</code>\s*</pre>", lambda m: "\n```\n" + m.group(1) + "\n```\n",
+                  html_text or "", flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r"<(?:br|/p|/li|/h\d)\s*/?>", "\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", "", text)
+    return re.sub(r"\n{3,}", "\n\n", html_lib.unescape(text)).strip()
+
+
 def fetch_page(url: str) -> tuple[str, str, str | None, list[dict[str, str]]]:
     """Fetch one page: text, final URL, publication date (when published) and outgoing links.
 
     HTML pages keep their tables; PDFs are read as text; thin JS-rendered pages are rendered
-    in a headless browser when Playwright is installed.
+    in a headless browser when Playwright is installed. Stack Overflow questions come from its API.
     """
+    so = fetch_stackoverflow(url)
+    if so is not None:
+        return so[0], so[1], so[2], []
     if is_redirect_page(url) and _browser_fallback_enabled():
         # Plain HTTP only ever gets the redirect shell for these links: go straight to the browser.
         try:
@@ -467,6 +516,9 @@ def fetch_page(url: str) -> tuple[str, str, str | None, list[dict[str, str]]]:
 
 def fetch_article_meta(url: str) -> tuple[str, str, str | None]:
     """Fetch one article: text, final URL and publication date (when published)."""
+    so = fetch_stackoverflow(url)
+    if so is not None:
+        return so
     html, final_url = fetch_html(url)
     published = extract_published(html)
     text = extract_text(html)

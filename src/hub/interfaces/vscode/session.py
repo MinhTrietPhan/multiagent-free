@@ -146,6 +146,9 @@ class HubSession:
             from ...registry import AGENTS
             forced, body = parse_route(text, [a.name for a in AGENTS])
             if forced and not body and not files:
+                from ...registry import default_request
+                body = default_request(forced)
+            if forced and not body and not files:
                 return emit({"type": "error", "message": f"Thêm nội dung sau /{forced}."})
             if text.startswith("/") and forced is None:
                 return emit({"type": "error", "message": f"Không có lệnh `{head}`. Gõ `/` để xem danh sách."})

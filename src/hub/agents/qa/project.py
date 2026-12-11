@@ -5,6 +5,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 from pathlib import Path
 
 from langgraph.types import interrupt
@@ -210,6 +211,36 @@ def _extract_project_hint(text: str) -> str | None:
     return hint or None
 
 
+def _fold(text: str) -> str:
+    """Case- and accent-insensitive: 'Trò chơi con rắn' -> 'tro choi con ran' (matches tro-choi-con-ran)."""
+    text = unicodedata.normalize("NFD", (text or "").replace("đ", "d").replace("Đ", "D"))
+    return "".join(c for c in text if unicodedata.category(c) != "Mn").casefold()
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"[\W_]+", "", _fold(text), flags=re.UNICODE)
+
+
+def _name_tokens(name: str) -> list[str]:
+    return [t.casefold() for t in re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", name)]
+
+
+def _token_match(text: str, pool: list[Path]) -> list[Path]:
+    """The ONE project whose name shares the most words with `text` ('bearing á' -> Bearing_GAF_HybridDL).
+    Only used where the user is naming a project (an answer to 'which project?', 'dự án <tên>')."""
+    words = set(re.findall(r"\w+", _fold(text)))
+    scores = {}
+    for project in pool:
+        hits = [t for t in set(_name_tokens(project.name)) if len(t) >= 3 and t not in _GENERIC_NAMES and t in words]
+        if hits:
+            scores[project] = sum(len(t) for t in hits)
+    if not scores:
+        return []
+    best = max(scores.values())
+    top = [p for p, score in scores.items() if score == best]
+    return top if len(top) == 1 else []
+
+
 def _looks_like_a_name(hint: str) -> bool:
     """A hint that matched no project still counts as a name unless it is one short/generic word."""
     words = hint.split()
@@ -217,22 +248,18 @@ def _looks_like_a_name(hint: str) -> bool:
 
 
 def _match_projects(hint: str, projects: list[Path]) -> list[Path]:
-    normalized = re.sub(r"\W+", "", hint.casefold(), flags=re.UNICODE)
+    normalized = _squash(hint)          # '_' counts as a separator too: 'bearing gaf' ~ Bearing_GAF_HybridDL
     if not normalized:
         return []
-    exact = [p for p in projects if re.sub(r"\W+", "", p.name.casefold(), flags=re.UNICODE) == normalized]
+    exact = [p for p in projects if _squash(p.name) == normalized]
     if exact:
         return exact
-    return [
-        p for p in projects
-        if normalized in re.sub(r"\W+", "", p.name.casefold(), flags=re.UNICODE)
-        or re.sub(r"\W+", "", p.name.casefold(), flags=re.UNICODE) in normalized
-    ]
+    return [p for p in projects if normalized in _squash(p.name) or _squash(p.name) in normalized]
 
 
 def _name_pattern(name: str) -> re.Pattern | None:
     """'agent-hub' / 'AgentHub' / 'Bearing_GAF_HybridDL' -> regex that also matches 'agent hub', 'agenthub'."""
-    tokens = [t.casefold() for t in re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", name)]
+    tokens = _name_tokens(name)
     if not tokens:
         return None
     if len(tokens) == 1 and (len(tokens[0]) < 5 or tokens[0] in _GENERIC_NAMES):
@@ -244,7 +271,7 @@ def _name_pattern(name: str) -> re.Pattern | None:
 
 def mentioned_projects(text: str, projects: list[Path]) -> list[Path]:
     """Projects whose folder name appears in the message ('agent hub nè' -> agent-hub)."""
-    folded = (text or "").casefold()
+    folded = _fold(text)
     patterns = {}
     for project in projects:
         pattern = _name_pattern(project.name)
@@ -271,7 +298,7 @@ def _answer_to_path(answer: str, candidates: list[Path]) -> Path | None:
     except OSError:
         pass
     pool = candidates or discover_projects()
-    matches = mentioned_projects(value, pool) or _match_projects(value, pool)
+    matches = mentioned_projects(value, pool) or _match_projects(value, pool) or _token_match(value, pool)
     return matches[0] if len(matches) == 1 else None
 
 
@@ -342,7 +369,7 @@ def resolve_project(state: dict, question: str, *, allow_interrupt: bool = True)
     hint = _extract_project_hint(question)
     if hint:
         projects = discover_projects()
-        matches = mentioned_projects(hint, projects) or _match_projects(hint, projects)
+        matches = mentioned_projects(hint, projects) or _match_projects(hint, projects) or _token_match(hint, projects)
         if len(matches) == 1:
             return matches[0], "name"
         if len(matches) > 1:

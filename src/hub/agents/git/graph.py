@@ -130,6 +130,8 @@ def build_git_graph(llm_factory=None, runner=None, checkpointer=None):
             plan = ops.plan_commit(repo, arg, action == "commit_push", write_message, run)
         elif action == "push":
             plan = ops.plan_push(repo, run)
+        elif action == "merge":
+            plan = ops.plan_merge(repo, arg, run)
         else:
             plan = ops.plan_pr(repo, arg, write_pr, run)
         if not plan.steps:

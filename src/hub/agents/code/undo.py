@@ -11,6 +11,10 @@ a manifest (project root, request, and the hash of every file right after the ch
 
 Changes must be undone newest first: undoing an older one while a newer one touched the same file
 shows up as a conflict.
+
+A patch you approved and the fixes the agent then applied without asking (lint --fix, repairs inside
+the same files) share a ``group`` in their manifests: undoing any of them undoes the whole chain,
+newest first.
 """
 from __future__ import annotations
 
@@ -43,6 +47,7 @@ class Backup:
     undone: str = ""
     manifest: bool = True
     created_dirs: list[str] = field(default_factory=list)
+    group: str = ""
 
 
 def _same_dir(a: str | Path, b: str | Path) -> bool:
@@ -64,7 +69,8 @@ def load_backup(path: Path) -> Backup:
                           created=str(data.get("created") or ""), note=str(data.get("note") or ""),
                           changes=[c for c in data.get("changes") or [] if isinstance(c, dict) and c.get("path")],
                           undone=str(data.get("undone_at") or ""),
-                          created_dirs=[str(d) for d in data.get("created_dirs") or [] if isinstance(d, str)])
+                          created_dirs=[str(d) for d in data.get("created_dirs") or [] if isinstance(d, str)],
+                          group=str(data.get("group") or ""))
     # Backups made before manifests existed: list them, but they cannot be undone automatically.
     files = sorted(p.relative_to(path).as_posix() for p in path.rglob("*")
                    if p.is_file() and not (set(p.relative_to(path).parts) & _INTERNAL))
@@ -90,11 +96,23 @@ def find_backup(backup_id: str, base: Path | None = None) -> Backup | None:
     return (exact or matches)[0] if len(exact or matches) == 1 else None
 
 
-def conflicts(backup: Backup) -> list[str]:
-    """Files whose current content is not what this change wrote."""
+def chain(backup: Backup) -> list[Backup]:
+    """The approved patch and its automatic repairs (same group, same project), newest first."""
+    if not backup.manifest or not backup.group:
+        return [backup]
+    members = [b for b in list_backups(base=backup.path.parent, limit=10_000)
+               if b.manifest and b.group == backup.group and _same_dir(b.root, backup.root)]
+    return members or [backup]
+
+
+def conflicts(backup: Backup, skip: set[str] | None = None) -> list[str]:
+    """Files whose current content is not what this change wrote (`skip`: files a newer change of the
+    same chain wrote afterwards, checked against that change instead)."""
     root = Path(backup.root)
     found: list[str] = []
     for change in backup.changes:
+        if skip and change["path"] in skip:
+            continue
         target = root / change["path"]
         expected = change.get("after_sha256")
         if not target.is_file():
@@ -114,7 +132,45 @@ class UndoResult:
     removed: list[str] = field(default_factory=list)
 
 
+def chain_conflicts(members: list[Backup]) -> list[str]:
+    found: list[str] = []
+    newer: set[str] = set()
+    for member in members:                               # newest first
+        found += conflicts(member, newer)
+        newer |= {c["path"] for c in member.changes}
+    return found
+
+
 def undo(backup: Backup, force: bool = False) -> UndoResult:
+    """Undo one change, or the whole chain it belongs to (newest first)."""
+    if backup.undone or not backup.manifest:
+        return _undo_one(backup, force)
+    members = [b for b in chain(backup) if not b.undone]
+    if len(members) <= 1:
+        return _undo_one(backup, force)
+    problems = chain_conflicts(members)
+    if problems and not force:
+        return UndoResult(False, "Không hoàn tác vì có xung đột:\n" + "\n".join(f"- {p}" for p in problems)
+                          + f"\nGõ /undo force {backup.id} để vẫn hoàn tác (bản hiện tại vẫn được lưu lại).")
+    total = UndoResult(True, "")
+    for member in members:
+        one = _undo_one(member, force=True)            # conflicts inside the chain were checked above
+        total.restored += [p for p in one.restored if p not in total.restored]
+        total.removed += [p for p in one.removed if p not in total.removed]
+        if not one.ok:
+            return UndoResult(False, f"Hoàn tác dừng ở lần sửa {member.id}: {one.message}", total.restored,
+                              total.removed)
+    parts = []
+    if total.restored:
+        parts.append("khôi phục " + ", ".join(total.restored))
+    if total.removed:
+        parts.append("xoá file đã tạo " + ", ".join(total.removed))
+    total.message = (f"Đã hoàn tác cả đợt {len(members)} lần sửa (patch bạn duyệt và các lần tự sửa lỗi): "
+                     + "; ".join(parts or ["không còn gì để đổi"]) + ".")
+    return total
+
+
+def _undo_one(backup: Backup, force: bool = False) -> UndoResult:
     if not backup.manifest:
         return UndoResult(False, f"Backup {backup.id} được tạo trước khi có manifest; hãy chép tay từ {backup.path}.")
     if backup.undone:
@@ -190,19 +246,26 @@ def undo(backup: Backup, force: bool = False) -> UndoResult:
 
 
 def describe(backup: Backup) -> str:
+    members = [b for b in chain(backup) if not b.undone] if not backup.undone else [backup]
     lines = [f"Lần sửa {backup.id}" + (f" · {backup.created}" if backup.created else "")
              + (f" · project {backup.root}" if backup.root else "")]
+    if len(members) > 1:
+        lines.append(f"Cùng đợt với {len(members) - 1} lần tự sửa lỗi sau khi bạn duyệt: hoàn tác sẽ gỡ cả đợt.")
     if backup.note:
         lines.append(f"Yêu cầu: {backup.note}")
-    for change in backup.changes:
-        what = "tạo mới → sẽ xoá" if change.get("action") == "create" else "đã sửa → khôi phục bản cũ"
-        lines.append(f"- {change['path']}: {what}")
+    actions: dict[str, str] = {}
+    for member in reversed(members):                     # oldest first: a file created in the chain stays "created"
+        for change in member.changes:
+            actions.setdefault(change["path"], change.get("action", "modify"))
+    for path, action in actions.items():
+        what = "tạo mới → sẽ xoá" if action == "create" else "đã sửa → khôi phục bản cũ"
+        lines.append(f"- {path}: {what}")
     if not backup.manifest:
         lines.append("(Backup cũ, không có manifest: không hoàn tác tự động được.)")
     elif backup.undone:
         lines.append(f"(Đã hoàn tác lúc {backup.undone}.)")
     else:
-        problems = conflicts(backup) if Path(backup.root).is_dir() else ["không tìm thấy project"]
+        problems = chain_conflicts(members) if Path(backup.root).is_dir() else ["không tìm thấy project"]
         lines += [f"⚠ {p}" for p in problems]
         lines.append(f"Gõ /undo yes {backup.id} để hoàn tác.")
     return "\n".join(lines)
@@ -210,6 +273,8 @@ def describe(backup: Backup) -> str:
 
 def _line(backup: Backup) -> str:
     state = " · đã hoàn tác" if backup.undone else (" · cũ, không có manifest" if not backup.manifest else "")
+    if backup.group and backup.group != backup.id:
+        state += f" · tự sửa lỗi của {backup.group}"
     note = f" · {backup.note[:60]}" if backup.note else ""
     return f"- {backup.id} · {len(backup.changes)} file{note}{state}"
 

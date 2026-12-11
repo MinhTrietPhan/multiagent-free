@@ -1,7 +1,6 @@
 """Settings page backend: .env editing (secrets never returned), Code Agent settings, MCP store and probe."""
 import io
 import json
-import os
 import sys
 
 import pytest

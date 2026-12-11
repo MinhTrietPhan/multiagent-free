@@ -75,10 +75,65 @@ _UPGRADE_VERBS = ("cải thiện", "nâng cấp", "làm lại", "viết lại", 
 _APP_NOUNS = ("game", "giao diện", "app", "ứng dụng", "web", "trang", "dự án", "đồ án", "phiên bản")
 _CODE_FILE = re.compile(r"\b[\w/.-]+\.(?:py|js|ts|tsx|jsx|go|rs|java|kt|cs|cpp|c|h|rb|php|sql|toml|ya?ml|json)\b")
 _URL = re.compile(r"https?://\S+", re.IGNORECASE)
+_LOCAL_URL = re.compile(r"(?<![\w.])(?:https?://)?(?:localhost|127\.0\.0\.1|\[::1\]|[\w-]+\.localhost)(?::\d+)?\b",
+                        re.IGNORECASE)
+_BROWSE_WORDS = ("chụp màn hình", "chụp trang", "screenshot", "console", "giao diện", "bản mobile", "trên điện thoại",
+                 "responsive", "bấm thử", "click thử", "mở thử", "trình duyệt", "browser")
+_DATA_FILE = re.compile(r"[\w\-]\.(?:csv|tsv|xlsx|xlsm)\b", re.IGNORECASE)
+_DATA_WORDS = ("phân tích", "thống kê", "tổng", "trung bình", "đếm", "bao nhiêu", "biểu đồ", "top ", "cao nhất",
+               "thấp nhất", "nhiều nhất", "ít nhất", "theo tháng", "theo năm", "theo ngày", "theo quý", "tổng quan",
+               "dữ liệu", "số liệu", "analy", "average", "total", "chart", "plot", "summar")
+# The whole message is one folder path (the most frequent real message: "D:\code\my-project"): context agent
+_PATH_ONLY = re.compile(r"""^["'`]?((?:[a-z]:[\\/]|[\\/]|~[\\/])[^"'`\n]*?)["'`]?\s*$""", re.IGNORECASE)
+
+
+def _is_code_config(text: str) -> bool:
+    words = text.split()
+    if not words or words[0] not in {"config", "settings"}:
+        return False
+    if len(words) == 1:
+        return True
+    from dataclasses import fields
+    from .agents.code.settings import CodeSettings
+    return words[1].split("=")[0].replace("-", "_") in {f.name for f in fields(CodeSettings)} | {"reset"}
+
+
+# A message that is only a command line (what people paste from a README): run it, never ask Gemini about it.
+_COMMAND_LINE = re.compile(
+    r"^(?:\$\s+)?(?:pytest|py\.test"
+    r"|python3?(?:\.exe)?\s+(?:-m\s+[\w.]+|[\w./\\-]+\.py)"
+    r"|pip3?\s+install|(?:npm|pnpm|yarn|bun)\s+(?:test|start|install|i|ci|run\s+[\w:.-]+|run-script\s+[\w:.-]+)"
+    r"|npx\s+[\w@./-]+|node\s+[\w./-]+\.[cm]?js|go\s+(?:build|run|test|vet|mod)|cargo\s+(?:build|run|test|check|clippy)"
+    r"|dotnet\s+(?:build|run|test|restore))(?:\s+[^\n?]*)?$"
+    r"|^(?:make|mvn|gradle|\./gradlew|\./mvnw)(?:\s+[\w:.=-]+)?$"
+    r"|^(?:chạy|chay|run)\s+(?:các\s+|cac\s+|the\s+|all\s+)?(?:unit\s+)?(?:tests?|build)"
+    r"(?:\s+(?:giúp|giup|đi|di|nhé|nhe|cho)(?:\s+(?:tôi|toi|mình|minh|em))?)?$", re.IGNORECASE)
+
+
+def _is_command_line(text: str) -> bool:
+    text = text.strip()
+    if not text or "\n" in text or len(text) > 200 or not _COMMAND_LINE.match(text):
+        return False
+    return not _VI_TEXT.search(text) or text.casefold().startswith(("chạy", "chay"))
+
+
+_VI_TEXT = re.compile(r"[ăâđêôơưàảãáạằẳẵắặầẩẫấậèẻẽéẹềểễếệìỉĩíịòỏõóọồổỗốộờởỡớợùủũúụừửữứựỳỷỹýỵ]", re.IGNORECASE)
+
+
+def _is_folder_path(text: str) -> bool:
+    match = _PATH_ONLY.match(text.strip())
+    if not match:
+        return False
+    try:
+        from pathlib import Path
+        return Path(match.group(1).strip()).expanduser().is_dir()
+    except (OSError, ValueError):
+        return False
 # Git requests that start the message: "commit và push", "push code lên", "tạo nhánh x", "mở pr"
 _GIT = re.compile(r"^(?:hãy\s+|giúp\s+(?:tôi\s+|mình\s+)?|làm ơn\s+)?(?:git\s+)?"
                   r"(?:commit\b|push\b|(?:tạo|mở|open|create)\s+(?:một\s+)?(?:pr|pull request|nhánh|branch)\b|"
-                  r"(?:chuyển|switch)\s+(?:sang\s+)?(?:nhánh|branch)\b|git\s+(?:status|diff|log)\b)")
+                  r"(?:chuyển|switch)\s+(?:sang\s+)?(?:nhánh|branch)\b|git\s+(?:status|diff|log|merge)\b|"
+                  r"(?:gộp|merge)\s+(?:nhánh|branch)\b)")
 _SEARCH_PREFIXES = ("tìm hàm", "tìm class", "tìm chỗ", "tìm nơi", "tìm file", "tìm chuỗi", "find ", "where is ")
 _FOLLOW_UPS = {"tiếp", "tiếp tục", "làm tiếp", "sửa tiếp", "thêm nữa", "continue", "go on", "tiếp đi",
                "làm tiếp đi", "ok tiếp", "tiếp tục đi"}
@@ -120,6 +175,14 @@ def _mentions_mcp(text: str) -> bool:
     return any(re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w-])", text) for n in names)
 
 
+def _is_data_question(text: str, last_agent: str | None) -> bool:
+    if _has(text, _CODE_VERBS) or _CODE_FILE.search(text):
+        return False                    # "sửa hàm đọc data.csv trong loader.py" is code work
+    if _DATA_FILE.search(text):
+        return _has(text, _DATA_WORDS) or len(text.split()) <= 3     # "sales.xlsx" alone: its overview
+    return last_agent == "data" and _has(text, _DATA_WORDS) and not _URL.search(text)
+
+
 def keyword_route(request: str, names: list[str], last_agent: str | None = None) -> str | None:
     """Python routing for unambiguous messages; ``None`` means "ask the LLM".
 
@@ -134,6 +197,17 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None)
         return None
     if text.rstrip(" .!") in _FOLLOW_UPS and last_agent in names:
         return last_agent
+    if "context" in names and _is_folder_path(user_words(request)):
+        return "context"                # a pasted project folder alone: build its PROJECT_CONTEXT (0 requests)
+    if "code" in names and _is_code_config(text):
+        return "code"                   # "config max_context_chars 60000": the Code Agent's own settings
+    if "run" in names and _is_command_line(user_words(request)):
+        return "run"                    # "pytest -x", "npm run build", "pip install -e .": run it (0 requests)
+    if "browse" in names and (_LOCAL_URL.search(text) and not _CODE_FILE.search(text) and not _has(text, _CODE_VERBS)
+                              or _URL.search(text) and _has(text, _BROWSE_WORDS)):
+        return "browse"                 # "kiểm tra localhost:5173", "chụp màn hình https://…" (0 requests)
+    if "data" in names and _is_data_question(text, last_agent):
+        return "data"                   # "phân tích sales.xlsx", or "tổng doanh thu theo tháng" right after /data
     chat = "chat" in names
     file_or_ident = bool(_CODE_FILE.search(text) or _IDENTIFIER.search(original))
     small_talk = len(text.split()) <= 8 and _SMALL_TALK.match(text) and not _has(text, _CODE_VERBS)

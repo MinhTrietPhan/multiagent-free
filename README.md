@@ -18,7 +18,7 @@ Dự án được tối ưu cho **Gemini API miễn phí**: ít request, ít tok
 ```text
 CLI / Telegram Bot / VS Code
   -> Supervisor (luật từ khoá bằng Python trước; LLM chỉ khi câu mơ hồ, có kèm lịch sử gần đây)
-      -> Chat / QA / Search / Context / Research / Code / Git
+      -> Chat / QA / Search / Context / Research / Code / Git / Run
       -> Orchestrator (chỉ phối hợp các agent parallel-safe)
 
 Mọi request Gemini -> LLM Gateway (model_router.py)
@@ -26,7 +26,7 @@ Mọi request Gemini -> LLM Gateway (model_router.py)
 
 Research Agent
   -> Planner (Python cho tin tức ngắn; Gemini cho câu hỏi/kiểm chứng/câu hỏi tiếp: câu hỏi độc lập, truy vấn, từ khoá 2 thứ tiếng)
-  -> vòng: Search (Brave/Tavily nếu có key, DDGS, Wikipedia, Hacker News, Google News RSS, RSS báo Việt)
+  -> vòng: Search (Brave/Tavily nếu có key, DDGS, Wikipedia, Hacker News, Stack Overflow, Google News RSS, RSS báo Việt)
            -> Select -> Fetch (HTML, bảng, PDF, link ra; Playwright cho trang JS) -> Rank (có cache)
            -> Reader (Gemini: ghi chú theo trang, đủ chưa, còn thiếu gì, truy vấn mới, link cần mở)
   -> Evidence policy (sàn Python: digest ≥5 câu chuyện, verify ≥2 nguồn độc lập, answer ≥3 trang từ ≥2 site)
@@ -88,6 +88,22 @@ Theo điều khoản của bản miễn phí, Google có thể dùng nội dung 
 - **File riêng tư** không bao giờ được đọc, tìm kiếm hay gửi đi: `.env`, credentials, khoá riêng, `HUB_PRIVATE_GLOBS`, và file `.hubignore` trong từng project (cú pháp glob như `.gitignore`, ví dụ `data/**`).
 - **Nhật ký gửi đi** lưu ở `<HUB_DATA_DIR>/egress.jsonl`, mỗi dòng gồm thời gian, agent, model, số ký tự/token, số mục đã che theo loại và hash. Không lưu nội dung, trừ khi bật `HUB_EGRESS_LOG_FULL=true`, khi đó lưu bản đã che để bạn tự kiểm tra. Xem bằng `/privacy`.
 - QA chỉ gửi **đường dẫn tương đối** và chỉ gửi những dòng memory liên quan tới câu hỏi.
+
+**Model khác ngoài Gemini (tuỳ chọn, mặc định tắt)** ([src/hub/providers.py](src/hub/providers.py)):
+
+Hết quota Gemini thì hub chuyển sang model kế tiếp trong pool, kể cả model của nhà cung cấp khác. Thêm vào `HUB_MODELS` (hoặc `HUB_MODEL_<AGENT>`) tên có tiền tố:
+
+| Tiền tố | Nhà cung cấp | Cần | Ghi chú |
+|---|---|---|---|
+| `groq:<model>` | Groq | `GROQ_API_KEY` (gói free ở console.groq.com) | Rất nhanh; vd `groq:llama-3.3-70b-versatile` |
+| `openrouter:<model>` | OpenRouter | `OPENROUTER_API_KEY` | Model có đuôi `:free` không tốn tiền; OpenRouter chuyển prompt tới nhà cung cấp của model đó |
+| `ollama:<model>` | Ollama trên máy bạn | Cài và mở [Ollama](https://ollama.com), `ollama pull <model>` | **Không gửi gì ra internet, không tốn quota**; `OLLAMA_BASE_URL` nếu không chạy ở `localhost:11434` |
+
+Ví dụ: `HUB_MODELS=gemini-2.5-flash-lite,gemini-2.5-flash,groq:llama-3.3-70b-versatile,ollama:qwen2.5-coder:7b`. Hoặc dùng model local cho bước điều phối: `HUB_MODEL_SUPERVISOR=ollama:qwen2.5:3b`. Tên model thay đổi theo thời gian, nên xem danh sách hiện tại trên trang của từng nhà cung cấp.
+
+- Mọi lời gọi vẫn qua cùng gateway: che dữ liệu, cache, `HUB_LIMITS` (vd `groq:llama-3.3-70b-versatile:30rpm,1000rpd`, giới hạn đọc theo dấu `:` cuối), failover, sổ ghi lượng dùng và nhật ký gửi đi. `/privacy` ghi rõ prompt đang đi tới đâu.
+- Model thiếu key bị bỏ qua (xem `/models`, `/doctor`). Lỗi sai key, model không còn, mất kết nối hoặc 429 đều chuyển sang model kế tiếp.
+- Ảnh chỉ gửi cho model có trong `HUB_VISION_MODELS` (vd `groq:meta-llama/llama-4-scout-17b-16e-instruct`); model khác được bỏ qua cho lần gọi có ảnh. Thinking budget chỉ áp dụng cho Gemini. Kết quả có cấu trúc dùng JSON mode + schema trong prompt; model nhỏ chạy local có thể trả JSON sai thường xuyên hơn.
 
 **Tiết kiệm request và token:**
 
@@ -176,12 +192,16 @@ conda activate agent-hub
 hub-telegram
 ```
 
-Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <từ khoá>`, `/review`, `/undo`, `/doctor`, `/doc` và một lệnh cho mỗi agent (`/qa`, `/search`, `/context`, `/research`, `/code`).
+Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <từ khoá>`, `/review`, `/undo`, `/doctor`, `/doc` và một lệnh cho mỗi agent (`/qa`, `/search`, `/context`, `/research`, `/code`, `/git`, `/run`, `/data`, `/browse`).
 
 - **Tin nhắn trạng thái:** ngay khi bạn gửi, bot trả lời `⏳ Đang xử lý… · 0s` rồi sửa tin nhắn đó theo từng bước (`⏳ Đọc trang 2/4 · 9s`), đồng thời giữ trạng thái "đang nhập…". Có câu trả lời thì tin nhắn trạng thái được xoá.
 - **Gửi link:** tin nhắn có `https://…` được tóm tắt theo trang đó, hoặc trả lời câu hỏi kèm theo link (1 request).
 - **Gửi ảnh:** gửi ảnh thường (photo) hoặc gửi ảnh dạng file (giữ nguyên chất lượng). Caption là câu hỏi; không có caption thì bot mô tả ảnh (1 request). Caption `/code …`, `/qa …`, `/research …`: Gemini chép nội dung ảnh thành chữ rồi agent đó xử lý (+1 request), ví dụ chụp traceback rồi caption `/code sửa lỗi này`. Hỏi tiếp bằng `/doc <câu hỏi>`. Chữ trong ảnh không được che; tắt bằng `HUB_IMAGES=false`.
-- **Gửi file:** PDF, DOCX hoặc file văn bản/code (cần extra `docs` cho PDF/DOCX). Caption là câu hỏi; không có caption thì bot tóm tắt. Hỏi tiếp bằng `/doc <câu hỏi>`, xoá file đã tải bằng `/doc clear`.
+- **Gửi file:** PDF, DOCX hoặc file văn bản/code (cần extra `docs` cho PDF/DOCX). Caption là câu hỏi; không có caption thì bot tóm tắt. Hỏi tiếp bằng `/doc <câu hỏi>`, xoá file đã tải bằng `/doc clear`. File `.xlsx`/`.csv` đi vào [Data Agent](#data-agent).
+- **Tin nhắn thoại:** nói thay vì gõ. Bot chuyển giọng nói thành chữ, hiện lại `🎤 «…»` để bạn thấy nó nghe đúng không, rồi xử lý như tin nhắn gõ (kể cả trả lời "có" cho câu hỏi đang chờ). File âm thanh bị xoá ngay sau khi chuyển.
+  - `HUB_VOICE=auto` (mặc định): dùng Whisper trên máy nếu đã `pip install -e ".[voice]"` (0 request, âm thanh không rời máy), nếu chưa thì Gemini (1 request; âm thanh không che được thông tin nhạy cảm). `local`, `gemini`, `off` để chọn hẳn.
+  - `HUB_WHISPER_MODEL` (mặc định `small`; `medium` nghe tiếng Việt tốt hơn nhưng chậm hơn), `HUB_VOICE_MAX_SECONDS` (mặc định 180).
+- **Ảnh chụp và biểu đồ:** ảnh chụp của `/browse` được gửi thành ảnh, biểu đồ của `/data` thành file `.svg`. Bot chỉ gửi file do chính hub tạo trong data dir.
   - File được lưu ở `<HUB_DATA_DIR>/uploads/<chat>/`; bot chỉ giữ 5 file gần nhất mỗi chat.
   - Tên file giống file bí mật (`.env`, `id_rsa`, `credentials.json`…) bị từ chối **trước khi tải về**. File lớn hơn `HUB_DOC_MAX_MB` (mặc định 10, tối đa 20 MB) cũng bị từ chối.
 
@@ -334,6 +354,26 @@ Code Agent thao tác trực tiếp trên source code của một dự án theo y
    - Nội dung: file đã tạo/sửa, các vòng đã làm, kết quả kiểm tra, những gì Python nhận thấy, `git diff --stat`, đường dẫn backup, và `Gemini: N/M lần gọi`.
    - Khi tác vụ thành công, Python ghi **công thức** (loại việc, file đã chạm, nơi đăng ký, lệnh kiểm tra) vào `<project>/.hub/skills/code-<slug>/SKILL.md`, không tốn lần gọi nào. Bạn có thể sửa tay file này.
 
+### Việc lớn: lập kế hoạch (`/code plan`)
+
+Cho tính năng cần nhiều bước (vd `/code plan thêm đăng nhập và phân quyền`):
+
+1. Python đọc code liên quan (0 request), rồi **một** request lập kế hoạch tối đa 8 bước. Mỗi bước gồm việc cần làm, file dự kiến và lệnh kiểm tra.
+2. Bạn xem kế hoạch cùng ước tính số request. Trả lời `y` = làm · `n` = huỷ · hoặc gõ điều muốn đổi (vd `bỏ bước 3, thêm test cho đăng nhập`): thêm 1 request để sửa kế hoạch, tối đa 3 lần.
+3. **Trong dự án có git:** agent tạo nhánh mới `hub/<việc>` từ nhánh hiện tại. Các bước **tự áp dụng** mà không hỏi lại, mỗi bước xong là một commit riêng gồm đúng các file bước đó sửa. Message commit là tên bước, không có dòng tác giả AI. Thay đổi chưa commit có sẵn đi theo sang nhánh mới nhưng không bị commit. Lệnh cài đặt hoặc lệnh lạ vẫn hỏi.
+   **Không có git** (hoặc `plan_branch=false`): mỗi bước hiện diff và hỏi duyệt như `/code` thường.
+4. Mỗi bước là một lượt `/code` bình thường, có ngân sách request riêng (`max_llm_calls`), kiểm tra, tự sửa lỗi và `/undo`. Bước đã được bước trước làm xong thì không sửa gì và không tốn thêm request.
+5. Bước lỗi sau khi đã tự sửa hết lượt thì kế hoạch dừng lại. Kế hoạch và tiến độ được lưu trong data dir của hub (không ghi vào dự án), nên hết quota, tắt máy hay bấm dừng đều làm tiếp được.
+
+| Lệnh | Làm gì |
+|---|---|
+| `/code tiếp` (hoặc `tiếp`) | Làm tiếp từ bước chưa xong đầu tiên (tự chuyển lại nhánh `hub/…` nếu bạn đã đổi nhánh) |
+| `/code plan` | Xem tiến độ: ✅ xong · ❌ lỗi · ⬜ chưa làm · ⏭ bỏ qua, kèm commit của từng bước |
+| `/code plan bỏ qua` | Bỏ qua bước chưa xong đầu tiên |
+| `/code plan huỷ` | Bỏ kế hoạch (code và commit đã làm vẫn giữ) |
+
+Xong cả kế hoạch: `/git merge` để gộp về nhánh cũ, hoặc `/git pr` để mở pull request.
+
 ### Tạo dự án mới
 
 ```text
@@ -393,7 +433,13 @@ Chỉ chạy công cụ mà dự án thực sự dùng, qua allowlist:
 
 Lệnh được chạy bằng Python của dự án: `python_path` nếu đã đặt, nếu không thì `.venv`/`venv` trong dự án, nếu không có thì Python đang chạy hub. Nếu môi trường đó thiếu thư viện (ví dụ `torch`), agent báo "bỏ qua" kèm hướng dẫn, không coi đó là lỗi patch. Biến môi trường chứa `KEY`, `TOKEN`, `SECRET`, `PASSWORD` bị loại khỏi tiến trình kiểm tra.
 
-Nếu kiểm tra thất bại, agent đề xuất patch sửa lỗi (tối đa `max_repair_attempts` lần, không lặp vô hạn), và mỗi patch sửa lỗi cũng cần duyệt.
+Nếu kiểm tra thất bại, agent tự sửa (tối đa `max_repair_attempts` lần, không lặp vô hạn). Với `auto_repair` (mặc định bật), bạn chỉ duyệt patch đầu tiên:
+
+1. **Sửa bằng Python trước (0 request).** `ruff check` hoặc `eslint` báo lỗi thì agent chạy `ruff check --fix` / `eslint --fix` trên chính các file vừa sửa rồi kiểm tra lại. Hết lỗi thì không gọi Gemini.
+2. **Tự áp dụng bản sửa trong phạm vi đã duyệt.** Bản sửa của Gemini được áp dụng không hỏi lại khi nó chỉ sửa các file bạn đã duyệt trong vòng này, không tạo file mới, không viết lại cả một file có sẵn, thay đổi không quá 200 dòng và không cần lệnh phải hỏi quyền. Thiếu một điều kiện thì bạn vẫn thấy diff như cũ, kèm lý do ở dòng đầu.
+3. **Dừng khi không tiến triển.** Lần sửa vẫn ra đúng lỗi như lần trước (so sánh đã bỏ số dòng, thời gian chạy) thì agent dừng ngay, báo lỗi để bạn gợi ý hướng khác, không tiêu nốt số request còn lại.
+
+Báo cáo cuối liệt kê từng lần tự sửa (`ruff --fix`, `Gemini (lần sửa 1)`…) kèm diff. Patch bạn duyệt và các lần tự sửa sau nó là một đợt: `/undo yes <id>` của bất kỳ lần nào trong đợt cũng hoàn tác cả đợt. Tắt bằng `/code config auto_repair false` (mỗi bản sửa lại hỏi duyệt như trước).
 
 - Lần sửa lỗi chỉ gửi **context gọn**: đoạn trích lỗi, các file vừa sửa (cắt theo AST quanh dòng lỗi) và patch trước. Không gửi lại bản đồ repo.
 - Từ lần sửa thứ 2, chế độ `hybrid` mới chuyển sang `code_strong`.
@@ -406,7 +452,7 @@ Nếu kiểm tra thất bại, agent đề xuất patch sửa lỗi (tối đa `
 - Không tự sửa các file bảo vệ của chính Code Agent (`src/hub/agents/code/*`), lớp bảo mật (`src/hub/privacy.py`) và gateway (`src/hub/model_router.py`).
 - Chỉ chạy lệnh trong allowlist; lệnh cài đặt phải được bạn cho phép từng lần; Gemini không thực thi shell tuỳ ý.
 - Patch được kiểm tra hash trước khi áp dụng: file đổi giữa lúc đề xuất và áp dụng thì bị từ chối. Ghi file theo kiểu tất cả hoặc không gì (hoàn tác nếu lỗi), bản gốc được backup tại `<HUB_DATA_DIR>/code-agent/backups/<thời gian>/` cùng một manifest (file nào được sửa/tạo, hash sau khi ghi).
-- `/undo` hoàn tác một lần áp dụng: khôi phục file đã sửa, xoá file đã tạo. Nếu bạn đã sửa tay file đó sau lần áp dụng, lệnh từ chối và liệt kê xung đột (`/undo force <id>` để vẫn hoàn tác). Trạng thái trước khi hoàn tác được lưu lại trong `.hub-before-undo/` của backup đó. Xem [Tiện ích](#tiện-ích).
+- `/undo` hoàn tác một lần áp dụng (cùng các lần tự sửa lỗi đi kèm): khôi phục file đã sửa, xoá file đã tạo. Nếu bạn đã sửa tay file đó sau lần áp dụng, lệnh từ chối và liệt kê xung đột (`/undo force <id>` để vẫn hoàn tác). Trạng thái trước khi hoàn tác được lưu lại trong `.hub-before-undo/` của backup đó. Xem [Tiện ích](#tiện-ích).
 - Chế độ `auto` không bỏ qua bất kỳ giới hạn bảo mật nào ở trên.
 
 ### Cấu hình
@@ -433,6 +479,9 @@ Lưu tại `<HUB_DATA_DIR>/code-agent.json` (mặc định `~/.agent-hub/code-ag
 | `auto_run_tests` | `true` | Tự chạy kiểm tra sau khi áp dụng |
 | `learn_skills` | `true` | Sau khi thành công, ghi công thức vào `<project>/.hub/skills/` (không tốn lần gọi) |
 | `web_research` | `true` | Cho agent tra web (docs, thông báo lỗi lạ) giữa lúc làm, xem [Tra web khi đang sửa](#tra-web-khi-đang-sửa) |
+| `auto_repair` | `true` | Sau khi bạn duyệt patch: tự `ruff/eslint --fix`, tự áp dụng bản sửa lỗi trong các file đã duyệt, dừng khi lỗi lặp lại (xem [Kiểm tra sau khi sửa](#kiểm-tra-sau-khi-sửa)) |
+| `plan_branch` | `true` | `/code plan` trong repo git làm trên nhánh mới `hub/<việc>`, duyệt kế hoạch một lần rồi các bước tự áp dụng. Tắt: mỗi bước hỏi duyệt trên nhánh hiện tại |
+| `plan_commits` | `true` | Trên nhánh `hub/…`, commit mỗi bước xong (chỉ các file bước đó sửa) |
 | `command_timeout` | `300` | Giây tối đa cho mỗi lệnh kiểm tra |
 | `python_path` | rỗng | Python của môi trường chạy được dự án đích (ví dụ có `torch`) |
 
@@ -476,6 +525,7 @@ src/hub/agents/code/
 ├── newproject.py  # nhận diện yêu cầu tạo dự án mới, chọn thư mục
 ├── commands.py    # phân loại lệnh (tự chạy / hỏi / chặn), chạy thử có giới hạn
 ├── checks.py      # kiểm tra tự động cho JS/TS, Go, Rust, C# và nhận lỗi có từ trước
+├── autofix.py     # ruff/eslint --fix trước khi gọi Gemini, nhận ra lần sửa không tiến triển
 ├── loop.py        # vòng gọi công cụ (read/grep/glob/ls/outline/run_tests/run/research)
 ├── explore.py     # import graph, symbol index, AST slicing, Python review, công thức đã học
 ├── tools.py       # context, patch, diff, backup, git (chỉ đọc), kiểm tra
@@ -501,6 +551,8 @@ Research chạy như một người tra cứu: **lập kế hoạch → tìm →
 - **Search** (gộp, dedup theo URL; một backend lỗi thì các backend khác vẫn chạy):
   - **Brave / Tavily**: có `BRAVE_API_KEY` / `TAVILY_API_KEY` thì tự dùng trước. **Nên đặt một trong hai**: DuckDuckGo (`ddgs`) hay trả link hỏng hoặc rỗng.
   - `ddgs` (web + news, vùng theo ngôn ngữ câu hỏi), **Wikipedia** và **Hacker News** (API miễn phí, chỉ cho câu hỏi; tắt bằng `HUB_RESEARCH_WIKI/HN=false`).
+  - **Stack Overflow** (API miễn phí, không cần key, 300 lượt/ngày): chỉ cho câu hỏi lập trình và thông báo lỗi, kể cả hỏi bằng tiếng Việt (chỉ các từ kỹ thuật được gửi đi, vd `pydantic v2 dict`). Trang SO chặn bot (403) nên câu hỏi, câu trả lời được chấp nhận và các câu trả lời nhiều điểm nhất được đọc qua API. Tắt bằng `HUB_RESEARCH_SO=false`. Hữu ích khi DDGS trả rỗng (thường gặp với câu kỹ thuật) và cho công cụ `research` của Code Agent.
+  - RSS báo Việt chỉ nhận bài trùng đủ từ khoá (1 từ với câu 1–2 từ, 2 từ với câu 3–4 từ, nửa số từ với câu dài hơn), để câu hỏi kỹ thuật không bị trả về tin không liên quan.
   - **Google News RSS** (`when:Nd` theo độ mới) và **RSS báo Việt**: dùng cho tin tức; câu hỏi chỉ dùng khi web có quá ít kết quả.
 - **Lọc trước khi tải**: kết quả phải chứa từ chủ đề của chính câu hỏi, hoặc ≥2 từ khoá của planner. Một từ chung chung như "python" không đủ để kéo bài lạc đề vào.
 - **Fetch**: chỉ HTTP(S), chặn localhost/IP nội bộ, giới hạn redirect, timeout, 2 MB/trang.
@@ -574,12 +626,62 @@ HUB_RESEARCH_DEBUG=false
 | `/git commit push` | Commit rồi push trong một lần duyệt | 0–1 |
 | `/git push` | Push nhánh hiện tại (lần đầu: `push -u origin <nhánh>`) | 0 |
 | `/git pr ["tiêu đề"]` | Push nếu cần, rồi `gh pr create` vào nhánh mặc định. Không ghi tiêu đề thì Gemini viết tiêu đề và mô tả từ các commit | 0–1 |
+| `/git merge [nhánh]` | Gộp `<nhánh>` vào nhánh hiện tại (`git merge --no-edit`). Không ghi tên khi đang ở nhánh `hub/…` của `/code plan`: chuyển về nhánh mặc định rồi gộp nhánh đó vào. Từ chối khi còn thay đổi chưa commit; không bao giờ xoá nhánh | 0 |
 
 - Trang duyệt ghi rõ nhánh, danh sách file, message/tiêu đề/mô tả và từng lệnh sẽ chạy. Lệnh lỗi thì dừng, các lệnh sau không chạy.
 - **Không bao giờ:** force push, reset, rebase, xoá nhánh, commit file bí mật (file bí mật đã lỡ stage thì từ chối và hướng dẫn bỏ stage), hay thêm dòng `Co-Authored-By`/"Generated with" vào message và mô tả PR.
 - Message do Gemini viết dùng cùng diff đã lọc như `/review` và đi qua gateway (che key/email…). Mô tả PR chỉ dùng tiêu đề commit và `diff --stat`, không gửi code.
 - PR cần [GitHub CLI](https://cli.github.com) đã đăng nhập (`gh auth login`, bạn tự chạy trong terminal) và một nhánh khác nhánh mặc định. Nhánh đã có PR thì agent báo link thay vì tạo cái thứ hai.
 - Đăng nhập git/gh dùng cấu hình sẵn có trên máy bạn; hub không đọc hay lưu token. Lệnh không bao giờ chờ nhập mật khẩu trong terminal (`GIT_TERMINAL_PROMPT=0`).
+
+## Run Agent
+
+`/run` chạy lệnh trong thư mục của project đang chọn và cho xem output. **Không gọi Gemini** (0 request). Tin nhắn chỉ gồm một dòng lệnh (`pytest -x`, `npm run build`, `pip install -e .`, `python main.py`, `$ npm test` dán từ README) hoặc "chạy test giúp tôi" cũng tự vào agent này.
+
+| Lệnh | Làm gì |
+|---|---|
+| `/run` hoặc `/run test` | Test của project: `python -m pytest` (có file test), `npm test` (script thật), `go test ./...`, `cargo test`, `dotnet test` |
+| `/run build` | `npm run build` (hoặc `npx tsc --noEmit`), `go build ./...`, `cargo build`, `dotnet build` |
+| `/run install` | `pip install -r requirements.txt` (hoặc `-e .`) vào `.venv` của project, `npm/pnpm/yarn install`, `go mod download`, `cargo fetch` |
+| `/run <lệnh>` | Đúng lệnh đó; nhiều dòng = nhiều lệnh (tối đa 6). `pytest …` được hiểu là `python -m pytest …` |
+| `… trong <project>` / `… @ <đường dẫn>` | Chạy ở project khác, vd `/run npm test trong shop` |
+
+- Phân loại giống [lệnh của Code Agent](#chạy-lệnh-cài-thư-viện-chạy-thử): kiểm tra/test/chạy file trong project chạy ngay; cài đặt, `npm start`, `npx` gói chưa cài, `make`/`mvn`/`gradle` và lệnh lạ chờ bạn trả lời `y` (hoặc số thứ tự từng lệnh); shell, xoá file, công cụ hệ thống/mạng, `&& | ; >`, đường dẫn tuyệt đối và git ngoài `init` bị chặn. Cài Python luôn vào `.venv` của project (chưa có thì hỏi tạo trước), không cài vào môi trường của hub.
+- Chương trình thường được chạy tới hết thời gian `command_timeout` (cấu hình Code Agent, mặc định 300 giây). Chương trình có cửa sổ (pygame, tkinter…) hoặc server chỉ được khởi động thử vài giây không màn hình, vì hub không hiển thị được cửa sổ: tự mở trong terminal để dùng.
+- Không có bàn phím: chương trình hỏi `input()` được báo là "chờ nhập từ bàn phím". Biến môi trường chứa KEY/TOKEN/SECRET/PASSWORD không được truyền cho lệnh.
+- Báo cáo hiển thị 40 dòng cuối output của từng lệnh. Một bước cài đặt lỗi thì các lệnh sau không chạy.
+
+## Data Agent
+
+`/data <file> [| câu hỏi]` phân tích file CSV, TSV, JSON/JSONL hoặc Excel `.xlsx`. Agent đọc file bằng thư viện chuẩn của Python, không cần pandas hay openpyxl.
+
+| Ví dụ | Request |
+|---|---|
+| `/data D:\so-lieu\ban-hang.xlsx` | 0: tổng quan từng cột (kiểu, ô trống, min/TB/max, giá trị hay gặp, dòng trùng) và 5 dòng đầu |
+| `/data tổng doanh thu theo khu vực` · `top 5 sản phẩm theo số lượng` · `đếm theo tháng` | 0: Python hiểu câu hỏi |
+| `/data doanh thu trung bình theo tháng, vẽ biểu đồ` | 0, và lưu biểu đồ `.svg` trong `<data dir>/charts` |
+| `/data doanh thu năm 2024 của khu vực Nam theo sản phẩm` | 1: câu có điều kiện lọc hoặc cách hỏi lạ |
+
+- **Gemini không thấy dữ liệu.** Với câu cần Gemini, nó chỉ nhận tên cột, kiểu, khoảng giá trị và tối đa 3 giá trị mẫu mỗi cột (`HUB_DATA_SAMPLES`). Nó trả về một truy vấn có cấu trúc (lọc, nhóm, tính, sắp xếp), không phải code. Python kiểm tra tên cột và giá trị rồi tự tính trên toàn bộ file. Đặt `HUB_DATA_LLM=false` để không bao giờ gửi gì.
+- **Nhớ file trong cuộc trò chuyện.** Sau `/data <file>`, chỉ cần hỏi `/data <câu hỏi>`. Câu như "tổng doanh thu theo tháng" gõ ngay sau đó cũng tự vào Data Agent. Gõ "phân tích ban-hang.xlsx" cũng vào Data Agent mà không cần `/data`.
+- **Số và ngày kiểu Việt Nam** được hiểu: `1.200.000`, `1,5`, `12%`, `₫`, `dd/mm/yyyy` và ô ngày của Excel. Nhiều sheet: thêm `sheet <tên>`.
+- **Telegram:** gửi file `.xlsx` hoặc `.csv`, caption là câu hỏi (bỏ trống để xem tổng quan).
+- Tên file giống file bí mật (`.env`, `credentials…`) bị từ chối. File đọc tối đa 500.000 dòng.
+
+## Browser Agent
+
+`/browse <url> [mobile] [bấm "Tên nút"] [| câu hỏi]` mở trang trong Chromium ẩn (Playwright; cài extra `research-browser` rồi `playwright install chromium`). Dùng chính để kiểm tra web app bạn đang chạy ở máy.
+
+| Ví dụ | Request |
+|---|---|
+| `/browse localhost:5173` · "kiểm tra localhost:3000 có lỗi không" | 0: lỗi và cảnh báo console, exception, request hỏng (4xx/5xx), ảnh hỏng, ảnh thiếu `alt`, trang tràn ngang, thiếu `h1`, đoạn đầu nội dung và ảnh chụp cả trang |
+| `/browse localhost:3000 mobile bấm "Giỏ hàng"` | 0: xem ở khổ điện thoại 390px, bấm thử theo chữ trên nút/link |
+| `/browse | vì sao trang trắng?` · `/browse example.com | trang này bán gì` | 1: Gemini đọc chữ trên trang và danh sách lỗi; câu hỏi về giao diện ("bố cục", "bị vỡ", "layout") gửi kèm ảnh chụp |
+
+- **Chỉ xem, không làm thay bạn:** không gõ, không điền form, không tải file. Bấm thử chỉ được trên localhost, `127.0.0.1`, `*.localhost`, `*.test`; trang công khai chỉ được xem.
+- Trang công khai đi qua cùng bộ chặn địa chỉ nội bộ như Research Agent; mọi request từ trang đó tới địa chỉ nội bộ đều bị chặn.
+- Trang được nhớ trong cuộc trò chuyện: sau khi sửa code, chỉ cần `/browse` để mở lại. Ảnh chụp lưu ở `<data dir>/browser` (giữ 30 ảnh gần nhất).
+- Server chưa chạy thì agent báo và gợi ý chạy, vd `/run npm run dev`.
 
 ## QA / Search / Code: chọn project
 
@@ -600,6 +702,12 @@ HUB_PROJECT_SCAN_DEPTH=4
   - Mỗi lượt QA chỉ gửi **các dòng memory liên quan tới câu hỏi**: `HUB_QA_USER_MEMORY_CHARS` (1500) và `HUB_QA_PROJECT_MEMORY_CHARS` (3000).
   - Project đang làm việc được lưu theo thread trong SQLite, nên mở lại CLI không phải chọn lại.
 - **Nhớ lại hội thoại cũ:** câu hỏi có "hôm trước / lần trước / như trước…" thì QA tìm các lượt cũ liên quan bằng SQLite FTS5 ngay trên máy, rồi chỉ gửi vài dòng khớp (`HUB_QA_RECALL_CHARS`, mặc định 1200), không gửi cả lịch sử. Tự tra bằng `/recall <từ khoá>`.
+- **Tìm code theo nghĩa** (`/search`, công cụ tìm của QA, Code Agent và MCP): hỏi bằng lời ("chỗ đăng nhập", "gửi email xác nhận ở đâu", "where do we delete cart items") vẫn tìm đúng hàm, không cần nhớ tên.
+  - Code được cắt theo từng hàm/class (Python) hoặc đoạn khoảng 50 dòng. Tên kiểu `removeItemFromCart` / `remove_item` được tách thành từ. Tiếng Việt được hiểu sang từ tiếng Anh mà code hay dùng (đăng nhập → login, auth…), từ đồng nghĩa được gom nhóm. Xếp hạng bằng BM25, cộng điểm khi khớp tên hàm hoặc đường dẫn.
+  - Tất cả chạy trên máy, 0 request. Chỉ mục nằm trong RAM và chỉ đọc lại file đã đổi. File bí mật / `.hubignore` không bao giờ được đưa vào.
+  - Kết quả luôn có **khớp nguyên văn** trước (thông báo lỗi, chuỗi, tên chính xác), rồi tới các đoạn **liên quan theo nghĩa**.
+  - Code Agent dùng cách này để tự tìm file cần đọc khi yêu cầu không nêu tên file hay tên hàm.
+  - Mạnh hơn nữa (tuỳ chọn): cài [Ollama](https://ollama.com), `ollama pull nomic-embed-text`, rồi đặt `HUB_EMBED_MODEL=ollama:nomic-embed-text`. Embedding được tính trên máy, lưu cache trong `<data dir>/index` và trộn với điểm BM25. Ollama không chạy thì tự quay về BM25.
 - Context Agent và lệnh `repo-context <project-path>` lưu `PROJECT_CONTEXT_<mode>.md` ngay trong thư mục project (QA không tự nạp). Không dùng `HUB_CONTEXT_FILE` làm context toàn cục.
 
 ## Tiện ích
@@ -607,11 +715,15 @@ HUB_PROJECT_SCAN_DEPTH=4
 | Lệnh | Làm gì | Gọi LLM |
 |---|---|---|
 | `/review [đường dẫn]` | Review `git diff HEAD` cộng file chưa theo dõi của project đang chọn (hoặc đường dẫn trong `HUB_WORKSPACE_ROOTS`). Dùng skill `code-review` nếu có. | 1 |
+| `/review pr <số hoặc link>` | Review một pull request GitHub qua `gh` của bạn: góp ý theo mức độ kèm `file:dòng` | 1 |
+| `/review pr <số> gửi` | Đăng các góp ý vừa review lên PR: một review dạng **comment** (không bao giờ approve hay request changes), comment gắn đúng dòng | 0 |
+| `/code sửa theo review [PR #số]` | Code Agent nhận các góp ý của lần review đã lưu và sửa (duyệt diff như thường) | như `/code` |
 | `/undo …` | Xem/hoàn tác lần sửa code của `/code` (manifest + hash, từ chối khi có xung đột) | 0 |
 | `/doc <file> \| <câu hỏi>` | Hỏi một tài liệu PDF/DOCX/văn bản/code | 1 |
-| `/doctor [ping]` | Kiểm tra key (chỉ báo "đã đặt"), `HUB_LIMITS`, thư viện, thư mục dữ liệu, FTS5, checkpoint, workspace, che dữ liệu, Telegram, và **`.env` có bị git theo dõi không** | 0 (`ping`: 1) |
+| `/doctor [ping]` | Kiểm tra key (chỉ báo "đã đặt"), `HUB_LIMITS`, thư viện, `gh`, Chromium cho `/browse`, cách chuyển giọng nói, tìm code theo nghĩa, thư mục dữ liệu, FTS5, checkpoint, workspace, che dữ liệu, Telegram, và **`.env` có bị git theo dõi không** | 0 (`ping`: 1) |
 
 - **`/review`:** file bí mật, file khớp `.hubignore`/`HUB_PRIVATE_GLOBS` và file nhị phân không bao giờ được gửi. Diff bị cắt theo `HUB_REVIEW_MAX_CHARS` (mặc định 20000), mỗi file có trần riêng để một file lớn không chiếm hết; file bị bỏ được ghi cuối báo cáo. Kết quả: lỗi theo mức độ kèm `file:dòng`, rủi ro bảo mật, phần thiếu test.
+- **`/review pr`:** cần [GitHub CLI](https://cli.github.com) đã `gh auth login`. File bí mật/riêng tư và file nhị phân trong PR bị bỏ trước khi gửi. Mỗi dòng diff gửi kèm số dòng ở bản mới, nên góp ý chỉ đúng dòng. Python bỏ góp ý về file không có trong PR và đánh dấu góp ý nằm ngoài diff (GitHub không cho comment ở đó; khi gửi, chúng thành góp ý chung). Tiêu đề và mô tả PR được coi là dữ liệu, không phải chỉ dẫn. Muốn sửa theo góp ý thì nên chuyển sang nhánh của PR trước (`gh pr checkout <số>`).
 - **`/doc`:** Python trích chữ (PDF ghi `[Trang n]`), giữ phần mở đầu cộng các đoạn khớp câu hỏi nhất theo đúng thứ tự (`HUB_DOC_CHARS`, mặc định 12000), rồi gửi qua gateway (khoá/email/số điện thoại trong tài liệu vẫn bị che). File có tên bí mật hoặc nằm trong `.ssh`/`.aws`/`.gnupg`/`.kube` bị từ chối.
 - **`/doctor`:** mỗi mục có ✅ ⚠️ ❌ và cuối cùng là "Kết luận: N lỗi · M cảnh báo". Nên chạy sau khi cài đặt hoặc khi bot không trả lời.
 

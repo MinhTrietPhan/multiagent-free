@@ -12,7 +12,7 @@ COMMANDS: list[dict] = [
     {"name": "new", "usage": "", "description": "Cuộc trò chuyện mới", "client": True},
     {"name": "settings", "usage": "", "description": "Mở trang cài đặt (model, MCP, Code Agent…)", "client": True},
     {"name": "help", "usage": "", "description": "Danh sách lệnh và agent"},
-    {"name": "review", "usage": "[đường dẫn]", "description": "Review thay đổi chưa commit của project (1 request)"},
+    {"name": "review", "usage": "[đường dẫn | pr <số> [gửi]]", "description": "Review thay đổi chưa commit, hoặc một PR GitHub (1 request)"},
     {"name": "undo", "usage": "[list | <id> | yes <id>]", "description": "Xem / hoàn tác lần sửa code gần nhất"},
     {"name": "doc", "usage": "<đường dẫn> | <câu hỏi>", "description": "Hỏi file PDF/DOCX/TXT/MD/code (1 request)"},
     {"name": "remember", "usage": "<ghi chú>", "description": "Lưu ghi chú vào memory của project đang làm"},
@@ -20,13 +20,15 @@ COMMANDS: list[dict] = [
     {"name": "recall", "usage": "<từ khoá>", "description": "Tìm trong lịch sử trò chuyện"},
     {"name": "models", "usage": "", "description": "Model pool và model sẽ gọi tiếp"},
     {"name": "usage", "usage": "[routes]", "description": "Số request / token đã dùng · routes: định tuyến và chuyển việc 7 ngày"},
-    {"name": "privacy", "usage": "", "description": "Dữ liệu nào được gửi lên Gemini"},
+    {"name": "privacy", "usage": "", "description": "Dữ liệu nào được gửi lên LLM"},
     {"name": "doctor", "usage": "[ping]", "description": "Kiểm tra cài đặt (ping gọi thử Gemini 1 request)"},
     {"name": "skills", "usage": "", "description": "Skill đã cài"},
 ]
 SERVER_COMMANDS = {c["name"] for c in COMMANDS if not c.get("client")}
 AGENT_USAGE = {"research": "[deep] <câu hỏi>", "code": "<yêu cầu sửa code>", "context": "[đường dẫn]",
-               "git": "[status | diff | branch <tên> | commit [\"msg\"] | commit push | push | pr]"}
+               "git": "[status | diff | branch <tên> | commit [\"msg\"] | commit push | push | pr | merge [nhánh]]",
+               "run": "[test | build | install | <lệnh>]", "data": "<file csv/xlsx/json> [| câu hỏi]",
+               "browse": "<url> [mobile] [bấm \"nút\"] [| câu hỏi]"}
 USES_LLM = {"review", "doc", "doctor"}
 
 

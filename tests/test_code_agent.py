@@ -1,6 +1,5 @@
 """Tests for the code agent: settings, security, patching, approval flow, repair loop, registry."""
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -357,8 +356,9 @@ def test_invalid_patch_is_repaired_without_user_seeing_it(project, tmp_path):
 
 def test_failed_tests_trigger_slim_repair(project, tmp_path):
     llm = FakeLLM([proposal(BREAK_ADD), proposal(FIX_ADD)])
-    reply, said = run(make_app(llm, tmp_path), "đổi add trong src/calc.py", ["y", "y"])
-    assert llm.calls == 2 and len(said) == 2 and "sửa lỗi lần 1" in said[1]
+    reply, said = run(make_app(llm, tmp_path), "đổi add trong src/calc.py", ["y"])
+    assert llm.calls == 2 and len(said) == 1          # the repair stays in the approved file: applied unasked
+    assert "Tự sửa lỗi sau khi bạn duyệt" in reply and "Gemini (lần sửa 1): src/calc.py" in reply
     assert llm.proposal_keys == ["code", "code"]                                     # first repair stays on the cheap model
     assert "return a + b" in (project / "src" / "calc.py").read_text()
     assert "hoàn tất" in reply and "[OK] python -m pytest" in reply

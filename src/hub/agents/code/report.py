@@ -113,6 +113,27 @@ def command_plan_lines(plan: list[dict]) -> list[str]:
     return lines
 
 
+AUTO_DIFF_CHARS = 2000
+
+
+def auto_repair_lines(state: dict) -> list[str]:
+    """What the agent fixed after your approval without asking again, with the diff (short) and how to undo."""
+    items = state.get("auto_repairs") or []
+    if not items:
+        return []
+    lines = ["Tự sửa lỗi sau khi bạn duyệt (không hỏi lại):"]
+    for item in items:
+        lines.append(f"- {item.get('by')}: {', '.join(item.get('files') or [])} "
+                     f"(+{item.get('added', 0)}/-{item.get('removed', 0)})")
+    preview, hidden = _preview("\n".join(i.get("diff") or "" for i in items).strip("\n"), AUTO_DIFF_CHARS)
+    if preview:
+        lines.append(_fence(preview) + (f"\n(còn {hidden} dòng — xem bằng git diff)" if hidden else ""))
+    groups = list(dict.fromkeys(i.get("group") for i in items if i.get("group")))
+    for group in groups[-2:]:
+        lines.append(f"Hoàn tác patch đã duyệt cùng các lần tự sửa này: /undo yes {group}")
+    return lines + [""]
+
+
 def _run_hint(state: dict) -> str | None:
     """'cd <root>' + how to start the program, from the smoke runs that worked."""
     root = state.get("project_root") or ""
@@ -178,6 +199,9 @@ def render_report(state: dict, git_stat: str | None = None) -> str:
                           "(HUB_MODEL_CODE_STRONG hoặc `/code config model_strategy strong`), hoặc nêu rõ tên hàm/class cần chèn gần đó.", ""]
         else:
             lines.append("")
+    if state.get("stalled"):
+        lines += [f"Dừng tự sửa: {state['stalled']}, nên không gọi thêm Gemini cho cùng một lỗi. Xem lỗi bên dưới, "
+                  "rồi chạy lại /code kèm gợi ý nguyên nhân hoặc hướng sửa khác.", ""]
     if state.get("cancelled") and not applied:
         lines += ["Không có file nào bị sửa.", ""]
     if state.get("new_project") and applied:
@@ -195,6 +219,7 @@ def render_report(state: dict, git_stat: str | None = None) -> str:
                                          for e in log] + [""]
     elif plan and applied:
         lines += ["Thay đổi chính:"] + [f"- {_clip(p, 160)}" for p in plan[:6]] + [""]
+    lines += auto_repair_lines(state)
     if results:
         lines.append("Kiểm tra:")
         for r in results:

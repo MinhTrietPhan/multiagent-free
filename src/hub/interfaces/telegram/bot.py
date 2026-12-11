@@ -36,6 +36,7 @@ from ...documents import DocumentError, answer_document, check_name, extract_tex
 from ...images import (PRIVACY_NOTE, ImageError, answer_images, describe_images, images_enabled, is_image_path,
                        load_image, max_image_bytes, with_image_text)
 from ...privacy import is_secret_name
+from ... import voice
 from ...review import run_review
 from .buttons import buttons_for, decode, encode, question_token
 from .status import run_with_status
@@ -44,6 +45,7 @@ from .schedule import HELP as SCHEDULE_HELP
 from .schedule import ScheduleStore, format_schedules, parse_schedule_args
 
 LOGGER = logging.getLogger("agent_hub.telegram")
+DATA_UPLOADS = {".xlsx", ".xlsm", ".csv", ".tsv"}   # sent to /data instead of document Q&A
 TELEGRAM_MAX_LENGTH = 3900
 
 
@@ -284,6 +286,9 @@ class TelegramHub:
         if text.strip().startswith("/") and forced is None:
             return "Không nhận diện được agent. Dùng /help để xem lệnh hỗ trợ."
         if forced and not body:
+            from ...registry import default_request
+            body = default_request(forced)
+        if forced and not body:
             return f"Thêm nội dung sau /{forced}. Ví dụ: /{forced} ..."
 
         with self._invoke_lock, listening(on_progress):
@@ -355,6 +360,25 @@ class TelegramHub:
         request = with_image_text(body or "Xem nội dung ảnh đính kèm và xử lý.", images, description)
         reply = self.run_message(user_id, chat_id, f"/{forced} {request}", on_progress=on_progress, new_turn=False)
         return f"{reply}\n\n{PRIVACY_NOTE}"
+
+    def run_voice(self, user_id: int, chat_id: int, path: Path, mime: str = "", on_progress=None,
+                  transcriber=None) -> str:
+        """Voice message: speech -> text (local Whisper or one Gemini request), then a normal message.
+        The transcript is shown first so a mishearing is visible; it also answers a waiting question ("có")."""
+        with self._invoke_lock, listening(on_progress):
+            TRACKER.begin_turn()
+            try:
+                text, engine = (transcriber or voice.transcribe)(path, mime)
+            except voice.VoiceError as exc:
+                return f"🎤 {exc}"
+            except Exception as exc:
+                LOGGER.exception("Voice transcription failed")
+                return f"🎤 Không chuyển được giọng nói thành chữ: {type(exc).__name__}: {exc}"
+            finally:
+                path.unlink(missing_ok=True)          # the audio is not kept once it is text
+        reply = self.run_message(user_id, chat_id, text, on_progress=on_progress, new_turn=False)
+        note = f"\n\n_{voice.PRIVACY_NOTE}_" if engine == "gemini" else ""
+        return f"🎤 «{text}»\n\n{reply}{note}"
 
 
 def _allowed_user_id() -> int:
@@ -454,6 +478,38 @@ async def _send_text(message, text: str, reply_markup=None) -> None:
             await message.reply_text(chunk, disable_web_page_preview=True, reply_markup=markup)
 
 
+_ATTACHMENT = re.compile(r"^(?:Ảnh chụp|Biểu đồ): (.+\.(?:png|svg|jpe?g))\s*$", re.MULTILINE)
+
+
+def attachments_in(text: str) -> list[Path]:
+    """Screenshots (/browse) and charts (/data) named in a reply, sent as files after the text.
+    Only files the hub itself wrote under its data dir are sent: a path anywhere else is ignored."""
+    from ...memory.store import data_dir
+    base = data_dir().resolve()
+    found = []
+    for raw in _ATTACHMENT.findall(text or ""):
+        path = Path(raw.strip()).resolve()
+        if path.is_file() and path.is_relative_to(base) and path.parent.name in {"browser", "charts"}:
+            found.append(path)
+    return list(dict.fromkeys(found))[:4]
+
+
+async def _send_attachments(message, text: str) -> None:
+    for path in attachments_in(text):
+        if path.suffix.lower() in {".png", ".jpg", ".jpeg"} and path.stat().st_size < 9_000_000:
+            try:
+                with path.open("rb") as handle:
+                    await message.reply_photo(photo=handle, caption=path.name)
+                continue
+            except Exception as exc:          # very tall full-page shots are refused as photos: send the file
+                LOGGER.info("Sending %s as a photo failed (%s); sending it as a file", path.name, exc)
+        try:
+            with path.open("rb") as handle:
+                await message.reply_document(document=handle, filename=path.name)
+        except Exception as exc:
+            LOGGER.warning("Could not send attachment %s: %s", path.name, exc)
+
+
 def main() -> None:
     """Console entry point: `hub-telegram`."""
     load_dotenv()
@@ -524,13 +580,19 @@ def main() -> None:
                       "/recall <từ khoá> — tìm lại hội thoại cũ (không gọi LLM)",
                       "/schedule HH:MM <lệnh> · list · del <id> — chạy lệnh mỗi ngày",
                       "/research deep <câu hỏi> — research sâu (tối đa 6 lần gọi LLM)",
-                      "/git [diff | branch <tên> | commit | commit push | push | pr] — git có bước duyệt",
+                      "/git [diff | branch <tên> | commit | commit push | push | pr | merge] — git có bước duyệt",
+                      "/code plan <yêu cầu> — việc lớn: lập kế hoạch, duyệt một lần, làm từng bước · /code tiếp",
+                      "/run [test | build | install | <lệnh>] — chạy lệnh trong project (không gọi LLM)",
+                      "/data <file> | <câu hỏi> — phân tích CSV/Excel; gửi file .xlsx/.csv vào đây cũng được",
+                      "/browse <url> [mobile] [| câu hỏi] — mở trang, báo lỗi, gửi ảnh chụp",
                       "Gửi link (https://…) — tóm tắt trang đó (1 lần gọi LLM)",
                       "Gửi file PDF/DOCX/TXT/MD/code — caption là câu hỏi (1 lần gọi LLM)",
+                      "Gửi tin nhắn thoại — chuyển thành chữ rồi xử lý như tin nhắn thường",
                       "Gửi ảnh — caption là câu hỏi (1 lần gọi LLM); caption /code … hoặc /qa … để agent "
                       "dùng nội dung ảnh (+1 lần gọi). Chữ trong ảnh không được che.",
                       "/doc <câu hỏi> — hỏi tiếp file vừa gửi · /doc clear — xoá file đã tải",
                       "/review [đường dẫn] — review thay đổi chưa commit (1 lần gọi LLM)",
+                      "/review pr <số> [gửi] — review PR GitHub; gửi = đăng góp ý lên PR",
                       "/undo · /undo list · /undo yes <id> — hoàn tác lần sửa code",
                       "/doctor [ping] — kiểm tra cài đặt (không in giá trị key)",
                       "/reset — tạo thread mới", "/help — trợ giúp"])
@@ -616,6 +678,7 @@ def main() -> None:
         except Exception:
             LOGGER.exception("Could not build answer buttons")
         await _send_text(update.effective_message, reply, markup)
+        await _send_attachments(update.effective_message, reply)
 
     async def button_pressed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         query = update.callback_query
@@ -731,8 +794,12 @@ def main() -> None:
         if is_image_path(name):              # image sent "as file" (uncompressed): same flow as a photo
             await image_message(update, document, name, getattr(document, "file_size", None))
             return
+        data_file = Path(name).suffix.lower() in DATA_UPLOADS     # spreadsheets go to the Data Agent
         try:
-            check_name(name)                 # secret-looking names are refused before any download
+            if data_file and is_secret_name(Path(name).name):
+                raise DocumentError(f"Từ chối đọc {Path(name).name}: tên file giống file bí mật.")
+            if not data_file:
+                check_name(name)             # secret-looking names are refused before any download
         except DocumentError as exc:
             await _send_text(message, str(exc))
             return
@@ -757,6 +824,12 @@ def main() -> None:
             await _send_text(message, too_big)
             return
         clear_uploads(store, chat.id, keep=5)       # keep only the newest few uploads per chat
+        if data_file:                                # 0 requests for the overview and plain questions
+            request = f'/data "{target}" | {(message.caption or "").strip()}'.rstrip(" |")
+            user = update.effective_user
+            await answer_with_status(update, lambda progress: hub.run_message(user.id, chat.id, request,
+                                                                              on_progress=progress))
+            return
         await ask_document(update, target, (message.caption or "").strip(), name)
 
     async def image_message(update: Update, telegram_object, name: str, size: int | None) -> None:
@@ -786,6 +859,33 @@ def main() -> None:
         await answer_with_status(update, lambda progress: hub.run_image(
             user.id, chat.id, target, caption, on_progress=progress, name=name))
 
+    async def voice_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await authorized(update) or update.effective_message is None:
+            return
+        message, chat, user = update.effective_message, update.effective_chat, update.effective_user
+        audio = message.voice or message.audio
+        if audio is None:
+            return
+        try:
+            voice.check(getattr(audio, "duration", None), getattr(audio, "file_size", None))
+        except voice.VoiceError as exc:
+            await _send_text(message, f"🎤 {exc}")
+            return
+        mime = getattr(audio, "mime_type", "") or "audio/ogg"
+        suffix = next((ext for ext, m in voice.AUDIO_MIME.items() if m == mime), ".ogg")
+        folder = uploads_dir(store, chat.id)
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / f"voice-{audio.file_unique_id}{suffix}"
+        try:
+            telegram_file = await audio.get_file()
+            await telegram_file.download_to_drive(custom_path=target)
+        except Exception as exc:
+            LOGGER.exception("Telegram voice download failed")
+            await _send_text(message, f"Không tải được tin nhắn thoại: {type(exc).__name__}: {exc}")
+            return
+        await answer_with_status(update, lambda progress: hub.run_voice(user.id, chat.id, target, mime,
+                                                                        on_progress=progress))
+
     async def photo_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None or not update.effective_message.photo:
             return
@@ -809,6 +909,7 @@ def main() -> None:
         application.add_handler(CommandHandler(name, agent_command))
     application.add_handler(CallbackQueryHandler(button_pressed))
     application.add_handler(MessageHandler(filters.PHOTO, photo_message))
+    application.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, voice_message))
     application.add_handler(MessageHandler(filters.Document.ALL, document_message))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_message))
 

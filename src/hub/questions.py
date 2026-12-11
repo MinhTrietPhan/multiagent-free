@@ -11,6 +11,7 @@ import re
 APPROVAL, AGENT_QUESTION, MENU, CHOICE, TEXT = "approval", "agent_question", "menu", "choice", "text"
 COMMAND = "command"          # the Code Agent asks to run commands (pip install, npm install, ...)
 TOOL = "tool"                # the Chat agent asks to call an MCP tool (y / a = always / n)
+PLAN = "plan"                # the Code Agent shows a plan: y / n, or typed changes (free text)
 MAX_OPTIONS = 8
 FILE_LINE = re.compile(r"^\s+[+~] \S", re.MULTILINE)
 DIFF_PAGE = re.compile(r"Diff file (\d+)/(\d+)")
@@ -23,6 +24,8 @@ def classify(question: str) -> str:
         return COMMAND
     if text.startswith("🔌 Agent muốn dùng tool MCP"):
         return TOOL
+    if text.startswith("📋 KẾ HOẠCH"):
+        return PLAN
     if "y = áp dụng" in text:
         return APPROVAL
     if text.startswith("CODE AGENT hỏi bạn"):

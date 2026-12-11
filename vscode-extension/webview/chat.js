@@ -169,6 +169,8 @@ function questionMessage(q) {
     html = `<div class="q-title">🔌 Agent muốn dùng tool MCP</div>${md.render(toolCalls(q.text))}`;
   } else if (q.kind === "agent_question") {
     html = `<div class="q-title">Code Agent hỏi bạn</div>${md.render(q.text.replace(/^CODE AGENT hỏi bạn[^\n]*\n?/, ""))}`;
+  } else if (q.kind === "plan") {
+    html = `<div class="q-title">📋 Kế hoạch của Code Agent</div>${md.render(q.text.replace(/^📋 KẾ HOẠCH[^\n]*\n?/, ""))}`;
   } else {
     html = md.render(q.text);
   }
@@ -193,6 +195,9 @@ function questionMessage(q) {
     [["1", "map"], ["2", "balanced"], ["3", "full"]].forEach(([n, label]) => row.appendChild(button(`${n} · ${label}`, () => answer(n))));
   } else if (q.kind === "agent_question") {
     row.appendChild(button("Dừng (giữ phần đã làm)", () => answer("dừng")));
+  } else if (q.kind === "plan") {
+    row.appendChild(button("▶ Làm theo kế hoạch", () => answer("y"), "primary"));
+    row.appendChild(button("✕ Huỷ", () => answer("n")));
   }
   if (row.children.length) div.appendChild(row);
   const hint = document.createElement("div");

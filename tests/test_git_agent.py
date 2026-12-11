@@ -1,7 +1,6 @@
 """/git: Python plans, the user approves, git/gh run. Real git in temp repos; gh is faked."""
 import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 from langchain_core.messages import HumanMessage
@@ -234,3 +233,8 @@ def test_git_agent_is_registered_and_routed():
     assert keyword_route("commit và push", names) == "git"
     assert keyword_route("tạo nhánh feature/login", names) == "git"
     assert keyword_route("commit message nên viết thế nào?", names) != "git"
+
+
+def test_bare_git_command_means_status():
+    from hub.registry import default_request
+    assert default_request("git") == "status" and default_request("code") == "" and default_request(None) == ""

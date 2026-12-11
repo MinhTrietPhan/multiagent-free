@@ -742,10 +742,12 @@ MANIFEST = ".hub-undo-manifest.json"   # unusual name: never collides with a bac
 
 
 def _write_manifest(backup_dir: Path, root: Path, written: list[tuple[dict, Path]], note: str,
-                    created_dirs: list[str] | None = None) -> None:
-    """What /undo needs: which files changed, how, their hash right after the change, and new folders."""
+                    created_dirs: list[str] | None = None, group: str = "") -> None:
+    """What /undo needs: which files changed, how, their hash right after the change, and new folders.
+    `group`: the backup id of the approved patch that this automatic repair belongs to (undone together)."""
     data = {
         "root": str(root), "created": datetime.now().isoformat(timespec="seconds"), "note": " ".join(note.split())[:300],
+        "group": group or backup_dir.name,
         "changes": [{"path": change["path"], "action": change["action"], "after_sha256": _sha256(target)}
                     for change, target in written],
         "created_dirs": list(created_dirs or []),
@@ -780,7 +782,7 @@ def remove_empty_dirs(dirs: list[str]) -> list[str]:
     return removed
 
 
-def apply_changes(root: Path, changes: list[dict], backup_root: Path, note: str = "") -> ApplyResult:
+def apply_changes(root: Path, changes: list[dict], backup_root: Path, note: str = "", group: str = "") -> ApplyResult:
     """All-or-nothing: verify nothing changed since validation, back up originals, write, roll back on error.
 
     Every successful apply leaves ``<backup_root>/<time>/.hub-undo-manifest.json`` (plus copies of the modified
@@ -830,7 +832,7 @@ def apply_changes(root: Path, changes: list[dict], backup_root: Path, note: str 
     applied = [{"path": c["path"], "action": c["action"], "added": c["added"], "removed": c["removed"]}
                for c, _ in written]
     try:
-        _write_manifest(backup_dir, root, written, note, created_dirs)
+        _write_manifest(backup_dir, root, written, note, created_dirs, group)
     except OSError:          # the change itself succeeded; only /undo loses this entry
         pass
     return ApplyResult(True, applied=applied, backup_dir=str(backup_dir) if backup_dir.exists() else "")
@@ -946,6 +948,9 @@ _SECRET_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
 def _clean_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not _SECRET_ENV.search(k)}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    # Windows pipes default to the ANSI code page: a test that prints Vietnamese would fail with
+    # UnicodeEncodeError and send the agent "repairing" a bug that does not exist (same as smoke runs).
+    env["PYTHONIOENCODING"] = "utf-8"
     env["CI"] = "1"                  # test runners (jest, vitest...) never start in watch mode
     return env
 

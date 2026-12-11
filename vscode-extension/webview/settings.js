@@ -32,6 +32,9 @@ const CODE_LABELS = {
   command_timeout: ["Thời gian tối đa mỗi lệnh (giây)", ""],
   python_path: ["Python của dự án", "Trống = .venv của dự án, nếu không có thì Python của hub"],
   learn_skills: ["Học công thức sau khi thành công", "Ghi vào <project>/.hub/skills/"],
+  auto_repair: ["Tự sửa lỗi sau khi bạn duyệt", "ruff/eslint --fix, bản sửa trong các file đã duyệt không hỏi lại; dừng khi lỗi lặp lại"],
+  plan_branch: ["/code plan làm trên nhánh riêng", "Nhánh hub/<việc>, duyệt kế hoạch một lần rồi các bước tự áp dụng; tắt = mỗi bước hỏi duyệt"],
+  plan_commits: ["Commit mỗi bước của kế hoạch", "Trên nhánh hub/…, mỗi bước xong là một commit (chỉ file bước đó sửa)"],
   web_research: ["Cho tra web khi đang sửa code", "Docs, thông báo lỗi lạ; tối đa 1 lần mỗi lượt, 1–2 request; chỉ gửi câu hỏi chung, không gửi code"],
 };
 

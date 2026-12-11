@@ -1,13 +1,8 @@
 """Tests for the QA agent."""
-import json
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import HumanMessage
 
-from hub import build_hub
-from hub.agents.base import AgentSpec
-from hub.agents.qa import SPEC as qa_spec
 from hub.agents.qa.node import qa_node, _parse_need_file
 from hub.agents.qa.tools import read_file_content, read_function
 

@@ -283,7 +283,7 @@ def test_wiki_backend_is_used_for_questions_only(monkeypatch):
         return {"query": {"search": [{"title": "Django (web framework)", "snippet": "<span>Django</span> là"}]}}
 
     client = WebSearchClient(json_fetcher=fake_json)
-    assert client.backends[-2:] == ["wiki", "hn"]
+    assert client.backends[-3:] == ["wiki", "hn", "so"]
     client._run_backend = lambda backend, *a: (calls.append(backend) or []) if backend != "wiki" \
         else WebSearchClient._run_backend(client, backend, *a)
     rows = client.search("so sánh FastAPI và Django", intent="answer")

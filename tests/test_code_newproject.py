@@ -176,7 +176,7 @@ def test_smoke_run_of_a_program_that_never_exits_counts_as_ok(tmp_path, monkeypa
     (tmp_path / "game.py").write_text("import time\nprint('start')\nwhile True:\n    time.sleep(0.05)\n")
     result = cc.run_command(classify_command("python game.py", tmp_path), tmp_path, 30)
     assert result["ok"] and "không lỗi" in result["note"] and "start" in result["output"]
-    (tmp_path / "ask.py").write_text("name = input('Tên? ')\n")
+    (tmp_path / "ask.py").write_text("name = input('Tên? ')\n", encoding="utf-8")
     assert cc.run_command(classify_command("python ask.py", tmp_path), tmp_path, 30)["ok"]
     (tmp_path / "lib.py").write_text("import pygame_not_installed_xyz\n")
     missing = cc.run_command(classify_command("python lib.py", tmp_path), tmp_path, 30)

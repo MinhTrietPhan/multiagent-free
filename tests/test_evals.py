@@ -36,7 +36,9 @@ def task(task_id="add-function"):
 def test_task_sets_are_valid(tmp_path, path, minimum):
     tasks = ev.load_tasks(path)
     assert len({t["id"] for t in tasks}) == len(tasks) >= minimum
-    problems = [p for t in tasks for p in ev.check_task(t, tmp_path)]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=6) as pool:            # each check runs pytest twice in a subprocess
+        problems = [p for found in pool.map(lambda t: ev.check_task(t, tmp_path), tasks) for p in found]
     assert problems == []
 
 

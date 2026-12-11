@@ -4,7 +4,7 @@ version = "0.3.0"
 description = "Multi-agent hub (LangGraph supervisor + Gemini) with a repo-context agent"
 requires-python = ">=3.11"
 dependencies = [
-  "langgraph>=0.2",
+  "langgraph>=1.0",                   # /code plan runs many steps in one turn: needs the 1.x recursion limit
   "langgraph-checkpoint-sqlite>=2",   # durable checkpoints: pending approvals survive restarts
   "langchain-core",
   "langchain-google-genai",
@@ -17,10 +17,11 @@ tokens = ["tiktoken"]   # exact token counts; otherwise chars/4 estimate
 dev = ["pytest"]
 mcp = ["langchain-mcp-adapters", "mcp>=1.6"]   # MCP client bridge + `hub-mcp` server
 research = ["ddgs>=9.0", "requests>=2.31", "trafilatura>=2.0", "beautifulsoup4>=4.12", "pypdf>=4"]
-research-browser = ["playwright>=1.45"]  # Optional JS-rendered page fallback
+research-browser = ["playwright>=1.45"]  # /browse and the JS-rendered page fallback of Research
 telegram = ["python-telegram-bot>=21,<23"]
 docs = ["pypdf>=4", "python-docx>=1.1"]   # /doc and Telegram file questions (PDF, DOCX)
 images = ["pillow>=10"]                    # /paste (clipboard screenshots), downscaling big images
+voice = ["faster-whisper>=1.0"]           # Telegram voice messages transcribed on this machine (0 requests)
 
 [project.scripts]
 hub = "hub.cli:main"                                # chat with the multi-agent hub

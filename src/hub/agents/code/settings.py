@@ -25,7 +25,7 @@ INT_BOUNDS = {
     "max_context_chars": (2_000, 200_000),
     "command_timeout": (10, 1800),
 }
-BOOL_FIELDS = {"auto_run_tests", "learn_skills", "web_research"}
+BOOL_FIELDS = {"auto_run_tests", "learn_skills", "web_research", "auto_repair", "plan_branch", "plan_commits"}
 
 
 @dataclass(frozen=True)
@@ -43,6 +43,11 @@ class CodeSettings:
     python_path: str = ""        # interpreter used for checks (empty = project .venv, else the hub's own Python)
     learn_skills: bool = True    # after a successful run, write a recipe to <project>/.hub/skills/ (no LLM call)
     web_research: bool = True    # the model may look up docs / an error message on the web (≤2 requests each)
+    auto_repair: bool = True     # after you approve a patch, fixes of its failing checks inside the same files
+                                 # are applied without asking again (ruff/eslint --fix first, Gemini only if needed)
+    plan_branch: bool = True     # /code plan in a git repo works on a new branch hub/<task>; its steps then apply
+                                 # after ONE approval of the plan (off: every step asks, on the current branch)
+    plan_commits: bool = True    # on that branch, each finished step is committed (only the files it changed)
 
 
 def settings_path() -> Path:
@@ -142,6 +147,10 @@ def describe_settings(settings: CodeSettings, path: str | Path | None = None) ->
         "approval_mode=auto chỉ bật được bằng cách sửa file JSON trực tiếp.",
         "python_path: đặt python.exe của môi trường chạy được dự án (vd có torch) để agent tự kiểm tra đúng.",
         "web_research: cho agent tra web (docs, thông báo lỗi) khi đang sửa; chỉ gửi câu hỏi chung, không gửi code.",
+        "auto_repair: sau khi bạn duyệt patch, lỗi kiểm tra trong chính các file đó được tự sửa không hỏi lại "
+        "(ruff/eslint --fix trước, Gemini khi cần); /undo hoàn tác cả chuỗi.",
+        "plan_branch: /code plan làm trên nhánh mới hub/<việc>, duyệt kế hoạch một lần rồi các bước tự áp dụng; "
+        "tắt thì mỗi bước hỏi duyệt trên nhánh hiện tại. plan_commits: commit mỗi bước xong trên nhánh đó.",
     ]
     return "\n".join(lines)
 

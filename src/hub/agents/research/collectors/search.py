@@ -6,6 +6,8 @@
 * ``wiki`` — Wikipedia search API (no key, reliable; questions only, added automatically).
 * ``hn`` — Hacker News search API (no key; English technical articles and blog posts that
   developers shared; English questions only, added automatically).
+* ``so`` — Stack Overflow search API (no key, 300 requests/day; programming questions and error
+  messages only, also asked in Vietnamese: the technical words are searched; added automatically).
 * ``rss``  — Google News RSS (query based, strong Vietnamese coverage).
 * ``vnrss`` — direct RSS feeds from Vietnamese outlets (original URLs,
   reliable publication dates, no aggregator redirect).
@@ -38,10 +40,23 @@ BOT_USER_AGENT = "AgentHubResearch/1.0 (personal research assistant; python-requ
 RSS_URL = "https://news.google.com/rss/search"
 BRAVE_URL = "https://api.search.brave.com/res/v1/web/search"
 TAVILY_URL = "https://api.tavily.com/search"
-KNOWN_BACKENDS = {"brave", "tavily", "ddgs", "wiki", "hn", "rss", "vnrss"}
+KNOWN_BACKENDS = {"brave", "tavily", "ddgs", "wiki", "hn", "so", "rss", "vnrss"}
 NEWS_ONLY_BACKENDS = {"rss", "vnrss"}
-ANSWER_ONLY_BACKENDS = {"wiki", "hn"}
+ANSWER_ONLY_BACKENDS = {"wiki", "hn", "so"}
 HN_URL = "https://hn.algolia.com/api/v1/search"
+SO_URL = "https://api.stackexchange.com/2.3/search/advanced"
+# Words that make a question a programming one (with code-like tokens: snake_case, f(), a.b, v2, ERR_X).
+TECH_WORDS = frozenset("""
+python pip conda venv pytest numpy pandas matplotlib torch pytorch tensorflow keras sklearn scikit opencv pygame
+django flask fastapi pydantic sqlalchemy celery asyncio langchain langgraph jupyter notebook javascript typescript
+node nodejs npm npx pnpm yarn vite webpack react nextjs vue angular svelte tailwind css html dom json yaml regex
+java kotlin gradle maven spring golang rust cargo dotnet csharp php laravel ruby rails swift flutter dart android
+sql mysql postgres postgresql sqlite mongodb redis docker kubernetes git github nginx linux bash powershell windows
+api http https rest graphql websocket oauth jwt cors ssl exception traceback error stacktrace segfault compile
+compiler build install import module package dependency library function class method decorator async await thread
+gemini openai llm cuda gpu unicode utf encoding
+""".split())
+_CODE_TOKEN = re.compile(r"\w+\(\)|\w+_\w+|\w+\.\w+|\b[A-Z]{2,}_[A-Z_]+\b|\b[a-z]+[A-Z]\w*|\bv?\d+\.\d+|\bv\d+\b")
 _VI_CHARS = re.compile(r"[ăâđêôơưàảãáạằẳẵắặầẩẫấậèẻẽéẹềểễếệìỉĩíịòỏõóọồổỗốộờởỡớợùủũúụừửữứựỳỷỹýỵ]", re.I)
 
 
@@ -184,6 +199,32 @@ def _parse_rss(payload: bytes | str) -> list[dict]:
     return rows
 
 
+def looks_technical(query: str) -> bool:
+    words = set(re.findall(r"[a-z0-9#+]+", (query or "").casefold()))
+    return bool(words & TECH_WORDS) or bool(_CODE_TOKEN.search(query or ""))
+
+
+def english_terms(query: str) -> str:
+    """The searchable part of a mixed question: 'pydantic v2 thay dict() bằng gì' -> 'pydantic v2 dict'.
+    Vietnamese words (accented, or the common unaccented ones) are dropped."""
+    kept = []
+    for token in re.findall(r"[\w.#+-]+", query or ""):
+        word = token.strip(".-").replace("()", "")
+        if not word or _VI_CHARS.search(word) or not word.isascii():
+            continue
+        if word.casefold() in _VI_ASCII_WORDS or len(word) < 2 and not word.isdigit():
+            continue
+        kept.append(word)
+    return " ".join(dict.fromkeys(kept))
+
+
+_VI_ASCII_WORDS = frozenset("""
+thay cho cach lam sao nao the khi dung loi sua voi hay chay tim xem nhu con viet them bao nen mot cac nhung toi
+ban minh duoc khong co la va o tu de ma thi sau truoc gi giup di nhe nha a oi vay roi luon chua bi khi nay kia
+hoi ve tai trong ngoai len xuong ra vao cung con nua moi het
+""".split())
+
+
 def _merge(rows: list[dict]) -> list[dict]:
     """De-duplicate by canonical URL only, preserving cross-publisher copies."""
     output: list[dict] = []
@@ -198,10 +239,13 @@ def _merge(rows: list[dict]) -> list[dict]:
 
 
 def _matches_query(row: dict, terms: list[str]) -> bool:
+    """A feed item matches when it shares enough of the query's words: one of 1-2 words, two of 3-4,
+    half of longer queries (one shared word let unrelated stories answer technical questions)."""
     if not terms:
         return True
     words = set(_normalize_title(f"{row.get('title', '')} {row.get('snippet', '')}").split())
-    return any(term in words for term in terms)
+    needed = 1 if len(terms) <= 2 else 2 if len(terms) <= 4 else (len(terms) + 1) // 2
+    return sum(term in words for term in set(terms)) >= needed
 
 
 def _feed_publisher(feed_url: str) -> str:
@@ -233,7 +277,7 @@ class WebSearchClient:
                 if part.strip()
             ]
             configured = [b for b in api_backends() if b not in configured] + configured
-            for name in ("wiki", "hn"):         # free, keyless APIs: on unless turned off
+            for name in ("wiki", "hn", "so"):   # free, keyless APIs: on unless turned off
                 flag = os.getenv(f"HUB_RESEARCH_{name.upper()}", "true").strip().lower()
                 if name not in configured and flag not in {"0", "false", "no", "off"}:
                     configured.append(name)
@@ -327,6 +371,32 @@ class WebSearchClient:
                 "snippet": _clean_text(hit.get("story_text") or "")[:400] or title,
                 "published_at": hit.get("created_at") or None,
                 "backend": "hn",
+            })
+        return results
+
+    def _search_so(self, query: str) -> list[dict]:
+        """Stack Overflow questions for programming questions and error messages (titles + tags + votes)."""
+        terms = english_terms(query)
+        if not looks_technical(query) or len(terms.split()) < 1:
+            return []
+        data = self.json_fetcher("GET", SO_URL, params={
+            "order": "desc", "sort": "relevance", "q": terms, "site": "stackoverflow",
+            "pagesize": min(8, self.max_results), "filter": "default",
+        }, headers={"User-Agent": BOT_USER_AGENT})
+        import html
+        results = []
+        for item in data.get("items") or []:
+            url, title = item.get("link"), html.unescape(str(item.get("title") or ""))
+            if not url or not title or (item.get("score", 0) < 0 and not item.get("is_answered")):
+                continue
+            state = "đã có câu trả lời được chấp nhận" if item.get("accepted_answer_id") else (
+                f"{item.get('answer_count', 0)} câu trả lời")
+            created = item.get("creation_date")
+            results.append({
+                "url": url, "title": title,
+                "snippet": f"{title} ({state}, {item.get('score', 0)} điểm; tags: {', '.join(item.get('tags') or [])})",
+                "published_at": (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(created)) if created else None),
+                "backend": "so",
             })
         return results
 
@@ -463,6 +533,8 @@ class WebSearchClient:
             return [] if fresh else self._search_wiki(query)
         if backend == "hn":
             return [] if is_vietnamese(query) else self._search_hn(query, recency_days)
+        if backend == "so":
+            return self._search_so(query)
         if backend == "rss":
             return self._search_rss(query, recency_days)
         return self._search_vnrss(query)

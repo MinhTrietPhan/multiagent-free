@@ -1,5 +1,4 @@
 """Agent Hub as an MCP server: tool core (fake agents, no network) and FastMCP registration."""
-import sys
 
 import pytest
 from langchain_core.messages import AIMessage

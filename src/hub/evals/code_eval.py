@@ -64,6 +64,7 @@ def write_files(root: Path, files: dict[str, str]) -> None:
 def run_pytest(root: Path, timeout: int = 120) -> tuple[bool, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GOOGLE_", "GEMINI_"))}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"          # like the agent's own checks: Vietnamese output on Windows pipes
     try:
         done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"], cwd=root,
                               capture_output=True, text=True, timeout=timeout, env=env, encoding="utf-8",

@@ -166,3 +166,15 @@ def test_asking_again_keeps_the_numbered_list(tmp_path, monkeypatch):
         resolve_project_root({}, "phân tích code")
     again = ask.call_args_list[1].args[0]
     assert "Không hiểu" in again and "1. agent-hub" in again and "0 để huỷ" in again
+
+
+def test_project_names_match_without_underscores_accents_or_the_full_name(tmp_path, monkeypatch):
+    hub, bearing = two_projects(tmp_path, monkeypatch)
+    snake = make_project(tmp_path / "workspace", "tro-choi-con-ran").resolve()
+    state = {"active_project_root": str(hub)}
+    assert resolve_project(state, "đọc dự án bearing gaf") == (bearing, "name")          # '_' separated the words
+    assert resolve_project(state, "dự án bearing cần thêm gì") == (bearing, "name")       # one distinctive word
+    assert resolve_project(state, "sửa trò chơi con rắn bị lag") == (snake, "mention")   # accents folded
+    assert resolve_project(state, "hybrid model chạy sao") == (hub, "active")           # free text: full name only
+    with patch("hub.agents.qa.project.interrupt", return_value="bearing á tự tìm đi"):
+        assert resolve_project_root({}, "dự án xyz-khong-co cần thêm gì") == bearing

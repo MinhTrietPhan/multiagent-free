@@ -64,3 +64,17 @@ class CodeState(TypedDict, total=False):
     command_results: list[dict]  # results of the commands run so far (all rounds)
     commands_wait: bool     # execute -> commands node: some commands need the user's permission
     retry_commands: list[str]    # smoke runs to repeat after a repair that brought no commands of its own
+    approved_scope: list[str]    # files of the patches YOU approved in this round: repairs inside them apply unasked
+    auto_applied: bool      # approval was skipped for this patch (a repair inside approved_scope)
+    auto_repairs: list[dict]     # {by, files, added, removed, diff} for every fix applied without asking
+    group_id: str           # backup id of the round's first apply: /undo rolls back the whole chain
+    failure_sig: str        # normalized last failure: the same failure twice in a row stops the repairs
+    stalled: str            # why repairs stopped early (no progress)
+    plan_cmd: str           # /code plan: "new" | "show" | "cancel" | "skip" | "resume" ("" = a normal task)
+    plan: dict              # the plan being made or worked through (plan.py), saved in the hub's data dir
+    plan_feedback: str      # the user's changes to the proposed plan (one more request to revise it)
+    plan_revisions: int
+    plan_index: int         # step being worked on (-1 = none)
+    step_files: list[str]   # files changed by the current step (committed when it is done)
+    step_noop: str          # the step needed no change (already covered by an earlier one): why
+    step_log_start: int     # summary_log entries before the current step

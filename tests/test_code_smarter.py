@@ -8,7 +8,7 @@ from langchain_core.messages import AIMessage
 
 import hub.agents.code.tools as ct
 from hub.agents.code import prompts
-from hub.agents.code.graph import REFUSAL_NUDGE, choose_model_key, previous_attempt, scaled_settings
+from hub.agents.code.graph import choose_model_key, previous_attempt, scaled_settings
 from hub.agents.code.settings import CodeSettings, load_settings, sanitize
 from hub.model_router import ModelRouter, UsageTracker, get_model_router, thinking_budget
 from test_code_agent import ADD_ONLY, ADD_SUB, FakeLLM, make_app, project, proposal, run, write_settings  # noqa: F401

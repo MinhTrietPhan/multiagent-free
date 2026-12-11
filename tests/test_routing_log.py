@@ -130,3 +130,40 @@ def test_routes_report_gives_the_baseline(data):
 
 def test_empty_report(data):
     assert "Chưa có lượt nào" in routes_report()
+
+
+def test_a_turns_table_from_an_older_version_is_upgraded(data):
+    import sqlite3
+    db = data / "usage.sqlite3"
+    with sqlite3.connect(db) as old:          # the schema before `paused` existed (real user data)
+        old.execute("CREATE TABLE turns (id INTEGER PRIMARY KEY, ts REAL NOT NULL, day TEXT NOT NULL, interface TEXT, "
+                    "source TEXT, first_agent TEXT, handoff TEXT, agent TEXT, requests INTEGER, cached INTEGER, "
+                    "input_tokens INTEGER, output_tokens INTEGER, seconds REAL, words TEXT)")
+    TRACKER.begin_turn()
+    record_turn("git status", "git", "cli")
+    [row] = UsageLedger().turns()
+    assert row["agent"] == "git" and row["paused"] == 0
+
+
+def test_a_pasted_folder_path_alone_goes_to_the_context_agent(tmp_path):
+    names = NAMES + ["git"]
+    assert keyword_route(str(tmp_path), names) == "context"
+    assert keyword_route(f'"{tmp_path}"', names) == "context"
+    assert keyword_route(str(tmp_path / "missing"), names) != "context"
+    assert keyword_route(f'đọc sơ dự án này "{tmp_path}"', names) == "qa"
+
+
+def test_pasted_lines_become_one_message(capsys):
+    from hub.cli import read_message
+    lines = iter(["Kiến trúc thực tế:", "1. Orchestrator là một node", "2. gọi agent trực tiếp"])
+    waiting = iter([True, True, False])
+    text = read_message("> ", more=lambda: next(waiting), read=lambda _p: next(lines))
+    assert text == "Kiến trúc thực tế:\n1. Orchestrator là một node\n2. gọi agent trực tiếp"
+    assert "gộp 3 dòng" in capsys.readouterr().out
+    assert read_message("> ", more=lambda: False, read=lambda _p: "hello") == "hello"
+
+
+@pytest.mark.parametrize("text,agent", [("config max_context_chars 60000", "code"), ("config", "code"),
+                                         ("config model_strategy=strong", "code"), ("config the logger in app.py", None)])
+def test_code_settings_without_the_prefix(text, agent):
+    assert (keyword_route(text, NAMES) == "code") == (agent == "code")

@@ -9,6 +9,8 @@ Write (shown first, run only after "y"):
 * push            push the current branch (``-u <remote> <branch>`` the first time); never --force
 * pr [title]      push if needed, then ``gh pr create`` against the default branch; Gemini writes the
                   title/body when no title is given (1 request)
+* merge [branch]  merge <branch> into the current one (``--no-edit``, never squash/rebase/force); with no name on a
+                  ``hub/…`` branch of /code plan: switch to the default branch and merge the hub branch into it
 
 Never: force push, reset, rebase, deleting branches, committing secret files, writing attribution lines.
 """
@@ -111,7 +113,7 @@ def _branch_name(rest: str) -> str:
 
 
 def parse_request(text: str) -> tuple[str, str]:
-    """(action, argument). Actions: status, diff, log, branch, commit, commit_push, push, pr."""
+    """(action, argument). Actions: status, diff, log, branch, commit, commit_push, push, pr, merge."""
     value = " ".join(str(text or "").split())
     value = re.sub(r"^/?git\b\s*", "", value, flags=re.IGNORECASE)
     low = value.casefold()
@@ -133,6 +135,8 @@ def parse_request(text: str) -> tuple[str, str]:
         return "push", ""
     if head in {"pr", "pull-request", "pullrequest"}:
         return "pr", _message(rest)
+    if head in {"merge", "gộp"}:
+        return "merge", _branch_name(rest)
     # natural language ("tạo nhánh feature/x", "commit và push giúp tôi", "mở PR")
     if re.search(r"\b(?:pull request|pr)\b", low):
         title = _QUOTED.search(value)
@@ -469,6 +473,49 @@ def plan_pr(repo: Repo, title: str, write_pr=None, runner=run) -> Plan:
     plan.header += [f"Tiêu đề: {title}", "", "Mô tả:", "```", body, "```"]
     if changes(repo.root, runner):
         plan.header.append("(còn thay đổi chưa commit: không nằm trong PR)")
+    return plan
+
+
+def plan_merge(repo: Repo, name: str, runner=run) -> Plan:
+    plan = Plan("merge", str(repo.root))
+    if not repo.branch or not repo.has_head:
+        plan.reply = "Đang ở detached HEAD hoặc repo chưa có commit: không gộp được."
+        return plan
+    if changes(repo.root, runner):
+        plan.reply = ("Còn thay đổi chưa commit: commit (`/git commit`) hoặc dọn chúng trước khi gộp nhánh, "
+                      "để không lẫn vào lần gộp.")
+        return plan
+    steps, header = [], [_branch_line(repo)]
+    if not name:
+        if not repo.branch.startswith("hub/"):
+            plan.reply = "Gõ `/git merge <nhánh>` để gộp nhánh đó vào nhánh hiện tại `" + repo.branch + "`."
+            return plan
+        source, target = repo.branch, default_branch(repo, runner)
+        if runner("git", ["show-ref", "--verify", "--quiet", f"refs/heads/{target}"], repo.root)[0] != 0:
+            plan.reply = f"Không thấy nhánh `{target}` ở máy: `/git merge {source}` từ nhánh bạn muốn gộp vào."
+            return plan
+        steps.append(asdict(Step("git", ["switch", target], f"git switch {target}")))
+        header.append(f"Gộp nhánh `{source}` (kế hoạch của /code) vào `{target}`.")
+    else:
+        if not BRANCH_NAME.match(name) or runner("git", ["show-ref", "--verify", "--quiet", f"refs/heads/{name}"],
+                                                 repo.root)[0] != 0:
+            plan.reply = f"Không có nhánh `{name}` ở máy."
+            return plan
+        if name == repo.branch:
+            plan.reply = f"Đang ở nhánh `{name}`: chọn nhánh khác để gộp vào đây."
+            return plan
+        source, target = name, repo.branch
+        header.append(f"Gộp nhánh `{source}` vào nhánh hiện tại `{target}`.")
+    count = (_out(runner, ["rev-list", "--count", f"{target}..{source}"], repo.root) or "").strip()
+    if count == "0":
+        plan.reply = f"`{target}` đã có mọi commit của `{source}`: không có gì để gộp."
+        return plan
+    if count.isdigit():
+        header.append(f"{count} commit sẽ được gộp. Nhánh `{source}` vẫn được giữ (không xoá).")
+    header.append("Nếu xung đột: sửa các file bị xung đột rồi `/git commit`, hoặc huỷ bằng `git merge --abort` "
+                  "trong terminal.")
+    steps.append(asdict(Step("git", ["merge", "--no-edit", source], f"git merge --no-edit {source}")))
+    plan.steps, plan.header = steps, header
     return plan
 
 

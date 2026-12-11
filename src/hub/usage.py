@@ -64,6 +64,20 @@ def _flag(name: str, default: bool) -> bool:
 
 
 # --------------------------------------------------------------------------- ledger
+# Columns added after the first release: `CREATE TABLE IF NOT EXISTS` keeps an older table as it was, and an
+# INSERT naming a missing column fails (record_turn swallowed that error: the turns log stayed empty).
+TURN_COLUMNS = {"interface": "TEXT", "source": "TEXT", "first_agent": "TEXT", "handoff": "TEXT", "agent": "TEXT",
+                "requests": "INTEGER", "cached": "INTEGER", "input_tokens": "INTEGER", "output_tokens": "INTEGER",
+                "seconds": "REAL", "words": "TEXT", "paused": "INTEGER DEFAULT 0"}
+
+
+def _add_missing_columns(db, table: str, columns: dict[str, str]) -> None:
+    have = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+    for name, kind in columns.items():
+        if name not in have:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+
+
 class UsageLedger:
     def __init__(self, path: str | Path | None = None):
         self.path = Path(path) if path else data_dir() / "usage.sqlite3"
@@ -79,6 +93,7 @@ class UsageLedger:
                 "cached INTEGER, input_tokens INTEGER, output_tokens INTEGER, seconds REAL, words TEXT, "
                 "paused INTEGER DEFAULT 0)")
             db.execute("CREATE INDEX IF NOT EXISTS idx_turns_day ON turns(day)")
+            _add_missing_columns(db, "turns", TURN_COLUMNS)
 
     def _connect(self):
         return sqlite3.connect(self.path, timeout=15)
@@ -129,11 +144,12 @@ class Limit:
 
 
 def parse_limits(raw: str | None = None) -> dict[str, Limit]:
-    """``gemini-2.5-flash:10rpm,250000tpm,250rpd;gemini-2.5-flash-lite:15rpm,1000rpd``."""
+    """``gemini-2.5-flash:10rpm,250000tpm,250rpd;groq:llama-3.3-70b-versatile:30rpm,1000rpd``.
+    The limits follow the LAST colon: model names of other providers contain colons too."""
     raw = os.getenv("HUB_LIMITS", "") if raw is None else raw
     limits: dict[str, Limit] = {}
     for chunk in raw.split(";"):
-        model, _, spec = chunk.partition(":")
+        model, _, spec = chunk.rpartition(":")
         model = model.strip()
         if not model or not spec.strip():
             continue
@@ -398,12 +414,28 @@ def usage_report(arg: str = "") -> str:
     return "\n".join(lines)
 
 
+def receivers() -> str:
+    """Who gets the prompts of the configured pool (Ollama stays on this machine)."""
+    from .config import MODEL_POOL
+    from .providers import provider_of
+    names = {"": "Google Gemini", "groq": "Groq", "openrouter": "OpenRouter (và nhà cung cấp model nó chuyển tới)",
+             "ollama": "Ollama trên máy này (không ra internet)"}
+    found = list(dict.fromkeys(provider_of(m) for m in MODEL_POOL))
+    return "; ".join(names.get(p, p) for p in found) or "(pool rỗng)"
+
+
 def privacy_report(limit: int = 8) -> str:
     from .privacy import private_patterns, redaction_enabled
     lines = [f"Che dữ liệu trước khi gửi: {'BẬT' if redaction_enabled() else 'TẮT (HUB_REDACT=false)'}"]
     globs = private_patterns()
     lines.append("HUB_PRIVATE_GLOBS: " + (", ".join(globs) if globs else "(trống)")
                  + " · thêm .hubignore trong project để chặn file/thư mục riêng.")
+    lines.append("Nơi nhận prompt: " + receivers())
+    from .voice import mode as voice_mode
+    lines.append("Tin nhắn thoại: " + {"local": "chuyển thành chữ trên máy (không gửi âm thanh)",
+                                        "gemini": "âm thanh gửi lên Gemini để chuyển thành chữ (không che được)",
+                                        "off": "tắt"}[voice_mode()]
+                 + " · /data, /browse không gửi dữ liệu thô; chỉ gửi tên cột / chữ trên trang khi có câu hỏi.")
     entries = read_egress(limit)
     if not entries:
         lines.append("Chưa có request nào gửi ra ngoài.")
