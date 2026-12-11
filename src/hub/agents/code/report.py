@@ -107,7 +107,8 @@ def command_plan_lines(plan: list[dict]) -> list[str]:
         return []
     lines = ["Lệnh agent đề xuất sau khi áp dụng:"]
     for item in plan[:8]:
-        extra = f": {item.get('reason')}" if item.get("tier") == "deny" and item.get("reason") else ""
+        shown = item.get("tier") == "deny" or (item.get("tier") == "ask" and item.get("kind") in {"other", "install"})
+        extra = f": {item.get('reason')}" if shown and item.get("reason") else ""
         lines.append(f"  - `{item.get('text', '')}` ({_TIER_LABEL.get(item.get('tier'), item.get('tier'))}{extra})")
     return lines
 
@@ -198,7 +199,7 @@ def render_report(state: dict, git_stat: str | None = None) -> str:
         lines.append("Kiểm tra:")
         for r in results:
             status = "bỏ qua" if r.get("skipped") else ("OK" if r["ok"] else "LỖI")
-            lines.append(f"- [{status}] {r['cmd']}")
+            lines.append(f"- [{status}] {r['cmd']}" + (f" — {_clip(r['note'], 200)}" if r.get("note") else ""))
         lines.append("")
     if commands:
         lines.append("Lệnh đã chạy:")

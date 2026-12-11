@@ -40,13 +40,15 @@ class Proposal(BaseModel):
     commands: list[str] = Field(default_factory=list,
                                 description="Lệnh chạy SAU khi áp dụng edits, theo thứ tự, tối đa 6; mỗi phần tử MỘT lệnh, "
                                             "đường dẫn tương đối, không &&/|/;. Vd: python -m venv .venv, "
-                                            "pip install -r requirements.txt, python main.py. Rỗng nếu không cần.")
+                                            "pip install -r requirements.txt, python main.py, npm install, "
+                                            "npm run build, go test ./..., cargo run. Rỗng nếu không cần.")
 
 
 class ToolCall(BaseModel):
-    tool: Literal["read", "grep", "glob", "ls", "outline", "run_tests", "run"] = Field(description="Công cụ do Python chạy")
-    path: str = Field(default="", description="read/outline: file; ls: thư mục; grep/glob: giới hạn trong thư mục hoặc glob; run_tests: file test (rỗng = cả bộ test); run: lệnh chạy thử, vd `python main.py`")
-    pattern: str = Field(default="", description="grep: regex (không phân biệt hoa thường); glob: mẫu như src/**/*.py")
+    tool: Literal["read", "grep", "glob", "ls", "outline", "run_tests", "run", "research"] = Field(
+        description="Công cụ do Python chạy")
+    path: str = Field(default="", description="read/outline: file; ls: thư mục; grep/glob: giới hạn trong thư mục hoặc glob; run_tests: file test (rỗng = cả bộ test); run: lệnh chạy thử/kiểm tra, vd `python main.py`, `npx tsc --noEmit`, `go test ./...`")
+    pattern: str = Field(default="", description="grep: regex (không phân biệt hoa thường); glob: mẫu như src/**/*.py; research: câu hỏi tra web")
     start: int = Field(default=0, description="read: dòng bắt đầu (1-based), 0 = tự chọn")
     end: int = Field(default=0, description="read: dòng kết thúc, 0 = hết file")
 
@@ -106,20 +108,30 @@ AN TOÀN VÀ ĐỊNH DẠNG (bắt buộc)
     (dòng "[... bỏ qua dòng a-b ...]" là phần bạn không nhìn thấy). Nhiều chỗ sửa trong một file: nhiều modify,
     hoặc một replace nếu dễ hơn.
 - Import mới đặt ở đầu file; không import lặp lại thứ đã có.
-- Lệnh cần chạy ghi vào `commands`, KHÔNG viết hướng dẫn chạy thủ công trong analysis. Lệnh chạy thử (python file.py,
-  node file.js) tự chạy vài giây để bắt lỗi; lệnh cài đặt (python -m venv .venv, pip install ..., npm install) sẽ hỏi
-  người dùng trước.
+- Lệnh cần chạy ghi vào `commands`, KHÔNG viết hướng dẫn chạy thủ công trong analysis.
+  * Tự chạy: chạy thử (python file.py, node file.js, go run ., cargo run), kiểm tra/test bằng công cụ dự án đã cài
+    (pytest, npx tsc --noEmit, npx eslint, npm test, npm run build/lint, go build/vet/test, cargo check/test,
+    dotnet build/test).
+  * Hỏi người dùng trước: cài đặt (python -m venv .venv, pip install, npm install, go get, cargo add) và lệnh lạ khác.
+  * Bị chặn: cú pháp shell, đường dẫn tuyệt đối, xoá file, shell/curl/ssh, git (người dùng tự dùng /git).
+- Sau khi áp dụng, Python TỰ chạy kiểm tra theo công cụ dự án dùng (pytest/ruff, tsc, eslint, npm test, go vet/test,
+  cargo check, dotnet build): không cần ghi lại các lệnh đó vào commands.
 """
 
 
-TOOLS_GUIDE = """CÔNG CỤ (chỉ đọc, Python chạy; mỗi lượt gọi tối đa 6 lệnh, gom các lệnh độc lập vào CÙNG một lượt)
+TOOLS_GUIDE = """CÔNG CỤ (không sửa file, Python chạy; mỗi lượt gọi tối đa 6 lệnh, gom các lệnh độc lập vào CÙNG một lượt)
 - read(path, start?, end?): đọc file. Không có start/end thì file dài được cắt theo cấu trúc; muốn đọc đoạn bị bỏ qua thì gọi lại với start/end.
 - grep(pattern, path?): tìm regex trong toàn project (hoặc trong thư mục/glob ở path); trả về path:dòng: nội dung.
 - glob(pattern, path?): liệt kê file khớp mẫu, ví dụ **/*.py hoặc src/**/test_*.py.
 - ls(path?): liệt kê một thư mục (rỗng = gốc project).
 - outline(path): danh sách class/hàm kèm số dòng (để đọc đúng đoạn bằng read start/end).
 - run_tests(path?): chạy pytest của project (path = một file test; rỗng = cả bộ). Dùng để tái hiện lỗi trước khi sửa.
-- run(path=lệnh): chạy thử chương trình có sẵn, vd `python main.py` (tối đa vài giây, không có bàn phím/màn hình) để xem lỗi.
+- run_tests: dự án không dùng pytest thì chạy go test / cargo test / npm test / dotnet test của dự án.
+- run(path=lệnh): chạy thử chương trình hoặc lệnh kiểm tra có sẵn, vd `python main.py`, `npx tsc --noEmit`,
+  `go build ./...` (tối đa vài giây với chương trình, không có bàn phím/màn hình) để xem lỗi.
+- research(pattern=câu hỏi): tra web khi cần kiến thức NGOÀI dự án: tài liệu/API của thư viện, phiên bản mới, ý nghĩa
+  một thông báo lỗi lạ. Tốn 1-2 request, tối đa 1 lần mỗi lượt; chỉ dùng khi thật sự cần. Câu hỏi ngắn, chung
+  (tên thư viện + phiên bản + lỗi), tiếng Anh, KHÔNG chứa code, đường dẫn, tên riêng hay dữ liệu của dự án.
 Python đã tự đưa vào CONTEXT các file liên quan nhất (thuộc tính why= cho biết lý do). Mỗi lượt công cụ tốn một request:
 nếu context đã đủ thì KHÔNG gọi công cụ; nếu cần thì gom tất cả lệnh vào một lượt, rồi trả edits ngay khi đủ hiểu. Số dòng chỉ để định vị: KHÔNG đưa số dòng vào old_str."""
 

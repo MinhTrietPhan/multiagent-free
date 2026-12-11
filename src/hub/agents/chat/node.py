@@ -33,11 +33,13 @@ Khả năng của Agent Hub:
 CAPABILITIES = """\
 - Hỏi về code của dự án đang làm: `/qa hàm X làm gì?`, `/qa luồng đăng nhập chạy thế nào?` (tự đọc thêm file khi cần).
 - Tìm trong code: `/search load_config` (không tốn request).
-- Sửa code / tạo file / viết test trong dự án: `/code thêm hàm ...` — xem diff và duyệt trước khi ghi, có `/undo`.
+- Sửa code / tạo file / viết test trong dự án (Python, JS/TS, Go, Rust, C#...): `/code thêm hàm ...` — xem diff và duyệt trước khi ghi, có `/undo`;
+  agent tự chạy kiểm tra của dự án (pytest, tsc, eslint, go test, cargo check...) và có thể tra docs trên web khi cần.
 - Tạo dự án MỚI chạy được ngay: `/code tạo dự án game rắn ở desktop` (hoặc `... tại D:\\Projects`); agent tạo thư mục mới,
   cho xem diff, rồi xin phép trước khi cài thư viện (`pip install`, `npm install`) và tự chạy thử để sửa lỗi.
 - Research web có nguồn: `/research so sánh FastAPI và Django`, `/research giá vàng SJC hôm nay`, `/research tin AI hôm nay`, kiểm chứng tin đồn;
   tự đọc, đi theo link, trả lời có trích dẫn. Sâu hơn: `/research deep ...`; dán link để tóm tắt trang.
+- Git có bước duyệt: `/git` (trạng thái), `/git diff`, `/git branch <tên>`, `/git commit` (Gemini viết message), `/git commit push`, `/git pr` (mở pull request qua GitHub CLI).
 - Review thay đổi chưa commit: `/review`. Hỏi tài liệu PDF/DOCX/TXT: `/doc <file> | <câu hỏi>` hoặc đính kèm file.
 - Ảnh (ảnh chụp lỗi, sơ đồ): VS Code dán Ctrl+V, CLI `/paste`, Telegram gửi ảnh.
 - Tạo PROJECT_CONTEXT.md cho dự án: `/context`.

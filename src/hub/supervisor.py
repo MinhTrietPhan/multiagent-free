@@ -75,6 +75,10 @@ _UPGRADE_VERBS = ("cải thiện", "nâng cấp", "làm lại", "viết lại", 
 _APP_NOUNS = ("game", "giao diện", "app", "ứng dụng", "web", "trang", "dự án", "đồ án", "phiên bản")
 _CODE_FILE = re.compile(r"\b[\w/.-]+\.(?:py|js|ts|tsx|jsx|go|rs|java|kt|cs|cpp|c|h|rb|php|sql|toml|ya?ml|json)\b")
 _URL = re.compile(r"https?://\S+", re.IGNORECASE)
+# Git requests that start the message: "commit và push", "push code lên", "tạo nhánh x", "mở pr"
+_GIT = re.compile(r"^(?:hãy\s+|giúp\s+(?:tôi\s+|mình\s+)?|làm ơn\s+)?(?:git\s+)?"
+                  r"(?:commit\b|push\b|(?:tạo|mở|open|create)\s+(?:một\s+)?(?:pr|pull request|nhánh|branch)\b|"
+                  r"(?:chuyển|switch)\s+(?:sang\s+)?(?:nhánh|branch)\b|git\s+(?:status|diff|log)\b)")
 _SEARCH_PREFIXES = ("tìm hàm", "tìm class", "tìm chỗ", "tìm nơi", "tìm file", "tìm chuỗi", "find ", "where is ")
 _FOLLOW_UPS = {"tiếp", "tiếp tục", "làm tiếp", "sửa tiếp", "thêm nữa", "continue", "go on", "tiếp đi",
                "làm tiếp đi", "ok tiếp", "tiếp tục đi"}
@@ -139,6 +143,8 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None)
         return "chat"
     if chat and _mentions_mcp(text):
         return "chat"                   # "xem issue mới trên github": a connected MCP server has the tools
+    if "git" in names and _GIT.search(text) and "?" not in text:
+        return "git"                    # "commit và push", "tạo nhánh feature/x", "mở pull request"
     if "code" in names and wants_new_project(original):
         return "code"                   # "làm cho tôi game rắn ở desktop": build a new project
     kinds: set[str] = set()

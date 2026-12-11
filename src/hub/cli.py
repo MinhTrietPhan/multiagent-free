@@ -379,6 +379,7 @@ def help_text() -> str:
               'Ảnh: kéo file ảnh vào terminal, hoặc Win+Shift+S rồi /paste [câu hỏi] (1 request). '
               'Kèm /code, /qa... (vd /paste /code sửa lỗi này) để agent dùng nội dung ảnh (+1 request).',
               '/review [đường dẫn] -> review thay đổi chưa commit của project (1 request).',
+              '/git [diff | branch <tên> | commit ["msg"] | commit push | push | pr] -> git của project, mọi lệnh ghi đều hỏi trước (commit/PR không có message: 1 request).',
               '/undo · /undo list · /undo <id> · /undo yes <id> -> xem/hoàn tác lần sửa code của /code (0 request).',
               '/doctor [ping] -> kiểm tra cài đặt; ping gọi thử Gemini 1 request (không in giá trị key).',
               'Lệnh: /models · /usage · /privacy · /doctor · /agents · /skills · /tools · /tool <name> <JSON> · /history · '

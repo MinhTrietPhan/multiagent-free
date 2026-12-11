@@ -25,7 +25,7 @@ INT_BOUNDS = {
     "max_context_chars": (2_000, 200_000),
     "command_timeout": (10, 1800),
 }
-BOOL_FIELDS = {"auto_run_tests", "learn_skills"}
+BOOL_FIELDS = {"auto_run_tests", "learn_skills", "web_research"}
 
 
 @dataclass(frozen=True)
@@ -42,6 +42,7 @@ class CodeSettings:
     command_timeout: int = 300
     python_path: str = ""        # interpreter used for checks (empty = project .venv, else the hub's own Python)
     learn_skills: bool = True    # after a successful run, write a recipe to <project>/.hub/skills/ (no LLM call)
+    web_research: bool = True    # the model may look up docs / an error message on the web (≤2 requests each)
 
 
 def settings_path() -> Path:
@@ -140,6 +141,7 @@ def describe_settings(settings: CodeSettings, path: str | Path | None = None) ->
         "Đổi: /code config <khoá> <giá trị> · đặt lại: /code config reset",
         "approval_mode=auto chỉ bật được bằng cách sửa file JSON trực tiếp.",
         "python_path: đặt python.exe của môi trường chạy được dự án (vd có torch) để agent tự kiểm tra đúng.",
+        "web_research: cho agent tra web (docs, thông báo lỗi) khi đang sửa; chỉ gửi câu hỏi chung, không gửi code.",
     ]
     return "\n".join(lines)
 

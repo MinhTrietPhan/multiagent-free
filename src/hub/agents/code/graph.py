@@ -35,11 +35,12 @@ from ...memory.store import data_dir
 from ...model_router import TRACKER, OutputTruncated, _is_lite
 from ...progress import report as progress
 from ..qa.project import add_workspace_root, discover_projects, resolve_project_root, workspace_roots
-from .commands import (ASK, AUTO, DENY, RUN_FAILURE, auto_smoke, classify_all, from_dicts, probe_entry,
-                       render_command_question, run_command, to_dicts)
+from .commands import (ASK, AUTO, DENY, RUN_FAILURE, auto_smoke, classify_all, from_dicts, parse_command_answer,
+                       probe_entry, render_command_question, run_command, to_dicts)
 from .explore import error_locations, files_in_notes, find_recipes, focus_terms, save_recipe, unregistered
 from .newproject import NewProject, check_new_root, desktop_dir, detect_new_project, unique_target
-from .loop import MAX_TEST_RUNS, Scratchpad, call_signature, describe_call, normalize_calls, run_tool
+from .loop import (MAX_RESEARCH, MAX_TEST_RUNS, RESEARCH_COST, Scratchpad, call_signature, check_research_query,
+                   default_researcher, describe_call, normalize_calls, research_query, run_tool)
 from .prompts import AgentStep, Review, build_prompt, build_review_prompt
 from .report import parse_approval, render_approval_prompt, render_diff_page, render_report
 from .security import in_workspace, normalize_rel
@@ -179,7 +180,10 @@ def _checks_ok(state) -> bool:
     return all(r.get("ok") for r in [*(state.get("check_results") or []), *(state.get("command_results") or [])])
 
 
-def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpointer=None):
+def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpointer=None, researcher=None):
+    """`researcher(query) -> (text, llm_requests)` serves the `research` tool (default: lite Research Agent)."""
+    research_fn = researcher or default_researcher
+
     def make_llm(key: str):
         factory = llm_factory or _default_llm_factory
         try:
@@ -303,7 +307,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         scratch = Scratchpad(max(8000, int(settings.max_context_chars * 1.5)))
         focus = focus_terms(state["request"])
         seen: set[tuple] = set()
-        turns = tests_run = 0
+        turns = tests_run = researched = 0
         nudge = ""               # set once when the model returned nothing usable (no edits, no tools, no question)
         truncated = False        # one retry after an answer cut off at the output limit
         while True:
@@ -363,6 +367,28 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                     scratch.add(turns, header, f"BỊ CHẶN: hết max_tool_calls={settings.max_tool_calls}.")
                     break
                 seen.add(sig)
+                if call.get("tool") == "research":
+                    try:
+                        if not settings.web_research:
+                            raise ValueError("web_research=false: người dùng tắt tra web")
+                        if researched >= MAX_RESEARCH:
+                            raise ValueError(f"tối đa {MAX_RESEARCH} lần research mỗi lượt đề xuất")
+                        if llm_calls + RESEARCH_COST + 1 > settings.max_llm_calls:
+                            raise ValueError("không đủ ngân sách request (max_llm_calls) để tra web; dùng điều đã biết")
+                        query = check_research_query(research_query(call))
+                        progress(f"Tra web: {query[:80]}")
+                        text, used = research_fn(query)
+                        researched += 1
+                        llm_calls += max(0, int(used or 0))
+                        result = (text or "").strip() or "(không tìm được nguồn phù hợp)"
+                    except ValueError as exc:
+                        result = f"BỊ CHẶN: {exc}"
+                    except Exception as exc:          # network, research deps missing...: never fatal
+                        result = f"LỖI: research thất bại ({type(exc).__name__}: {exc})"
+                    scratch.add(turns, header, result)
+                    trace.append(header)
+                    ran += 1
+                    continue
                 progress(f"Công cụ: {header}")
                 tests_run += call.get("tool") in {"run_tests", "run"}
                 result, read_path = run_tool(root, call, settings, budget, focus)
@@ -513,9 +539,9 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                   "backup_dirs": [*state.get("backup_dirs", []), *([result.backup_dir] if result.backup_dir else [])],
                   "approved": False, "check_results": [], "need_repair": False, "next_action": "", "findings": []}
         if settings.auto_run_tests:
-            checks = run_checks(root, state.get("checks_plan") or plan_checks(root, [i["path"] for i in result.applied],
-                                                                              settings.python_path),
-                                settings.command_timeout, budget, settings.python_path)
+            changed = [i["path"] for i in result.applied]
+            checks = run_checks(root, state.get("checks_plan") or plan_checks(root, changed, settings.python_path),
+                                settings.command_timeout, budget, settings.python_path, changed=changed)
             stale = stale_references(root, state.get("changes") or [])
             if stale:
                 checks = [*checks, stale]
@@ -533,16 +559,21 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         if any(c.tier == ASK for c in commands) and settings.approval_mode != "auto":
             update["commands_wait"] = True       # the `commands` node asks first (interrupt), then runs them
             return update
-        finish_commands(state, settings, budget, update, commands, allowed=False)
+        finish_commands(state, settings, budget, update, commands, allowed=set())
         return update
 
-    def finish_commands(state, settings: CodeSettings, budget: ToolBudget, update: dict, commands, allowed: bool) -> None:
-        """Run the commands of this round (ASK ones only when allowed), then repair or plan the next step."""
+    def finish_commands(state, settings: CodeSettings, budget: ToolBudget, update: dict, commands,
+                        allowed: set[int]) -> None:
+        """Run the commands of this round (ASK ones only when the user allowed that one, numbered 1.. among
+        the ASK commands), then repair or plan the next step."""
         root = Path(state["project_root"])
         results = []
         not_installed = False            # an install was skipped/failed: a smoke run may then miss a library
+        ask_number = 0
         for command in commands:
-            if command.tier == ASK and not allowed:
+            if command.tier == ASK:
+                ask_number += 1
+            if command.tier == ASK and ask_number not in allowed:
                 not_installed = not_installed or command.kind in {"venv", "install", "npm"}
                 note = ("approval_mode=auto: không tự chạy lệnh cần hỏi" if settings.approval_mode == "auto"
                         else "bạn chọn bỏ qua")
@@ -587,7 +618,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         settings = _settings(state)
         commands = from_dicts(state.get("commands_plan") or [])
         answer = str(interrupt(render_command_question(commands, state.get("project_root", "")))).strip()
-        allowed = parse_approval(answer)[0] == "yes"
+        allowed = parse_command_answer(answer, sum(1 for c in commands if c.tier == ASK))
         budget = ToolBudget(settings.max_tool_calls, state.get("tool_calls", 0))
         update: dict = {}
         finish_commands(state, settings, budget, update, commands, allowed)

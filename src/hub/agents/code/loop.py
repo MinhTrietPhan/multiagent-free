@@ -9,7 +9,11 @@ needs no tool turn at all.
 Every tool is read-only and deterministic:
 * read / grep / glob / ls / outline go through `check_read` (no secrets, no .hubignore/private files,
   nothing outside the project root, nothing ignored).
-* run_tests only runs the allowlisted `python -m pytest -q -x` of the project (see security.py).
+* run_tests runs the project's tests: the allowlisted `python -m pytest -q -x`, or for other projects
+  `go test`, `cargo test`, `npm test`, `dotnet test` (see checks.py).
+* run smoke-runs a program / runs a check that `commands.classify_command` puts in the auto tier.
+* research looks a question up on the web (Research Agent, lite mode): docs, API changes, an error
+  message. Only the question leaves the machine; Python refuses one that carries redacted data.
 Edits never happen here: they still go through validate -> approval -> execute.
 """
 from __future__ import annotations
@@ -18,14 +22,20 @@ import ast
 import re
 from pathlib import Path
 
+from ...privacy import has_placeholder, redact_text
 from ...project_files import is_ignored_path, iter_project_files
+from .checks import test_command
 from .security import PathDenied, check_read, is_private_path, normalize_rel
 from .tools import (MAX_FILE_BYTES, TEXT_EXTS, ToolBudget, _file_section, _is_test_file, has_pytest,
                     project_python, read_text_file, run_checks)
 
-TOOLS = ("read", "grep", "glob", "ls", "outline", "run_tests", "run")
+TOOLS = ("read", "grep", "glob", "ls", "outline", "run_tests", "run", "research")
 MAX_CALLS_PER_TURN = 6
 MAX_TEST_RUNS = 2            # per propose pass: tests are slow
+MAX_RESEARCH = 1             # per propose pass: a web look-up costs up to RESEARCH_COST requests
+RESEARCH_COST = 2
+RESEARCH_CAP = 5000
+MAX_QUERY_CHARS = 200
 READ_CAP = 40_000
 GREP_MAX = 50
 GLOB_MAX = 100
@@ -87,6 +97,8 @@ def _scope_filter(root: Path, scope: str):
 
 
 def call_signature(call: dict) -> tuple:
+    if call.get("tool") == "research":
+        return ("research", research_query(call).casefold(), "", 0, 0)
     return (call.get("tool"), normalize_rel(call.get("path") or ""), call.get("pattern") or "",
             int(call.get("start") or 0), int(call.get("end") or 0))
 
@@ -102,6 +114,8 @@ def describe_call(call: dict) -> str:
         return "run_tests" + (f" {path}" if path else "")
     if tool == "run":
         return f"run `{' '.join(str(call.get('path') or '').split())[:80]}`"
+    if tool == "research":
+        return f"research `{research_query(call)[:80]}`"
     return f"{tool} {path or '.'}"
 
 
@@ -240,16 +254,21 @@ def tool_run_tests(root: Path, path: str, settings, budget: ToolBudget) -> str:
         raise ValueError("auto_run_tests=false: người dùng tắt chạy test")
     rel = normalize_rel(path).strip("/")
     targets: list[str] = []
+    argv: list[str] | None = None
     if rel:
         check_read(root, rel)
         if not _is_test_file(rel) or not (root / rel).is_file():
-            raise ValueError(f"run_tests chỉ nhận một file test pytest có sẵn: {rel}")
+            raise ValueError(f"run_tests chỉ nhận một file test pytest có sẵn: {rel} "
+                             "(dự án khác: để path rỗng, hoặc dùng run với lệnh test cụ thể)")
         targets = [rel]
     elif not has_pytest(root):
-        raise ValueError("project không dùng pytest (không có tests/, pytest.ini hay [tool.pytest])")
-    py = project_python(root, settings.python_path)
-    result = run_checks(root, [[py, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *targets]],
-                        settings.command_timeout, budget, settings.python_path)[0]
+        argv = test_command(root)        # go test / cargo test / npm test / dotnet test
+        if argv is None:
+            raise ValueError("không nhận ra bộ test của project (pytest, go test, cargo test, npm test, dotnet test)")
+    if argv is None:
+        py = project_python(root, settings.python_path)
+        argv = [py, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *targets]
+    result = run_checks(root, [argv], settings.command_timeout, budget, settings.python_path)[0]
     status = "bỏ qua" if result.get("skipped") else ("OK" if result["ok"] else "LỖI")
     output = result.get("output", "")[-TEST_OUTPUT_CAP:]
     return f"[{status}] {result['cmd']}\n{output}".strip()
@@ -269,6 +288,28 @@ def tool_run(root: Path, command: str, settings) -> str:
     status = "bỏ qua" if result.get("skipped") else ("OK" if result["ok"] else "LỖI")
     note = f" ({result['note']})" if result.get("note") else ""
     return f"[{status}{note}] {cmd.text}\n{result.get('output', '')[-TEST_OUTPUT_CAP:]}".strip()
+
+
+def research_query(call: dict) -> str:
+    return " ".join(str(call.get("pattern") or call.get("path") or "").split())
+
+
+def check_research_query(query: str) -> str:
+    """The question as it may leave the machine, or ValueError. Search engines are not behind the LLM
+    gateway, so a question that would need redaction (keys, emails, private paths/terms) is refused."""
+    if not query:
+        raise ValueError("research cần câu hỏi trong pattern")
+    if len(query) > MAX_QUERY_CHARS:
+        raise ValueError(f"câu hỏi research dài quá {MAX_QUERY_CHARS} ký tự: hỏi ngắn, chung (tên thư viện + lỗi)")
+    redacted, counts = redact_text(query)
+    if counts or has_placeholder(query) or redacted != query:
+        raise ValueError("câu hỏi chứa dữ liệu nhạy cảm (đã bị che); hỏi chung chung, không kèm key/đường dẫn/tên riêng")
+    return query
+
+
+def default_researcher(query: str) -> tuple[str, int]:
+    from ..research.controller.pipeline import quick_research      # lazy: research deps are optional
+    return quick_research(query, RESEARCH_CAP)
 
 
 def run_tool(root: Path, call: dict, settings, budget: ToolBudget, focus: list[str] | tuple = ()) -> tuple[str, str | None]:
@@ -291,6 +332,8 @@ def run_tool(root: Path, call: dict, settings, budget: ToolBudget, focus: list[s
             return tool_run_tests(root, path, settings, budget), None
         if tool == "run":
             return tool_run(root, path, settings), None
+        if tool == "research":
+            return "LỖI: research do vòng công cụ chạy riêng (cần ngân sách request)", None
         return f"LỖI: không có công cụ {tool!r}. Dùng một trong: {', '.join(TOOLS)}", None
     except PathDenied as exc:
         return f"BỊ CHẶN: {exc}", None

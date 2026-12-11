@@ -8,7 +8,8 @@ Agent Hub là nền tảng multi-agent chạy local bằng Python, LangGraph và
 | `search` | Tìm kiếm read-only trong source dự án | Python |
 | `context` | Tạo/cập nhật Project Context | Python |
 | `research` | Trả lời câu hỏi bằng web (so sánh, giá, cách làm, tài liệu), tổng hợp tin, kiểm chứng: tìm, đọc, ghi chú, đi theo link, tìm tiếp phần còn thiếu, trả lời có trích dẫn | Gemini (tin tức 1, câu hỏi 3–4 request; `deep` ≤6) + Python |
-| `code` | Đọc, sửa và tạo source code trong dự án; xin phê duyệt trước khi ghi file; tự kiểm tra sau khi sửa | Gemini (thường 1–2 request/tác vụ) + Python |
+| `code` | Đọc, sửa và tạo source code trong dự án (Python, JS/TS, Go, Rust, C#…); xin phê duyệt trước khi ghi file; tự chạy kiểm tra của dự án; tra docs trên web khi cần | Gemini (thường 1–2 request/tác vụ) + Python |
+| `git` | Trạng thái, diff, tạo nhánh, commit (Gemini viết message), push, mở PR qua GitHub CLI; mọi lệnh ghi đều hỏi trước | Python (commit/PR không có message: 1 request) |
 
 Dự án được tối ưu cho **Gemini API miễn phí**: ít request, ít token, và **không gửi dữ liệu nhạy cảm** lên Google. Xem [Gemini free tier: tiết kiệm và bảo mật](#gemini-free-tier-tiết-kiệm-và-bảo-mật) và [docs/OPTIMIZATION_PROPOSAL.md](docs/OPTIMIZATION_PROPOSAL.md).
 
@@ -17,7 +18,7 @@ Dự án được tối ưu cho **Gemini API miễn phí**: ít request, ít tok
 ```text
 CLI / Telegram Bot / VS Code
   -> Supervisor (luật từ khoá bằng Python trước; LLM chỉ khi câu mơ hồ, có kèm lịch sử gần đây)
-      -> Chat / QA / Search / Context / Research / Code
+      -> Chat / QA / Search / Context / Research / Code / Git
       -> Orchestrator (chỉ phối hợp các agent parallel-safe)
 
 Mọi request Gemini -> LLM Gateway (model_router.py)
@@ -352,21 +353,31 @@ Model ghi các lệnh cần chạy sau khi sửa vào `commands`; Python phân l
 
 | Loại | Lệnh | Cách chạy |
 |---|---|---|
-| Tự chạy | `python main.py`, `python -m <module của dự án>`, `node app.js`, `python -m pytest …` | Chạy thử vài giây, không có cửa sổ, không có bàn phím (`SDL_VIDEODRIVER=dummy`). Chương trình vẫn chạy khi hết giờ mà không lỗi (game, server) được tính là chạy được. |
-| Hỏi trước | `python -m venv .venv`, `pip install …` (luôn vào `.venv` của dự án, không bao giờ vào Python của hub), `npm install/ci/test/start/run`, `git init` | Hiện câu hỏi `⚙️ Agent muốn chạy lệnh` với nút **Cho phép / Bỏ qua** (CLI gõ y/n). |
-| Chặn | `&&`, `\|`, `;`, `>`, đường dẫn tuyệt đối, `..`, `python -c`, mọi chương trình khác | Báo lý do trong báo cáo. |
+| Tự chạy: chạy thử | `python main.py`, `python -m <module của dự án>`, `node app.js`, `go run .`, `cargo run`, `dotnet run` | Chạy thử vài giây (Go 40s, Rust 120s, .NET 60s vì lần đầu phải biên dịch), không có cửa sổ, không có bàn phím (`SDL_VIDEODRIVER=dummy`). Chương trình vẫn chạy khi hết giờ mà không lỗi (game, server) được tính là chạy được. |
+| Tự chạy: kiểm tra | `python -m pytest …`, `npx tsc --noEmit`, `npx eslint …`, `npx vitest run`/`jest` (chỉ khi đã có trong `node_modules`), `npm test`, `npm run build/lint/test/typecheck` (script có trong `package.json`, không phải `--watch`), `node --check`, `go build/vet/test`, `cargo check/build/test/clippy`, `dotnet build/test` | Như kiểm tra sau khi sửa; lỗi được đưa lại cho agent. |
+| Hỏi trước | Cài đặt: `python -m venv .venv`, `pip install …` (luôn vào `.venv` của dự án, không bao giờ vào Python của hub), `npm/pnpm/yarn/bun install`, `go get`/`go mod tidy`, `cargo add`, `dotnet restore`. Script khác (`npm start`, `npm run dev`), `npx` một package chưa cài (sẽ tải về), `mvn`, `gradle`, `make`, `docker`, `git init`, và **mọi chương trình lạ khác** | Hiện câu hỏi `⚙️ Agent muốn chạy lệnh`, mỗi lệnh một số kèm lý do. Trả lời `y` = cho phép tất cả, `n` = bỏ qua, hoặc số (vd `1 3`) = chỉ cho phép các lệnh đó. Nút **Cho phép / Bỏ qua** trên Telegram/VS Code. |
+| Chặn | `&&`, `\|`, `;`, `>`, đường dẫn tuyệt đối (cả sau `=`), URL, `..`, code inline (`python -c`, `node -e`), shell (`cmd`, `powershell`, `bash`), xoá file (`rm`, `del`), công cụ hệ thống/mạng (`curl`, `ssh`, `reg`, `taskkill`…), git ngoài `init` | Báo lý do trong báo cáo. Git dùng `/git`. |
 
 - Có `pip install` mà dự án chưa có `.venv` thì Python tự thêm `python -m venv .venv` phía trước.
 - Chạy thử lỗi (traceback) thì output được gửi lại để agent tự sửa, như khi kiểm tra thất bại. Thiếu thư viện vì bạn bỏ qua lệnh cài thì báo "bỏ qua", không tính là lỗi code.
-- Trong vòng gọi công cụ, model cũng có thể dùng `run` để chạy thử chương trình có sẵn và xem lỗi trước khi sửa.
+- Trong vòng gọi công cụ, model cũng có thể dùng `run` để chạy thử chương trình hoặc lệnh kiểm tra (loại tự chạy) và xem lỗi trước khi sửa.
 - Báo cáo liệt kê từng lệnh (✓/✗/–, thời gian) và cách chạy: `cd <thư mục>` rồi lệnh chạy.
+
+### Tra web khi đang sửa
+
+Trong vòng gọi công cụ, model có thêm `research(câu hỏi)` khi cần kiến thức **ngoài dự án**: API của một thư viện, thay đổi giữa các phiên bản, ý nghĩa một thông báo lỗi lạ.
+
+- Chạy Research Agent ở chế độ gọn: kế hoạch bằng Python, một bước đọc, ít trang hơn. **Tối đa 2 request** mỗi lần, được tính vào `max_llm_calls` của tác vụ; tối đa 1 lần mỗi lượt đề xuất. Không đủ ngân sách request thì bị từ chối, và model làm tiếp với những gì đã biết.
+- Câu trả lời có trích dẫn kèm link quay về cho model như kết quả công cụ (là dữ liệu, không phải chỉ dẫn).
+- **Chỉ câu hỏi rời máy**, không có code. Câu hỏi dài quá 200 ký tự, hoặc chứa thứ lớp che dữ liệu sẽ che (key, email, đường dẫn/tên riêng trong `HUB_REDACT_TERMS`…), bị từ chối: công cụ tìm kiếm không đi qua gateway LLM.
+- Tắt: `/code config web_research false`.
 
 ### Loại chỉnh sửa
 
 - `modify`: thay một đoạn có sẵn (đoạn neo phải duy nhất; nếu chỉ lệch thụt lề/khoảng trắng và vẫn duy nhất thì agent tự khớp lại).
 - `create`: tạo file mới (không ghi đè file có sẵn).
 - `append`: thêm vào cuối file; với file Python có `if __name__ == "__main__"`, code mới được chèn trước khối đó. Các `import` trùng với file được tự bỏ.
-- Không xoá file, không sửa notebook `.ipynb`, không thao tác git ghi (commit/checkout/reset...). Cài package chỉ qua lệnh được bạn cho phép (xem trên).
+- Không xoá file, không sửa notebook `.ipynb`, không thao tác git ghi (commit/checkout/reset...; dùng [`/git`](#git-agent) có bước duyệt). Cài package chỉ qua lệnh được bạn cho phép (xem trên).
 
 ### Kiểm tra sau khi sửa
 
@@ -375,6 +386,10 @@ Chỉ chạy công cụ mà dự án thực sự dùng, qua allowlist:
 - `python -m compileall` cho các file `.py` đã đổi.
 - `ruff check` nếu có `ruff.toml`, `.ruff.toml` hoặc `[tool.ruff]`.
 - `pytest -q -x` nếu dự án có `tests/`, `pytest.ini` hoặc `[tool.pytest]`; nếu không, chạy riêng các file test mà agent vừa viết.
+- JS/TS: `tsc --noEmit` nếu có `tsconfig.json` và TypeScript trong `node_modules`; không có thì `node --check` từng file `.js` vừa sửa (bỏ qua file ESM mà Node sẽ đọc sai); `eslint` trên file vừa sửa nếu dự án có cấu hình ESLint; `npm test` nếu có script test thật (không phải mẫu mặc định, không `--watch`).
+- Go: `go vet ./...` (biên dịch cả dự án) và `go test ./...` khi có file `_test.go`. Rust: `cargo check --all-targets`. C#: `dotnet build`.
+- Công cụ chưa cài thì không chạy; không bao giờ tải gói về (không `npx` tải từ mạng). Môi trường kiểm tra có `CI=1` để test runner không vào chế độ watch.
+- Kiểm tra cả dự án (tsc, go, cargo, dotnet) có thể báo **lỗi có từ trước**. Lỗi chỉ nằm ở file mà patch không sửa và không dùng tới thì không mở vòng sửa lỗi (đỡ tốn request), mà ghi chú `lỗi có sẵn ở file khác` trong báo cáo.
 
 Lệnh được chạy bằng Python của dự án: `python_path` nếu đã đặt, nếu không thì `.venv`/`venv` trong dự án, nếu không có thì Python đang chạy hub. Nếu môi trường đó thiếu thư viện (ví dụ `torch`), agent báo "bỏ qua" kèm hướng dẫn, không coi đó là lỗi patch. Biến môi trường chứa `KEY`, `TOKEN`, `SECRET`, `PASSWORD` bị loại khỏi tiến trình kiểm tra.
 
@@ -410,13 +425,14 @@ Lưu tại `<HUB_DATA_DIR>/code-agent.json` (mặc định `~/.agent-hub/code-ag
 | `approval_mode` | `approve` | `approve`: xin duyệt trước khi sửa; `auto`: tự áp dụng trong phạm vi cho phép (chỉ bật bằng cách sửa tay file JSON) |
 | `model_strategy` | `hybrid` | `cheap`: luôn dùng model `code`; `hybrid`: model `code_strong` khi sửa lỗi lần 2, refactor/debug, nâng cấp lớn (`cải thiện`, `nâng cấp`, `3D`…), dự án mới hoặc chạm từ 3 file; `strong`: luôn `code_strong` |
 | `max_rounds` | `3` (1–8) | Số vòng làm việc (sau mỗi patch, agent rà soát và có thể làm tiếp/hỏi bạn); `1` = chỉ một patch |
-| `explore_rounds` | `4` (0–10) | Số lượt gọi công cụ (read/grep/glob/ls/outline/run_tests) trước khi phải đề xuất; mỗi lượt 1 request; `0` = tắt |
+| `explore_rounds` | `4` (0–10) | Số lượt gọi công cụ (read/grep/glob/ls/outline/run_tests/run/research) trước khi phải đề xuất; mỗi lượt 1 request; `0` = tắt |
 | `max_llm_calls` | `8` (1–30) | Giới hạn cứng số request Gemini cho một tác vụ `/code` |
 | `max_repair_attempts` | `2` (0–3) | Số lần sửa lại khi patch bị từ chối hoặc kiểm tra thất bại |
 | `max_tool_calls` | `60` | Giới hạn thao tác (đọc, tìm, gọi model, chạy lệnh) mỗi lần chạy |
 | `max_context_chars` | `120000` | Giới hạn context gửi cho Gemini (~30k token). Free tier khan request chứ không khan token, nên context rộng giúp ít phải đọc thêm |
 | `auto_run_tests` | `true` | Tự chạy kiểm tra sau khi áp dụng |
 | `learn_skills` | `true` | Sau khi thành công, ghi công thức vào `<project>/.hub/skills/` (không tốn lần gọi) |
+| `web_research` | `true` | Cho agent tra web (docs, thông báo lỗi lạ) giữa lúc làm, xem [Tra web khi đang sửa](#tra-web-khi-đang-sửa) |
 | `command_timeout` | `300` | Giây tối đa cho mỗi lệnh kiểm tra |
 | `python_path` | rỗng | Python của môi trường chạy được dự án đích (ví dụ có `torch`) |
 
@@ -459,6 +475,8 @@ src/hub/agents/code/
 ├── security.py    # chính sách đường dẫn, secret và allowlist lệnh
 ├── newproject.py  # nhận diện yêu cầu tạo dự án mới, chọn thư mục
 ├── commands.py    # phân loại lệnh (tự chạy / hỏi / chặn), chạy thử có giới hạn
+├── checks.py      # kiểm tra tự động cho JS/TS, Go, Rust, C# và nhận lỗi có từ trước
+├── loop.py        # vòng gọi công cụ (read/grep/glob/ls/outline/run_tests/run/research)
 ├── explore.py     # import graph, symbol index, AST slicing, Python review, công thức đã học
 ├── tools.py       # context, patch, diff, backup, git (chỉ đọc), kiểm tra
 ├── prompts.py     # prompt và schema cho Gemini
@@ -541,6 +559,27 @@ HUB_RESEARCH_DEBUG=false
 **Tóm tắt link:** câu có `https://…` (không có `deep`) không chạy tìm kiếm mà tải đúng trang đó (cùng lớp chặn localhost/IP nội bộ và cache 24 giờ), giữ câu mở đầu và các câu khớp câu hỏi (`HUB_LINK_CHARS`, mặc định 12000 ký tự; PDF cũng đọc được), rồi gọi Gemini **1 lần**. Gemini chỉ thấy domain, không thấy URL. LLM tắt hoặc lỗi thì trả về các câu đầu của bài.
 
 `benchmarks/README.md` mô tả cách tạo bộ nhãn tay để đánh giá chất lượng báo cáo (độ liên quan, trùng lặp, độ phủ nguồn).
+
+## Git Agent
+
+`/git` làm việc với git của project đang chọn (hoặc project nêu trong câu). **Mọi lệnh ghi đều được hiển thị trước và chỉ chạy khi bạn trả lời `y`** (nút Cho phép / Bỏ qua trên Telegram và VS Code). Câu như "commit và push", "tạo nhánh feature/x", "mở pull request" cũng tự vào agent này.
+
+| Lệnh | Làm gì | Gemini |
+|---|---|---|
+| `/git` | Nhánh, đồng bộ với remote, file thay đổi, commit gần nhất | 0 |
+| `/git diff [file]` | Diff so với commit gần nhất (file bí mật/riêng tư không hiển thị) | 0 |
+| `/git log` | 15 commit gần nhất | 0 |
+| `/git branch [tên]` | Không có tên: liệt kê nhánh. Có tên: tạo và chuyển sang (nhánh đã có thì chuyển sang) | 0 |
+| `/git commit ["message"]` | Stage mọi thay đổi **trừ file bí mật/riêng tư**, rồi commit. Không ghi message thì Gemini viết theo diff và phong cách các commit gần đây | 0–1 |
+| `/git commit push` | Commit rồi push trong một lần duyệt | 0–1 |
+| `/git push` | Push nhánh hiện tại (lần đầu: `push -u origin <nhánh>`) | 0 |
+| `/git pr ["tiêu đề"]` | Push nếu cần, rồi `gh pr create` vào nhánh mặc định. Không ghi tiêu đề thì Gemini viết tiêu đề và mô tả từ các commit | 0–1 |
+
+- Trang duyệt ghi rõ nhánh, danh sách file, message/tiêu đề/mô tả và từng lệnh sẽ chạy. Lệnh lỗi thì dừng, các lệnh sau không chạy.
+- **Không bao giờ:** force push, reset, rebase, xoá nhánh, commit file bí mật (file bí mật đã lỡ stage thì từ chối và hướng dẫn bỏ stage), hay thêm dòng `Co-Authored-By`/"Generated with" vào message và mô tả PR.
+- Message do Gemini viết dùng cùng diff đã lọc như `/review` và đi qua gateway (che key/email…). Mô tả PR chỉ dùng tiêu đề commit và `diff --stat`, không gửi code.
+- PR cần [GitHub CLI](https://cli.github.com) đã đăng nhập (`gh auth login`, bạn tự chạy trong terminal) và một nhánh khác nhánh mặc định. Nhánh đã có PR thì agent báo link thay vì tạo cái thứ hai.
+- Đăng nhập git/gh dùng cấu hình sẵn có trên máy bạn; hub không đọc hay lưu token. Lệnh không bao giờ chờ nhập mật khẩu trong terminal (`GIT_TERMINAL_PROMPT=0`).
 
 ## QA / Search / Code: chọn project
 

@@ -47,7 +47,8 @@ from ..reporting.formatter import format_report
 from ..state import Article, ResearchState
 from ....progress import report
 from ....usage import TTLCache, cache_key
-from .planner import ResearchPlan, ResearchPlanner, looks_like_follow_up
+from .planner import MAX_QUERIES as MAX_PLAN_QUERIES
+from .planner import ResearchPlan, ResearchPlanner, _content_words, looks_like_follow_up
 from .policy import (
     best_story,
     deadline_passed,
@@ -636,13 +637,17 @@ class ResearchPipeline:
                   if _accepts(self.summarizer.summarize, key) and (value or key == "deep")}
         return self.summarizer.summarize(state.question or state.query, ranked, **kwargs)
 
-    def run(self, query: str, deep: bool = False,
-            history: str = "") -> tuple[ResearchState, list[SummaryItem], list[dict]]:
+    def run(self, query: str, deep: bool = False, history: str = "",
+            lite: bool = False) -> tuple[ResearchState, list[SummaryItem], list[dict]]:
+        """`lite`: a quick look-up for another agent (Code Agent checking docs or an error message):
+        Python plan, one reading step, fewer pages: at most 2 LLM requests."""
         query = " ".join((query or "").split())
         report("Lập kế hoạch tìm kiếm…")
-        plan = self._plan(query, deep, history)
+        plan = lite_plan(query, getattr(self.planner, "language", "vi")) if lite else self._plan(query, deep, history)
         intent = plan.intent if plan.intent in INTENT_BUDGETS else "answer"
         extra_rounds, extra_pages, reader_calls, factor = INTENT_BUDGETS[intent]
+        if lite:
+            deep, extra_rounds, extra_pages, reader_calls, factor = False, 0, -4, min(1, reader_calls), 1.0
         deadline = self.deadline_seconds * factor * (2 if deep else 1)
         state = ResearchState(
             query=query,
@@ -651,7 +656,7 @@ class ResearchPipeline:
             question=plan.question or query,
             history=history,
             max_search_rounds=self.max_rounds + extra_rounds + (self.deep_extra_rounds if deep else 0),
-            max_pages=self.max_pages + extra_pages + (self.deep_extra_pages if deep else 0),
+            max_pages=max(2, self.max_pages + extra_pages + (self.deep_extra_pages if deep else 0)),
             pages_per_round=self.pages_per_round,
             min_items=self.min_items,
             deep=deep,
@@ -749,6 +754,22 @@ class ResearchPipeline:
             if hits:
                 state.actions.append(f"CACHE: {hits} lần dùng lại ({type(client).__name__})")
         return state, items, dropped
+
+
+def lite_plan(query: str, language: str = "vi") -> ResearchPlan:
+    """Plan without the LLM for a precise technical question: the question itself, then its content words."""
+    words = _content_words(query)
+    queries = [query] + ([words] if words and words.casefold() != query.casefold() else [])
+    return ResearchPlan(queries=queries[:MAX_PLAN_QUERIES], intent="answer", recency_days=0, language=language,
+                        origin="python", question=query)
+
+
+def quick_research(query: str, max_chars: int = 5000) -> tuple[str, int]:
+    """Lite research for another agent: (report text, LLM requests used)."""
+    pipeline = ResearchPipeline()
+    state, items, dropped = pipeline.run(query, lite=True)
+    text = format_report(state, items, dropped)
+    return text[:max_chars], int(getattr(state, "llm_calls", 0) or 0)
 
 
 def run_research(query: str, deep: bool | None = None, history: str = "") -> str:

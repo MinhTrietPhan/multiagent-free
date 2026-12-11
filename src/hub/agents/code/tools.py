@@ -22,6 +22,7 @@ from ...progress import report as progress
 from ..context.tools.pyparse import analyze
 from .explore import focus_terms, related_files, slice_python, slice_text, top_symbols
 from .security import PathDenied, check_read, check_write, is_allowed_command, is_private_path, normalize_rel
+from .checks import display as display_check, is_allowed_check, language_checks, unrelated_failure
 
 MAX_FILE_BYTES = 400_000
 MAX_EDITS = 40
@@ -919,10 +920,12 @@ def plan_checks(root: Path, changed: list[str], python: str = "") -> list[list[s
         tests = [p for p in pyfiles if _is_test_file(p)]
         if tests:
             commands.append([py, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *tests])
-    return commands
+    return commands + language_checks(root, changed)
 
 
 def display_command(argv: list[str]) -> str:
+    if argv and is_allowed_check(argv):
+        return display_check(argv)
     rest = list(argv[1:])
     if len(rest) >= 2 and rest[0] == "-X":
         rest = rest[2:]
@@ -943,6 +946,7 @@ _SECRET_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
 def _clean_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not _SECRET_ENV.search(k)}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["CI"] = "1"                  # test runners (jest, vitest...) never start in watch mode
     return env
 
 
@@ -994,13 +998,15 @@ def stale_references(root: Path, changes: list[dict], limit: int = 20) -> dict |
     return {"cmd": "kiểm tra tên bị xoá/đổi tên", "ok": False, "skipped": False, "output": "\n".join(hits[:limit])}
 
 
-def run_checks(root: Path, commands: list[list[str]], timeout: int, budget: ToolBudget, python: str = "") -> list[dict]:
+def run_checks(root: Path, commands: list[list[str]], timeout: int, budget: ToolBudget, python: str = "",
+               changed: list[str] | None = None) -> list[dict]:
+    """Run allowlisted checks. `changed` (files of the patch) lets whole-project checks tell old errors apart."""
     root = Path(root).resolve()
     py = project_python(root, python)
     results: list[dict] = []
     for argv in commands:
         label = display_command(argv)
-        if not is_allowed_command(argv, py):
+        if not (is_allowed_command(argv, py) or is_allowed_check(argv)):
             results.append({"cmd": label, "ok": False, "skipped": False, "output": "Lệnh không nằm trong allowlist."})
             continue
         if not budget.try_spend():
@@ -1027,6 +1033,10 @@ def run_checks(root: Path, commands: list[list[str]], timeout: int, budget: Tool
                                       "Đặt interpreter của dự án bằng: /code config python_path <đường dẫn python.exe>"})
         elif done.returncode == 5 and "pytest" in label:
             results.append({"cmd": label, "ok": True, "skipped": True, "output": "pytest không tìm thấy test nào."})
+        elif done.returncode != 0 and (old := unrelated_failure(label, output, root, changed or [])):
+            # errors only in files the patch neither touched nor uses: they were there before
+            results.append({"cmd": label, "ok": True, "skipped": False, "output": output,
+                            "note": "lỗi có sẵn ở file khác, không do patch này: " + ", ".join(old[:5])})
         else:
             results.append({"cmd": label, "ok": done.returncode == 0, "skipped": False, "output": output})
     return results

@@ -25,7 +25,8 @@ COMMANDS: list[dict] = [
     {"name": "skills", "usage": "", "description": "Skill đã cài"},
 ]
 SERVER_COMMANDS = {c["name"] for c in COMMANDS if not c.get("client")}
-AGENT_USAGE = {"research": "[deep] <câu hỏi>", "code": "<yêu cầu sửa code>", "context": "[đường dẫn]"}
+AGENT_USAGE = {"research": "[deep] <câu hỏi>", "code": "<yêu cầu sửa code>", "context": "[đường dẫn]",
+               "git": "[status | diff | branch <tên> | commit [\"msg\"] | commit push | push | pr]"}
 USES_LLM = {"review", "doc", "doctor"}
 
 

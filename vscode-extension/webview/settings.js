@@ -28,10 +28,11 @@ const CODE_LABELS = {
   max_tool_calls: ["Giới hạn thao tác mỗi lần chạy", ""],
   max_llm_calls: ["Giới hạn request Gemini mỗi tác vụ", ""],
   max_context_chars: ["Giới hạn context (ký tự)", ""],
-  auto_run_tests: ["Tự chạy kiểm tra và chạy thử", "compileall/ruff/pytest, python main.py…"],
+  auto_run_tests: ["Tự chạy kiểm tra và chạy thử", "pytest/ruff, tsc/eslint/npm test, go vet/test, cargo check, python main.py…"],
   command_timeout: ["Thời gian tối đa mỗi lệnh (giây)", ""],
   python_path: ["Python của dự án", "Trống = .venv của dự án, nếu không có thì Python của hub"],
   learn_skills: ["Học công thức sau khi thành công", "Ghi vào <project>/.hub/skills/"],
+  web_research: ["Cho tra web khi đang sửa code", "Docs, thông báo lỗi lạ; tối đa 1 lần mỗi lượt, 1–2 request; chỉ gửi câu hỏi chung, không gửi code"],
 };
 
 // ---------------------------------------------------------------- helpers

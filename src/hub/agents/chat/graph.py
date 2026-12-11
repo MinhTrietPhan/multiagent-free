@@ -42,6 +42,7 @@ HANDOFF_AGENTS = {
                 "hướng dẫn mới), tin tức, kiểm chứng thông tin, đọc và tóm tắt một link",
     "search": "tìm hàm/class/chuỗi trong code của dự án",
     "context": "tạo PROJECT_CONTEXT.md mô tả dự án",
+    "git": "git của dự án: xem trạng thái/diff, tạo nhánh, commit, push, mở pull request (người dùng duyệt từng lệnh)",
 }
 _YES = {"y", "yes", "có", "co", "ok", "đồng ý", "dong y", "cho phép", "cho phep", "1"}
 _ALWAYS = {"a", "always", "luôn", "luon", "luôn cho phép", "luon cho phep", "2"}

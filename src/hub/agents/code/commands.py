@@ -2,13 +2,24 @@
 
 Three tiers, decided by Python (never by the model):
 
-* ``auto`` — run without asking: the existing checks (compileall / ruff / pytest) and a *smoke run* of a
-  program inside the project (``python main.py``, ``python -m pkg``, ``node app.js``). A smoke run is
-  bounded: a few seconds, no console window, no stdin, dummy SDL/matplotlib backends. Still running at
-  the deadline without a traceback counts as "starts fine" (games and servers never exit by themselves).
-* ``ask`` — needs an explicit yes from the user: create a venv, ``pip install`` (always into the project's
-  own ``.venv``, never into the hub's Python), ``npm install|ci|test|start|run``, ``git init``.
-* ``deny`` — everything else: shell syntax (``&& | ; > <``), absolute paths or ``..``, other programs.
+* ``auto`` — run without asking:
+  - checks and tests with the project's own, already installed tools: pytest, ``tsc``/``eslint``/``vitest``/
+    ``jest`` from ``node_modules`` (also written as ``npx …``), ``npm test`` / ``npm run build|lint|test|
+    typecheck`` when that script exists, ``go build|vet|test``, ``cargo check|build|test|clippy``,
+    ``dotnet build|test``, ``node --check``;
+  - a *smoke run* of a program inside the project (``python main.py``, ``python -m pkg``, ``node app.js``,
+    ``go run .``, ``cargo run``, ``dotnet run``). A smoke run is bounded: a few seconds (longer for compiled
+    languages), no console window, no stdin, dummy SDL/matplotlib backends. Still running at the deadline
+    without a traceback counts as "starts fine" (games and servers never exit by themselves).
+* ``ask`` — needs an explicit yes from the user, command by command:
+  - installs: venv, ``pip install`` (always into the project's own ``.venv``, never into the hub's Python),
+    ``npm|pnpm|yarn|bun install``, ``go get|mod tidy``, ``cargo add|fetch``, ``dotnet restore|add``;
+  - other package-manager scripts (``npm start``, ``npm run dev``…), ``npx`` of a package that is not
+    installed (it would be downloaded), ``mvn``/``gradle``/``make``, ``git init``;
+  - any other program: an unfamiliar command is shown to the user instead of being refused.
+* ``deny`` — never: shell syntax (``&& | ; > <``), absolute paths or ``..``, inline code (``python -c``,
+  ``node -e``, ``bash -c``), shells, deleting files, system/network tools (``rm``, ``del``, ``curl``,
+  ``ssh``, ``reg``…), and git beyond ``init`` (branches, commits and PRs go through ``/git``).
 
 Commands are split with shlex and started without a shell, always with ``cwd`` = the project root and an
 environment stripped of secrets. Output is read from a temporary file (not a pipe) so a grandchild that
@@ -28,10 +39,12 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .checks import NPM_PLACEHOLDER, npm_scripts
 from .security import is_allowed_command
 
 SMOKE_SECONDS = 8
 NPM_SMOKE_SECONDS = 20
+COMPILED_SMOKE_SECONDS = {"go": 40, "cargo": 120, "dotnet": 60}   # the first run compiles
 OUTPUT_CAP = 4000
 MAX_COMMANDS = 6
 AUTO, ASK, DENY = "auto", "ask", "deny"
@@ -40,6 +53,20 @@ _PYTHON = {"python", "python3", "py", "python.exe", "python3.exe"}
 _PIP = {"pip", "pip3", "pip.exe"}
 _PKG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-\[\],<>=!~]*$")
 _ARG = re.compile(r"^[\w.,=+/@-]+$")
+_GENERIC_ARG = re.compile(r"^[\w.,=+/@:^~-]+$")          # no % (cmd.exe expands it), no quotes or spaces
+_SCRIPT = re.compile(r"^[\w:.-]+$")
+PACKAGE_MANAGERS = {"npm", "pnpm", "yarn", "bun"}
+CHECK_SCRIPTS = {"build", "lint", "test", "typecheck", "type-check", "check", "tsc", "compile"}
+NODE_TOOLS = {"tsc", "eslint", "vitest", "jest", "prettier", "mocha"}
+# Always refused, even with a yes: shells/inline code, deleting, system administration, network transfer.
+BLOCKED_PROGRAMS = {
+    "cmd", "powershell", "pwsh", "bash", "sh", "zsh", "fish", "wsl", "rm", "rmdir", "rd", "del", "erase", "format",
+    "shutdown", "reboot", "halt", "mkfs", "dd", "sudo", "su", "runas", "doas", "reg", "regedit", "diskpart",
+    "bcdedit", "cipher", "takeown", "icacls", "chmod", "chown", "kill", "killall", "pkill", "taskkill", "sc", "net",
+    "netsh", "schtasks", "crontab", "curl", "wget", "ssh", "scp", "sftp", "ftp", "nc", "ncat", "telnet", "mklink",
+    "attrib", "setx", "certutil", "bitsadmin", "mshta", "rundll32", "regsvr32", "wmic", "cscript", "wscript",
+    "eval", "exec", "xargs", "env", "start", "explorer", "open", "xdg-open", "osascript",
+}
 _SECRET_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
 # Programs that should keep running until closed: exiting by themselves within the smoke window is a failure.
 _GUI = ("pygame", "tkinter", "turtle", "PyQt5", "PyQt6", "PySide2", "PySide6", "kivy", "arcade", "pyglet", "ursina",
@@ -61,6 +88,7 @@ class Command:
     reason: str = ""           # why it is denied / what it does
     timeout: int = 0           # 0 = settings.command_timeout
     parts: list[str] = field(default_factory=list)   # normalised argv WITHOUT the interpreter (resolved at run time)
+    program: str = ""          # other programs: name looked up on PATH (or local tool) at run time
 
 
 def _safe_rel(arg: str) -> bool:
@@ -155,24 +183,128 @@ def classify_command(text: str, root: Path) -> Command:
     if name in _PIP or re.fullmatch(r"\.?venv/(scripts|bin)/pip(3)?(\.exe)?", prog):
         return _pip_command(raw, argv[1:])
     if name in {"node", "node.exe"}:
-        script = argv[1].replace("\\", "/") if len(argv) > 1 else ""
-        if script.endswith((".js", ".mjs", ".cjs")) and _safe_rel(script) and all(_ARG.match(a) for a in argv[2:]):
-            return Command(raw, AUTO, "smoke", "chạy thử chương trình", SMOKE_SECONDS, parts=argv[1:])
-        return _deny(raw, "chỉ chạy file .js trong dự án")
-    if name in {"npm", "npm.cmd"}:
-        sub = argv[1:2]
-        if sub and sub[0] in {"install", "i", "ci"} and all(_PKG.match(a) or a in {"-D", "--save-dev"} for a in argv[2:]):
-            return Command(raw, ASK, "npm", "cài package npm vào node_modules của dự án", parts=argv[1:])
-        if sub == ["test"] and len(argv) == 2:
-            return Command(raw, ASK, "npm", "chạy test npm", parts=["test"])
-        if (sub == ["start"] and len(argv) == 2) or (sub == ["run"] and len(argv) == 3 and re.fullmatch(r"[\w:-]+", argv[2])):
-            return Command(raw, ASK, "npm", "chạy script npm (chạy thử có giới hạn)", NPM_SMOKE_SECONDS, parts=argv[1:])
-        return _deny(raw, "chỉ cho npm install/ci/test/start/run <script>")
+        return _node_command(raw, argv[1:])
+    tool = name.removesuffix(".cmd").removesuffix(".exe")
+    if tool in PACKAGE_MANAGERS:
+        return _package_manager_command(raw, tool, argv[1:], root)
+    if tool in {"npx", "pnpx", "bunx"}:
+        return _npx_command(raw, argv[1:], root)
+    if tool in NODE_TOOLS:
+        return _npx_command(raw, [tool, *argv[1:]], root)
     if name == "git":
         if argv[1:] == ["init"]:
             return Command(raw, ASK, "git", "khởi tạo git repo", parts=["init"])
-        return _deny(raw, "chỉ cho `git init`")
-    return _deny(raw, f"chương trình `{argv[0]}` không được phép")
+        return _deny(raw, "git ngoài `git init` không chạy ở đây: tạo nhánh/commit/push/PR bằng lệnh /git (có bước duyệt)")
+    if tool in {"go", "cargo", "dotnet"}:
+        return _compiled_command(raw, tool, argv[1:])
+    return _other_command(raw, argv, root)
+
+
+def _args_ok(args: list[str]) -> str:
+    """'' when every argument is plain (relative paths, flags, names); otherwise the offending one."""
+    for arg in args:
+        if (not _GENERIC_ARG.match(arg) or ".." in re.split(r"[\\/]", arg) or arg.startswith(("/", "~"))
+                or re.search(r"[A-Za-z]:[\\/]|://|=[/~]", arg)):       # absolute paths and URLs, also after `=`
+            return arg
+    return ""
+
+
+def _node_command(raw: str, args: list[str]) -> Command:
+    if args[:1] in (["-e"], ["--eval"], ["-p"], ["--print"]):
+        return _deny(raw, "không chạy code inline (node -e); hãy ghi vào file rồi chạy file đó")
+    if args[:1] == ["--check"] and len(args) == 2 and _safe_rel(args[1]) and args[1].endswith((".js", ".mjs", ".cjs")):
+        return Command(raw, AUTO, "check", "kiểm tra cú pháp", parts=args, program="node")
+    if args[:1] == ["--test"] and all(_safe_rel(a) and _ARG.match(a) for a in args[1:]):
+        return Command(raw, AUTO, "check", "chạy test node", parts=args, program="node")
+    script = args[0].replace("\\", "/") if args else ""
+    if script.endswith((".js", ".mjs", ".cjs")) and _safe_rel(script) and all(_ARG.match(a) for a in args[1:]):
+        return Command(raw, AUTO, "smoke", "chạy thử chương trình", SMOKE_SECONDS, parts=args)
+    return _deny(raw, "chỉ chạy file .js trong dự án (hoặc node --check / node --test)")
+
+
+def _package_manager_command(raw: str, pm: str, args: list[str], root: Path) -> Command:
+    sub = args[:1]
+    scripts = npm_scripts(root)
+    if bad := _args_ok(args):
+        return _deny(raw, f"tham số không hợp lệ: {bad}")
+    if not sub or sub[0] in {"install", "i", "ci", "add"}:
+        if all(_PKG.match(a) or a.startswith("-") for a in args[1:]):
+            return Command(raw, ASK, "npm", f"cài package {pm} vào node_modules của dự án", parts=args or ["install"],
+                           program=pm)
+        return _deny(raw, f"tham số {pm} install không hợp lệ")
+    script = ""
+    if sub == ["test"] or (sub[0] not in {"run", "run-script", "exec", "dlx", "x"} and sub[0] in scripts and pm != "npm"):
+        script = "test" if sub == ["test"] else sub[0]          # `pnpm build` / `yarn lint` run the script
+    elif sub[0] in {"run", "run-script"} and len(args) >= 2 and _SCRIPT.match(args[1]):
+        script = args[1]
+    elif sub == ["start"]:
+        script = "start"
+    if not script:
+        return Command(raw, ASK, "other", f"lệnh {pm} khác", parts=args, program=pm)
+    if script not in scripts:
+        # classified BEFORE the patch is applied: a package.json the patch creates is not there yet
+        return Command(raw, ASK, "npm", f"chạy script {script}", NPM_SMOKE_SECONDS, parts=args, program=pm)
+    if script == "test" and NPM_PLACEHOLDER in scripts.get("test", ""):
+        return _deny(raw, "script test của package.json chỉ là mẫu mặc định (chưa có test)")
+    if script in CHECK_SCRIPTS and "--watch" not in scripts.get(script, ""):
+        return Command(raw, AUTO, "check", f"chạy script {script} của dự án", parts=args, program=pm)
+    return Command(raw, ASK, "npm", f"chạy script {script} (chạy thử có giới hạn)", NPM_SMOKE_SECONDS, parts=args,
+                   program=pm)
+
+
+def _npx_command(raw: str, args: list[str], root: Path) -> Command:
+    if not args or (bad := _args_ok(args)):
+        return _deny(raw, f"tham số không hợp lệ: {bad if args else '(trống)'}")
+    tool = args[0]
+    local = _local_bin(Path(root), tool)
+    if local and tool in NODE_TOOLS and (tool != "prettier" or "--check" in args):
+        if tool in {"vitest", "jest"} and "--watch" in args:
+            return _deny(raw, f"{tool} --watch không bao giờ dừng; bỏ --watch")
+        return Command(raw, AUTO, "check", f"chạy {tool} của dự án", parts=args[1:], program=tool)
+    why = "tải và chạy package từ npm" if not local else f"chạy {tool} của dự án"
+    return Command(raw, ASK, "other", why, parts=args, program="npx")
+
+
+def _compiled_command(raw: str, tool: str, args: list[str]) -> Command:
+    if bad := _args_ok(args):
+        return _deny(raw, f"tham số không hợp lệ: {bad}")
+    sub = args[0] if args else ""
+    checks = {"go": {"build", "vet", "test"}, "cargo": {"check", "build", "test", "clippy"},
+              "dotnet": {"build", "test"}}[tool]
+    installs = {"go": {"get", "install", "mod"}, "cargo": {"add", "fetch", "update", "install"},
+                "dotnet": {"restore", "add", "tool"}}[tool]
+    if sub in checks:
+        return Command(raw, AUTO, "check", f"{tool} {sub}", parts=args, program=tool)
+    if sub == "run":
+        return Command(raw, AUTO, "smoke", "chạy thử chương trình", COMPILED_SMOKE_SECONDS[tool], parts=args,
+                       program=tool)
+    if sub in installs:
+        return Command(raw, ASK, "install", f"tải/cài thư viện ({tool} {sub})", parts=args, program=tool)
+    return Command(raw, ASK, "other", f"lệnh {tool} khác", parts=args, program=tool)
+
+
+def _other_command(raw: str, argv: list[str], root: Path) -> Command:
+    prog = argv[0].replace("\\", "/")
+    base = prog.rsplit("/", 1)[-1].casefold().removesuffix(".exe").removesuffix(".cmd").removesuffix(".bat")
+    if base in BLOCKED_PROGRAMS or base.removesuffix(".ps1") != base or base.endswith(".sh") and "/" not in prog:
+        return _deny(raw, f"`{argv[0]}` không được phép (shell, xoá file, hệ thống hoặc mạng)")
+    if "/" in prog and not _safe_rel(prog):
+        return _deny(raw, "chương trình phải nằm trong dự án (đường dẫn tương đối)")
+    if bad := _args_ok(argv[1:]):
+        return _deny(raw, f"tham số không hợp lệ: {bad}")
+    known = {"mvn": "Maven (có thể tải thư viện)", "gradle": "Gradle (có thể tải thư viện)",
+             "gradlew": "Gradle wrapper (có thể tải thư viện)", "mvnw": "Maven wrapper (có thể tải thư viện)",
+             "make": "chạy Makefile của dự án", "docker": "chạy Docker"}
+    reason = known.get(base, "lệnh lạ, chạy trong thư mục dự án")
+    return Command(raw, ASK, "other", reason, parts=argv[1:], program=prog)
+
+
+def _local_bin(root: Path, tool: str) -> Path | None:
+    for name in (tool, f"{tool}.cmd"):
+        path = Path(root) / "node_modules" / ".bin" / name
+        if path.is_file():
+            return path
+    return None
 
 
 def classify_all(commands: list[str], root: Path) -> list[Command]:
@@ -210,8 +342,10 @@ def _env(kind: str) -> dict[str, str]:
     env.update({"PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1",
                 "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_INPUT": "1", "npm_config_yes": "true",
                 "PYGAME_HIDE_SUPPORT_PROMPT": "1"})
+    if kind != "venv":
+        env["CI"] = "1"              # test runners never start in watch mode, tools never prompt
     if kind == "smoke" or kind == "npm":
-        env.update({"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy", "MPLBACKEND": "Agg", "CI": "1",
+        env.update({"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy", "MPLBACKEND": "Agg",
                     "QT_QPA_PLATFORM": "offscreen"})
     return env
 
@@ -219,6 +353,9 @@ def _env(kind: str) -> dict[str, str]:
 def argv_for(command: Command, root: Path, python: str = "") -> tuple[list[str] | None, str]:
     """The real argv, decided at run time (a venv created by an earlier command is picked up)."""
     root = Path(root)
+    if command.program:                  # go/cargo/dotnet/npm/tsc/... and approved unfamiliar programs
+        exe, why = resolve_program(command.program, root)
+        return ([exe, *command.parts], "") if exe else (None, why)
     venv = venv_python(root)
     if command.kind == "venv":
         return [_base_python(), *command.parts], ""
@@ -242,6 +379,26 @@ def argv_for(command: Command, root: Path, python: str = "") -> tuple[list[str] 
         git = shutil.which("git")
         return ([git, *command.parts], "") if git else (None, "máy chưa cài git")
     return None, command.reason or "không chạy được"
+
+
+def resolve_program(program: str, root: Path) -> tuple[str | None, str]:
+    """Executable for a command's program: a project-local tool first, then PATH. Never outside the project
+    for a relative path."""
+    root = Path(root)
+    if "/" in program:
+        try:
+            target = (root / program).resolve()
+            target.relative_to(root.resolve())
+        except (ValueError, OSError):
+            return None, "chương trình nằm ngoài dự án"
+        for candidate in (target, target.with_suffix(".bat"), target.with_suffix(".cmd"), target.with_suffix(".exe")):
+            if candidate.is_file():
+                return str(candidate), ""
+        return None, f"không thấy {program} trong dự án"
+    if local := _local_bin(root, program):
+        return str(local), ""
+    exe = shutil.which(program)
+    return (exe, "") if exe else (None, f"máy chưa cài `{program}`")
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
@@ -408,6 +565,9 @@ def run_command(command: Command, root: Path, default_timeout: int, python: str 
     if smoke and re.search(r"\bEOFError\b", output):
         result.update(ok=True, note="chương trình chờ nhập từ bàn phím (đã chạy tới bước nhập)")
         return result
+    if re.search(r"Cannot find module|ERR_MODULE_NOT_FOUND", output) and not (Path(root) / "node_modules").is_dir():
+        result.update(ok=True, skipped=True, note="chưa cài package npm (thiếu node_modules) — không phải lỗi code")
+        return result
     if missing := _missing_module(output, Path(root)):
         result.update(ok=True, skipped=True,
                       note=f"thiếu thư viện '{missing}' — chưa cài vào .venv của dự án, không phải lỗi code")
@@ -421,10 +581,22 @@ def run_command(command: Command, root: Path, default_timeout: int, python: str 
 def render_command_question(commands: list[Command], root: str) -> str:
     asks = [c for c in commands if c.tier == ASK]
     lines = ["⚙️ Agent muốn chạy lệnh trong dự án:", f"Thư mục: {root}", ""]
-    for c in asks:
-        lines += [f"- {c.reason}:", "```", c.text, "```"]
+    for number, c in enumerate(asks, 1):
+        lines += [f"{number}. {c.reason}:" if len(asks) > 1 else f"- {c.reason}:", "```", c.text, "```"]
     autos = [c for c in commands if c.tier == AUTO]
     if autos:
-        lines += ["", "Sau đó tự chạy thử: " + "; ".join(f"`{c.text}`" for c in autos)]
-    lines += ["", "Trả lời: y = cho phép chạy · n = bỏ qua các lệnh này (vẫn chạy thử nếu được)."]
+        lines += ["", "Sau đó tự chạy: " + "; ".join(f"`{c.text}`" for c in autos)]
+    choice = " · số (vd `1 3`) = chỉ cho phép các lệnh đó" if len(asks) > 1 else ""
+    lines += ["", f"Trả lời: y = cho phép tất cả · n = bỏ qua các lệnh này{choice} (lệnh tự chạy vẫn chạy)."]
     return "\n".join(lines)
+
+
+def parse_command_answer(answer, count: int) -> set[int]:
+    """Which ASK commands (1-based) the user allowed: y = all, numbers = those, anything else = none."""
+    text = str(answer or "").strip().casefold().strip(".! ")
+    if text in {"y", "yes", "có", "co", "ok", "cho phép", "cho phep", "đồng ý", "dong y", "chạy", "chay"}:
+        return set(range(1, count + 1))
+    numbers = re.findall(r"\d+", text)
+    if numbers and re.fullmatch(r"[\d\s,;]+", text):
+        return {int(n) for n in numbers if 1 <= int(n) <= count}
+    return set()
