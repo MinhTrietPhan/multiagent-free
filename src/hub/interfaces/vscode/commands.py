@@ -18,6 +18,7 @@ COMMANDS: list[dict] = [
     {"name": "remember", "usage": "<ghi chú>", "description": "Lưu ghi chú vào memory của project đang làm"},
     {"name": "memory", "usage": "[add <ghi chú>]", "description": "Xem / thêm user memory (mọi project)"},
     {"name": "recall", "usage": "<từ khoá>", "description": "Tìm trong lịch sử trò chuyện"},
+    {"name": "compress", "usage": "[ai] [giữ N]", "description": "Nén các lượt cũ của hội thoại dài thành 1 bản tóm tắt (0 request; ai: 1)"},
     {"name": "model", "usage": "[agent] [số | tên | reset]", "description": "Đổi model ngay trong chat (cả endpoint kiểu OpenAI)"},
     {"name": "models", "usage": "", "description": "Model pool và model sẽ gọi tiếp"},
     {"name": "usage", "usage": "[routes]", "description": "Số request / token đã dùng · routes: định tuyến và chuyển việc 7 ngày"},

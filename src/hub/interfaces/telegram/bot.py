@@ -248,6 +248,14 @@ class TelegramHub:
         if item:
             self._memory_offers[key] = item
 
+    def compress(self, user_id: int, chat_id: int, arg: str = "") -> str:
+        """/compress for this chat's thread (under the invoke lock: never during a running turn)."""
+        from ...compress import compress_thread
+        thread_id = self.sessions.get_thread(self._chat_key(user_id, chat_id))
+        with self._invoke_lock:
+            TRACKER.begin_turn()
+            return compress_thread(self.app, {"configurable": {"thread_id": thread_id}}, arg)
+
     def take_memory_offer(self, user_id: int, chat_id: int) -> dict | None:
         return self._memory_offers.pop(self._chat_key(user_id, chat_id), None)
 
@@ -640,6 +648,7 @@ def main() -> None:
                       "/recall <từ khoá> — tìm lại hội thoại cũ (không gọi LLM)",
                       "/schedule <khi nào> <lệnh> · list · del <id> — lịch bằng lời: 8h, mỗi thứ 2 9h, mỗi 2 tiếng…",
                       "/model [agent] [số | tên | reset] — đổi model ngay trong chat (Gemini, groq:, openrouter:, ollama:, openai:…)",
+                      "/compress [ai] [giữ N] — nén các lượt cũ của hội thoại dài thành 1 bản tóm tắt",
                       "/research deep <câu hỏi> — research sâu (tối đa 6 lần gọi LLM)",
                       "/git [diff | branch <tên> | commit | commit push | push | pr | merge] — git có bước duyệt",
                       "/code plan <yêu cầu> — việc lớn: lập kế hoạch, duyệt một lần, làm từng bước · /code tiếp",
@@ -669,6 +678,13 @@ def main() -> None:
         if not await authorized(update) or update.effective_message is None:
             return
         await _send_text(update.effective_message, "```\n" + usage_report(" ".join(context.args or [])) + "\n```")
+
+    async def compress_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await authorized(update) or update.effective_message is None:
+            return
+        user, chat = update.effective_user, update.effective_chat
+        text = await asyncio.to_thread(hub.compress, user.id, chat.id, " ".join(context.args or []))
+        await _send_text(update.effective_message, text)
 
     async def model_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None:
@@ -987,6 +1003,7 @@ def main() -> None:
     application.add_handler(CommandHandler("recall", recall_command))
     application.add_handler(CommandHandler("schedule", schedule_command))
     application.add_handler(CommandHandler("model", model_command))
+    application.add_handler(CommandHandler("compress", compress_command))
     application.add_handler(CommandHandler("help", help_command))
     application.add_handler(CommandHandler("agents", agents_command))
     application.add_handler(CommandHandler("reset", reset_command))

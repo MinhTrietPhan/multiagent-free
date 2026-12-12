@@ -275,6 +275,15 @@ class HubSession:
         from ...model_router import TRACKER
         from .commands import USES_LLM, run_command
         thread = thread_id_for(chat_id)
+        if name == "compress":                     # works on this chat's graph state, not a helper's
+            from ...compress import compress_thread
+            TRACKER.begin_turn()
+            try:
+                reply = compress_thread(self.app, self._config(chat_id), arg)
+            except Exception as exc:
+                return emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+            return emit({"type": "reply", "agent": "compress", "text": reply, "cost": TRACKER.turn_summary(),
+                         "models": list(TRACKER.turn_models)})
         project = self.store.get_active_project(thread) or self._workspace_root(root)
         if name in USES_LLM:
             TRACKER.begin_turn()

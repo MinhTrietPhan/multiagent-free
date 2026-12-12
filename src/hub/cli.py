@@ -423,7 +423,8 @@ def help_text() -> str:
               '/schedule <khi nào> <lệnh> -> lịch bằng lời: "mỗi thứ 2 lúc 8h /research tin AI", "mỗi 2 tiếng /run test" · list · del <id>. '
               'Chạy khi bot Telegram hoặc khung chat VS Code đang mở; kết quả gửi về cả hai.',
               '/model [agent] [số | tên | reset] -> đổi model ngay (vd /model groq:llama-3.3-70b-versatile, /model code gemini-2.5-flash).',
-              'Lệnh: /model · /models · /usage · /privacy · /allow · /doctor · /agents · /skills · /tools · /tool <name> <JSON> · /history · '
+              '/compress [ai] [giữ N] -> nén các lượt cũ của hội thoại dài thành 1 bản tóm tắt (0 request; ai: 1 request).',
+              'Lệnh: /compress · /model · /models · /usage · /privacy · /allow · /doctor · /agents · /skills · /tools · /tool <name> <JSON> · /history · '
               '/recall <từ khoá> · /memory · /remember · /review · /undo · /doc · /schedule · /reset · /help · exit']
     return '\n'.join(lines)
 
@@ -666,6 +667,11 @@ def main():
                 print("Đã lưu ghi chú vào user memory (mọi project).")
             else:
                 print(store.read_user_memory() or "User memory đang trống. Dùng /memory add <ghi chú> để lưu thủ công.")
+            continue
+        if cmd == "/compress":
+            from .compress import compress_thread
+            TRACKER.begin_turn()
+            print(call_with_progress(compress_thread, app, config, text[len("/compress"):].strip()))
             continue
         if cmd == "/model":
             from .model_choice import model_command

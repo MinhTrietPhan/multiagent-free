@@ -43,7 +43,7 @@ CAPABILITIES = """\
 - Review thay đổi chưa commit: `/review`. Hỏi tài liệu PDF/DOCX/TXT: `/doc <file> | <câu hỏi>` hoặc đính kèm file.
 - Ảnh (ảnh chụp lỗi, sơ đồ): VS Code dán Ctrl+V, CLI `/paste`, Telegram gửi ảnh.
 - Tạo PROJECT_CONTEXT.md cho dự án: `/context`.
-- Tiện ích: `/models`, `/usage`, `/privacy`, `/doctor`, `/memory`, `/remember`, `/recall`, `/help`.
+- Tiện ích: `/model` (đổi model), `/compress` (nén hội thoại dài), `/models`, `/usage`, `/privacy`, `/doctor`, `/memory`, `/remember`, `/recall`, `/help`.
 - Chạy ở CLI (`hub`), Telegram bot và VS Code (khung chat, diff gốc, gõ `/` để xem lệnh, `@` để đính kèm file).
 - Mọi request Gemini đi qua gateway: che key/mật khẩu/email, giới hạn tốc độ, ghi nhật ký gửi đi."""
 

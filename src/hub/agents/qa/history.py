@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from langchain_core.messages import HumanMessage
 
 QA_NAME = "qa"
+SUMMARY_NAME = "summary"        # the message /compress leaves in place of the old turns
 
 DEFAULT_TOTAL_CHARS = 8000
 DEFAULT_MAX_TURNS = 12
@@ -154,9 +155,13 @@ def _render_turn(turn: Turn, *, verbatim: bool, question_chars: int,
 
 def render_history(state: dict, max_turns: int | None = None,
                    total_chars: int | None = None) -> str:
-    """Build the history block for the QA prompt. Empty string when there is no past turn."""
-    turns = _turns(list(state.get("messages", [])))
-    if not turns:
+    """Build the history block for the QA prompt. Empty string when there is no past turn.
+    A `/compress` summary (AI message named ``summary``) always comes first, before the recent turns."""
+    messages = list(state.get("messages", []))
+    summary = "\n".join(str(m.content) for m in messages
+                        if getattr(m, "type", "") == "ai" and getattr(m, "name", None) == SUMMARY_NAME)
+    turns = _turns([m for m in messages if getattr(m, "name", None) != SUMMARY_NAME])
+    if not turns and not summary:
         return ""
 
     total = total_chars if total_chars is not None else _int_env(
@@ -172,6 +177,10 @@ def render_history(state: dict, max_turns: int | None = None,
         return ""
 
     budget = max(400, total - _HEADER_RESERVE)
+    summary_block = ""
+    if summary:
+        summary_block = "Tóm tắt các lượt trước (đã nén bằng /compress):\n" + _clip_keep(summary, max(300, budget // 2))
+        budget -= len(summary_block) + 2
     # Keep the verbatim window from eating the whole budget: at most ~60% split across it,
     # so the digest window still has room for the older turns.
     verbatim_cap = min(verbatim_chars, max(400, int(budget * 0.6 // max(1, verbatim_turns))))
@@ -199,7 +208,7 @@ def render_history(state: dict, max_turns: int | None = None,
     header += f"; {older} lượt cũ hơn đã lược bớt) ---" if older else ") ---"
     hint = ('Dùng để hiểu các từ như "cái đó", "file kia", "làm tiếp". '
             "Lượt cũ được rút gọn; source code vừa đọc luôn đúng hơn lịch sử.")
-    return "\n".join([header, hint, *kept, "--- HẾT LỊCH SỬ ---"])
+    return "\n".join([header, hint, *([summary_block] if summary_block else []), *kept, "--- HẾT LỊCH SỬ ---"])
 
 
 def history_messages(state: dict, max_turns: int | None = None) -> list:

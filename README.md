@@ -446,6 +446,11 @@ Các lệnh khác trong CLI:
   Log chỉ nằm trên máy (`usage.sqlite3`), tắt bằng `HUB_TURN_LOG=false`.
 - `/privacy`: những gì đã gửi lên Gemini gần đây.
 - `/recall <từ khoá>`: tìm trong hội thoại cũ bằng SQLite FTS5, không dấu, không gọi LLM.
+- `/compress [ai] [giữ N]`: nén hội thoại dài. Các lượt cũ gộp thành **một bản tóm tắt** (câu hỏi, file, số liệu, việc còn dở),
+  `N` lượt mới nhất giữ nguyên (mặc định `HUB_COMPRESS_KEEP=4`). Mặc định tóm tắt bằng code (0 request); `/compress ai`
+  để model viết (1 request, lỗi thì quay về bản bằng code). Mọi agent đọc bản tóm tắt ở đầu lịch sử, nên các lượt cũ
+  không bị "quên" như khi chỉ cắt cửa sổ; checkpoint trên đĩa cũng nhỏ lại. Lịch sử đầy đủ vẫn còn cho `/recall`.
+  Có ở CLI, Telegram và VS Code (mỗi khung chat nén riêng).
 - `/review [đường dẫn]`: review các thay đổi chưa commit của project đang chọn (1 request). `/review pr <số> [gửi]`: review một pull request GitHub, `gửi` để đăng góp ý lên PR. Xem [Tiện ích](#tiện-ích).
 - `/undo`, `/undo list`, `/undo <id>`, `/undo yes <id>`: xem hoặc hoàn tác một lần sửa code của `/code` (0 request).
 - `/doc <đường dẫn> | <câu hỏi>`: hỏi một file PDF/DOCX/văn bản/code hoặc ảnh; bỏ câu hỏi để tóm tắt (1 request).
@@ -493,7 +498,7 @@ hub-telegram
 
 `HUB_TELEGRAM_ALLOWED_USER_ID` là bắt buộc: thiếu thì bot không chạy, và mọi tài khoản khác đều bị từ chối. Giữ terminal mở khi dùng bot, dừng bằng `Ctrl+C`.
 
-Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <từ khoá>`, `/review`, `/undo`, `/doctor`, `/doc` và một lệnh cho mỗi agent (`/qa`, `/search`, `/context`, `/research`, `/code`, `/git`, `/run`, `/data`, `/browse`).
+Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <từ khoá>`, `/compress`, `/model`, `/review`, `/undo`, `/doctor`, `/doc` và một lệnh cho mỗi agent (`/qa`, `/search`, `/context`, `/research`, `/code`, `/git`, `/run`, `/data`, `/browse`).
 
 - **Tin nhắn trạng thái:** ngay khi bạn gửi, bot trả lời `⏳ Đang xử lý… · 0s` rồi sửa tin nhắn đó theo từng bước (`⏳ Đọc trang 2/4 · 9s`), đồng thời giữ trạng thái "đang nhập…". Có câu trả lời thì tin nhắn trạng thái được xoá.
 - **Gửi link:** tin nhắn có `https://…` được tóm tắt theo trang đó, hoặc trả lời câu hỏi kèm theo link (1 request).
