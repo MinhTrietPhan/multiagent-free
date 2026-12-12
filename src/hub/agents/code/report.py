@@ -245,7 +245,8 @@ def render_report(state: dict, git_stat: str | None = None) -> str:
             mark = "–" if r.get("skipped") else ("✓" if r["ok"] else "✗")
             took = f" · {r['seconds']}s" if r.get("seconds") else ""
             detail = r.get("note") or (r.get("output", "") if r.get("skipped") else "")
-            lines.append(f"- {mark} `{r['cmd']}`{took}" + (f" — {_clip(detail, 160)}" if detail else ""))
+            box = f" · 🐳 {r['sandbox']}" if r.get("sandbox") else ""
+            lines.append(f"- {mark} `{r['cmd']}`{took}{box}" + (f" — {_clip(detail, 160)}" if detail else ""))
         lines.append("")
     if applied and (hint := _run_hint(state)):
         lines += [hint, ""]

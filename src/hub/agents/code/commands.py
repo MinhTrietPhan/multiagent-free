@@ -586,13 +586,29 @@ def run_command(command: Command, root: Path, default_timeout: int, python: str 
     if command.tier == DENY:
         return {**result, "skipped": True, "ok": True, "output": f"Bị chặn: {command.reason}"}
     argv, why = argv_for(command, root, python)
+    env = _env(command.kind)
+    from . import sandbox
+    boxed, sandbox_note = sandbox.plan(command, Path(root), env)
+    # HUB_SANDBOX: the same command in a throw-away container. What this machine lacks (a .venv, npm) does not
+    # matter there; the allowlist still does.
+    if boxed is not None and (argv is not None or "allowlist" not in why):
+        argv = boxed.argv
+        result["sandbox"] = boxed.image
+    else:
+        boxed = None
     if argv is None:
         return {**result, "skipped": True, "ok": True, "output": f"Bỏ qua: {why}"}
     timeout = command.timeout or default_timeout
+    code: int | None = None
     try:
-        code, output, seconds = run_process(argv, Path(root), timeout, _env(command.kind))
+        code, output, seconds = run_process(argv, Path(root), timeout, env)
     except OSError as exc:
         return {**result, "output": f"Không chạy được: {exc}"}
+    finally:
+        if boxed is not None:
+            boxed.cleanup(timed_out=code is None)     # a killed `docker run` leaves its container running
+    if sandbox_note:                            # Docker wanted but not there: ran here, as before
+        output = f"({sandbox_note})\n{output}".strip()
     result.update(output=output, seconds=round(seconds, 1))
     smoke = command.kind == "smoke" or (command.kind == "npm" and command.parts[:1] in (["start"], ["run"]))
     if code is None:

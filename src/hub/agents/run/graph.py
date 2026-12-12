@@ -58,7 +58,8 @@ def render_results(root: str, results: list[dict], stopped: str = "") -> str:
         icon = "⏭" if r["skipped"] else "✅" if r["ok"] else "❌"
         seconds = f"{r['seconds']}s" if r["seconds"] >= 0.1 else "<0.1s"
         info = r.get("note") or (seconds if not r["skipped"] else "")
-        lines += ["", f"{icon} `{r['cmd']}`" + (f" · {info}" if info else "")]
+        where = f" · 🐳 {r['sandbox']}" if r.get("sandbox") else ""
+        lines += ["", f"{icon} `{r['cmd']}`{where}" + (f" · {info}" if info else "")]
         body = _tail(r.get("output", ""))
         if body:
             lines += ["```", body, "```"]

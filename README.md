@@ -689,6 +689,30 @@ Model ghi các lệnh cần chạy sau khi sửa vào `commands`; Python phân l
 - Trong vòng gọi công cụ, model cũng có thể dùng `run` để chạy thử chương trình hoặc lệnh kiểm tra (loại tự chạy) và xem lỗi trước khi sửa.
 - Báo cáo liệt kê từng lệnh (✓/✗/–, thời gian) và cách chạy: `cd <thư mục>` rồi lệnh chạy.
 
+### Chạy lệnh trong Docker (tuỳ chọn)
+
+Mặc định lệnh chạy thẳng trên máy như trên. Máy có Docker thì có thể cho lệnh của **Code Agent và Run Agent** chạy
+trong container dùng xong bỏ:
+
+```dotenv
+HUB_SANDBOX=docker   # off (mặc định) | docker | auto (Docker khi có, không thì chạy trên máy, không báo)
+```
+
+- **Không có Docker** (chưa cài, hoặc Docker Desktop chưa mở) thì lệnh vẫn chạy trên máy như cũ. Với `docker`, output
+  ghi rõ `(máy chưa cài Docker: chạy trực tiếp trên máy)`. `/doctor` cho biết trạng thái.
+- Lệnh Python (`python`, `pytest`, `pip install`, `python -m venv`) chạy trong `python:3.12-slim`; Node (`node`, `npm`,
+  `npx`, công cụ trong `node_modules/.bin`) trong `node:20-slim`; `go`, `cargo`, `dotnet`, `java`, `mvn`, `gradle` có image
+  riêng. git, script của dự án (`./gradlew`) và chương trình khác vẫn chạy trên máy. Lệnh chạy trong Docker có dấu 🐳.
+- Dự án được mount vào `/work` (test/build ghi file như bình thường). `.venv` và `node_modules` trong container là
+  **volume Docker riêng cho từng dự án**, không đụng tới `.venv`/`node_modules` trên máy (venv Windows không chạy được
+  trên Linux): `/run install` trong container cài vào volume đó.
+- Mạng tắt (`--network none`), chỉ bật cho lệnh cài đặt. Giới hạn RAM `HUB_SANDBOX_MEMORY` (2g), CPU `HUB_SANDBOX_CPUS`
+  (2), 512 tiến trình, bỏ mọi capability, `no-new-privileges`. Không truyền biến môi trường bí mật. Container bị xoá khi
+  lệnh xong; hết giờ thì bị `docker rm -f`.
+- Phân loại lệnh (tự chạy / hỏi trước / chặn) giữ nguyên: Docker là lớp bảo vệ thêm, không nới quy tắc nào.
+- Đổi image: `HUB_SANDBOX_PYTHON_IMAGE`, `HUB_SANDBOX_NODE_IMAGE`. Lần đầu dùng image Docker sẽ tải về; tải trước bằng
+  `docker pull python:3.12-slim` để không tính vào thời gian chạy lệnh.
+
 ### Tra web khi đang sửa
 
 Trong vòng gọi công cụ, model có thêm `research(câu hỏi)` khi cần kiến thức **ngoài dự án**: API của một thư viện, thay đổi giữa các phiên bản, ý nghĩa một thông báo lỗi lạ.
@@ -1024,6 +1048,7 @@ HUB_RESEARCH_DEBUG=false
 - Chương trình thường được chạy tới hết thời gian `command_timeout` (cấu hình Code Agent, mặc định 300 giây). Chương trình có cửa sổ (pygame, tkinter…) hoặc server chỉ được khởi động thử vài giây không màn hình, vì hub không hiển thị được cửa sổ: tự mở trong terminal để dùng.
 - Không có bàn phím: chương trình hỏi `input()` được báo là "chờ nhập từ bàn phím". Biến môi trường chứa KEY/TOKEN/SECRET/PASSWORD không được truyền cho lệnh.
 - Báo cáo hiển thị 40 dòng cuối output của từng lệnh. Một bước cài đặt lỗi thì các lệnh sau không chạy.
+- Có Docker: đặt `HUB_SANDBOX=docker` để lệnh chạy trong container (xem [Chạy lệnh trong Docker](#chạy-lệnh-trong-docker-tuỳ-chọn)); không có Docker thì chạy trên máy như cũ.
 
 ## Data Agent
 

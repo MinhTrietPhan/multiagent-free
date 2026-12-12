@@ -231,6 +231,9 @@ def check_tools() -> list[tuple[str, str]]:
                  "local": (OK, f"Tin nhắn thoại: Whisper trên máy ({os.getenv('HUB_WHISPER_MODEL', 'small')}), 0 request")
                  if _has_module("faster_whisper") else (WARN, "HUB_VOICE=local nhưng chưa cài faster-whisper → pip install -e \".[voice]\""),
                  "gemini": (OK, "Tin nhắn thoại: Gemini (1 request mỗi tin; cài faster-whisper để chạy trên máy)")}[engine])
+    from .agents.code.sandbox import describe_status
+    level, text = describe_status()
+    rows.append(({"ok": OK, "warn": WARN, "skip": SKIP}[level], text))
     model = embed_model()
     if model:
         from .providers import ollama_reachable
