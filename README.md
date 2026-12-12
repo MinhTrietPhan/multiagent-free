@@ -1064,6 +1064,13 @@ HUB_PROJECT_SCAN_DEPTH=4
 - Thông tin cần sống qua nhiều phiên thì để trong memory, không để trong history:
   - `/remember <ghi chú>` ghi vào `.hub/project_memory.md` của project đang làm việc.
   - `/memory add <ghi chú>` ghi vào `~/.agent-hub/user_memory.md`, dùng cho mọi project.
+  - **Agent tự đề xuất, bạn duyệt mới lưu.** Sau mỗi câu trả lời, hub đọc câu bạn vừa gõ bằng luật cố định
+    (0 request): câu nói về bạn hay cách bạn muốn làm việc ("tôi đang dùng Windows 11", "từ giờ trả lời ngắn gọn",
+    "nhớ là dự án này dùng pnpm") thành **một** đề xuất 💡. Telegram và VS Code có nút **💾 Lưu / Bỏ qua**; CLI hỏi
+    `Lưu? (c = lưu / Enter = bỏ qua)`. Bấm Lưu mới ghi file. Câu có "dự án này / repo này" vào memory của dự án,
+    còn lại vào memory chung. Câu hỏi, yêu cầu làm việc ("sửa lỗi…", "tôi muốn thêm…"), lời nhắc một lần
+    ("nhớ lưu file"), câu có key/mật khẩu không bao giờ được đề xuất. Đã bỏ qua thì không hỏi lại câu đó; đã có trong
+    memory thì không hỏi. Tắt hẳn: `HUB_MEMORY_SUGGEST=0`.
   - Mỗi lượt QA chỉ gửi **các dòng memory liên quan tới câu hỏi**: `HUB_QA_USER_MEMORY_CHARS` (1500) và `HUB_QA_PROJECT_MEMORY_CHARS` (3000).
   - Project đang làm việc được lưu theo thread trong SQLite, nên mở lại CLI không phải chọn lại.
 - **Nhớ lại hội thoại cũ:** câu hỏi có "hôm trước / lần trước / như trước…" thì QA tìm các lượt cũ liên quan bằng SQLite FTS5 ngay trên máy, rồi chỉ gửi vài dòng khớp (`HUB_QA_RECALL_CHARS`, mặc định 1200), không gửi cả lịch sử. Tự tra bằng `/recall <từ khoá>`.

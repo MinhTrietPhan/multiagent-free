@@ -215,6 +215,8 @@ class TelegramHub:
         self._pending_questions: dict[str, str] = {}
         # One graph invocation at a time avoids overlapping checkpoint writes.
         self._invoke_lock = threading.Lock()
+        # Memory suggestion of the last finished turn per chat, sent under the answer with Lưu / Bỏ qua.
+        self._memory_offers: dict[str, dict] = {}
 
     @staticmethod
     def _chat_key(user_id: int, chat_id: int) -> str:
@@ -236,6 +238,23 @@ class TelegramHub:
                     AIMessage(content=item["content"], name=item.get("agent"))
                 )
         return messages
+
+    def _offer_memory(self, key: str, message: str, root: str | None) -> None:
+        from ...memory.suggest import offer
+        try:
+            item = offer(message, self.store, root)
+        except Exception:
+            LOGGER.exception("Memory suggestion failed")
+            return
+        if item:
+            self._memory_offers[key] = item
+
+    def take_memory_offer(self, user_id: int, chat_id: int) -> dict | None:
+        return self._memory_offers.pop(self._chat_key(user_id, chat_id), None)
+
+    def decide_memory(self, suggestion_id: str, accept: bool) -> str:
+        from ...memory.suggest import decide
+        return decide(suggestion_id, accept, self.store)
 
     def waiting_question(self, user_id: int, chat_id: int) -> str | None:
         """The question an agent is still waiting for in this chat (also after a restart)."""
@@ -324,6 +343,9 @@ class TelegramHub:
                 self.store.save_turn(thread_id, original_question, reply, agent)
                 record_turn(original_question, agent, "telegram")
                 compact_thread(getattr(self.app, "checkpointer", None), thread_id)
+                if session_key is None:          # not for /schedule runs: nobody typed that message just now
+                    self._offer_memory(key, original_question,
+                                       result.get("active_project_root") or self.store.get_active_project(thread_id))
                 summary = TRACKER.turn_summary()
                 return f"{reply}\n\n{summary}" if summary else reply
             except Exception as exc:
@@ -719,6 +741,18 @@ def main() -> None:
             LOGGER.exception("Could not build answer buttons")
         await _send_text(update.effective_message, reply, markup)
         await _send_attachments(update.effective_message, reply)
+        await send_memory_offer(update)
+
+    async def send_memory_offer(update: Update) -> None:
+        """The agent's suggestion of something to remember: saved only when the user taps Lưu."""
+        from ...memory.suggest import offer_text
+        user, chat = update.effective_user, update.effective_chat
+        item = hub.take_memory_offer(user.id, chat.id)
+        if not item:
+            return
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton("💾 Lưu", callback_data=f"m|{item['id']}|y"),
+                                        InlineKeyboardButton("Bỏ qua", callback_data=f"m|{item['id']}|n")]])
+        await update.effective_message.reply_text(offer_text(item), reply_markup=markup)
 
     async def button_pressed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         query = update.callback_query
@@ -728,6 +762,15 @@ def main() -> None:
             await query.answer()
             return
         user, chat = update.effective_user, update.effective_chat
+        if (query.data or "").startswith("m|"):                   # memory suggestion: Lưu / Bỏ qua
+            _m, suggestion_id, choice = ((query.data or "").split("|") + ["", ""])[:3]
+            text = await asyncio.to_thread(hub.decide_memory, suggestion_id, choice == "y")
+            await query.answer()
+            try:
+                await query.edit_message_text(text)
+            except Exception:
+                await query.message.reply_text(text)
+            return
         parsed = decode(query.data or "")
         question = await asyncio.to_thread(hub.waiting_question, user.id, chat.id)
         stale = parsed is None or question is None or question_token(question) != parsed[0]

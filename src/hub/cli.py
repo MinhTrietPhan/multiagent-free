@@ -517,6 +517,23 @@ def _resume_pending_at_start(app, config: dict, store: MemoryStore, thread_id: s
     compact_thread(app.checkpointer, thread_id)
 
 
+def offer_memory(body: str, store: MemoryStore, root: str | None, ask=input, say=print) -> None:
+    """Agent proposes, user decides: one sentence of the message worth keeping, saved only on 'c'."""
+    from .memory.suggest import decide, offer, offer_text
+    try:
+        item = offer(body, store, root)
+    except Exception:            # a suggestion must never break the chat
+        return
+    if item is None:
+        return
+    say(_paint(offer_text(item), "dim", _color_enabled()))
+    try:
+        answer = ask("Lưu? (c = lưu / Enter = bỏ qua) ").strip().lower()
+    except EOFError:
+        answer = ""
+    say(decide(item["id"], answer in {"c", "co", "có", "y", "yes", "luu", "lưu"}, store))
+
+
 def main():
     if sys.argv[1:2] == ["update"]:       # `hub update [--check]`: no hub, no LLM, just git/pip/npm
         from .updater import main as update_main
@@ -752,6 +769,7 @@ def main():
         if project_root:
             store.set_active_project(thread_id, project_root)
         compact_thread(app.checkpointer, thread_id)
+        offer_memory(body, store, project_root or store.get_active_project(thread_id))
 
 
 if __name__ == "__main__":

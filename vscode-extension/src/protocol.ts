@@ -26,6 +26,7 @@ export type HubEvent =
   | { type: "reply"; agent: string; text: string; cost: string; models: string[]; applied?: boolean }
   | { type: "error"; message: string }
   | { type: "dismissed"; text: string }
+  | { type: "memory_offer"; id: string; text: string; scope: "user" | "project"; where: string }
   | { type: "result"; question?: QuestionEvent | null; history?: { role: string; content: string; agent?: string }[]; commands?: object[]; version?: number }
   | { type: "done" };
 

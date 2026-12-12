@@ -19,6 +19,8 @@ type WebviewMessage = {
   dataUrl?: string;
   mime?: string;
   uris?: string[];
+  id?: string;
+  accept?: boolean;
 };
 
 /** The chat panel: webview UI on one side, `hub-serve` on the other. */
@@ -98,6 +100,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
         return;
       case "insert":
         return this.insert(msg.text ?? "");
+      case "memory":
+        return msg.id ? this.decideMemory(msg.id, msg.accept === true) : undefined;
     }
   }
 
@@ -137,6 +141,16 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
       attachments: attachments.map((a) => path.basename(a)),
     });
     await this.run("send", { chat: this.chatId, text, attachments, ...ctx });
+  }
+
+  /** The user's answer to a memory suggestion: the backend saves it (accept) or never offers it again. */
+  private async decideMemory(id: string, accept: boolean): Promise<void> {
+    try {
+      const result = await this.backend.call("memory", { id, accept });
+      this.post({ type: "memoryDone", id, text: String((result as { text?: string }).text ?? "") });
+    } catch (err) {
+      this.post({ type: "error", message: (err as Error).message });
+    }
   }
 
   /** A hint for the agent that is working now: it skips the queue and is read before the agent's next step. */
@@ -183,7 +197,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 
   private onEvent(event: HubEvent): void {
     if (event.type === "question") return this.onQuestion(event);
-    if (event.type === "progress" || event.type === "reply" || event.type === "error" || event.type === "dismissed") this.post(event);
+    if (event.type === "progress" || event.type === "reply" || event.type === "error" || event.type === "dismissed"
+      || event.type === "memory_offer") this.post(event);
   }
 
   private onQuestion(question: QuestionEvent): void {

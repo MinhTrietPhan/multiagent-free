@@ -319,3 +319,18 @@ class HubSession:
               "cost": TRACKER.turn_summary(), "models": list(TRACKER.turn_models),
               "applied": thread in self._approved})
         self._approved.discard(thread)
+        self._offer_memory(asked, root or self.store.get_active_project(thread), emit)
+
+    def _offer_memory(self, asked: str, root: str | None, emit: Emit) -> None:
+        """Something in the user's message worth remembering: a card with Lưu / Bỏ qua (nothing saved yet)."""
+        from ...memory.suggest import offer
+        try:
+            item = offer(asked, self.store, root)
+        except Exception:
+            return
+        if item:
+            emit({"type": "memory_offer", **item})
+
+    def decide_memory(self, suggestion_id: str, accept: bool) -> str:
+        from ...memory.suggest import decide
+        return decide(suggestion_id, accept, self.store)

@@ -2,6 +2,7 @@
 
 Request:  {"id": 1, "method": "send", "params": {"chat": "<id>", "text": ..., "root": ..., "file": ..., "selection": {...}}}
           methods: send (+ attachments: [paths]) · answer {chat, text} · pending · history · reset · commands · ping
+                   · memory {id, accept} (a "memory_offer" event: save it or drop it)
 Events:   {"id": 1, "type": "progress" | "question" | "reply" | "error" | "result", ...} then {"id": 1, "type": "done"}
 First line from the server: {"type": "ready", ...}.
 
@@ -89,6 +90,9 @@ class Server:
             elif method == "hint":
                 from ...agents.code.hints import add_hint
                 emit({"type": "result", "text": add_hint(str(params.get("text") or ""))})
+            elif method == "memory":
+                emit({"type": "result", "text": self.session.decide_memory(str(params.get("id") or ""),
+                                                                           bool(params.get("accept")))})
             elif method == "ping":
                 emit({"type": "result", "version": PROTOCOL_VERSION})
             else:
@@ -121,7 +125,7 @@ class Server:
                 self.write({"type": "error", "message": f"JSON không hợp lệ: {exc}"})
                 continue
             method = str(request.get("method") or "")
-            if method.startswith("settings.") or method == "hint":
+            if method.startswith("settings.") or method in {"hint", "memory"}:
                 # The settings page must answer while an agent is busy on the worker thread.
                 thread = threading.Thread(target=self.handle, args=(request,), daemon=True)
                 thread.start()

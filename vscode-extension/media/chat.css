@@ -116,6 +116,9 @@ details.more[open] { color: var(--vscode-foreground); }
 .q-actions button { border-radius: 6px; padding: 4px 11px; }
 .hint { font-size: 0.78em; color: var(--muted); margin-top: 6px; }
 .msg.question.done .hint { display: none; }
+.msg.memory-offer { border: 1px dashed var(--border); border-radius: 8px; padding: 8px 12px; background: var(--softer); }
+.msg.memory-offer .memory-text { font-style: italic; }
+.msg.memory-offer.done { opacity: .75; }
 .q-path { font-weight: 400; font-family: var(--mono); font-size: 0.9em; opacity: .85; margin-top: 2px; word-break: break-all; }
 .msg.answer { font-size: 0.85em; color: var(--muted); margin: -8px 0 12px 14px; }
 .msg.note { font-size: 0.82em; color: var(--muted); text-align: center; margin: -6px 0 12px; }

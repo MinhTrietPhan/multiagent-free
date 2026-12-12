@@ -189,6 +189,22 @@ function answer(text) {
   vscode.postMessage({ type: "answer", text });
 }
 
+/** The agent's suggestion of something to remember: nothing is saved until "Lưu" is clicked. */
+function memoryOffer(m) {
+  const div = add("memory-offer", `<div class="q-title">💡 Nên nhớ điều này?</div>` +
+    `<div class="memory-text">«${esc(m.text)}»</div><div class="hint">Lưu vào ${esc(m.where)}</div>`);
+  div.dataset.id = m.id;
+  const row = document.createElement("div");
+  row.className = "q-actions";
+  const decide = (accept) => {
+    row.querySelectorAll("button").forEach((b) => (b.disabled = true));
+    vscode.postMessage({ type: "memory", id: m.id, accept });
+  };
+  row.appendChild(button("💾 Lưu", () => decide(true), "primary"));
+  row.appendChild(button("Bỏ qua", () => decide(false)));
+  div.appendChild(row);
+}
+
 /** "• server · tool\n  {args}" lines of an MCP tool question → markdown list with the arguments as code. */
 function toolCalls(text) {
   const out = [];
@@ -624,6 +640,18 @@ window.addEventListener("message", ({ data: m }) => {
       stopWorking();
       questionMessage(m);
       break;
+    case "memory_offer":
+      memoryOffer(m);
+      break;
+    case "memoryDone": {
+      const card = log.querySelector(`.memory-offer[data-id="${CSS.escape(m.id)}"]`);
+      if (card) {
+        card.classList.add("done");
+        card.querySelector(".q-actions").remove();
+        card.querySelector(".hint").textContent = m.text;
+      } else add("note", esc(m.text));
+      break;
+    }
     case "dismissed":
       disableQuestions();
       add("note", esc(m.text));
