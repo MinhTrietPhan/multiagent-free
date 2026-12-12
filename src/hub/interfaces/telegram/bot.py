@@ -41,8 +41,7 @@ from ...review import run_review
 from .buttons import buttons_for, decode, encode, question_token
 from .status import run_with_status
 from ...usage import privacy_report, record_turn, usage_report
-from .schedule import HELP as SCHEDULE_HELP
-from .schedule import ScheduleStore, format_schedules, parse_schedule_args
+from ...schedules import ScheduleStore, inbox_for, schedule_reply
 
 LOGGER = logging.getLogger("agent_hub.telegram")
 DATA_UPLOADS = {".xlsx", ".xlsm", ".csv", ".tsv"}   # sent to /data instead of document Q&A
@@ -468,16 +467,21 @@ async def _send_to_chat(bot, chat_id: int, text: str) -> None:
 
 
 async def run_due_schedules(hub, schedules: ScheduleStore, bot, allowed_user_id: int, now=None) -> int:
-    """One scheduler tick: run every due schedule of the allowed user and send the result."""
+    """One scheduler tick: run the due jobs of the allowed user (and those made in the CLI / VS Code on this
+    machine, user 0), send each result here and leave a copy in the VS Code inbox."""
     ran = 0
-    for item in schedules.due(now):
-        if item.user_id != allowed_user_id:
-            continue
+    inbox = inbox_for(schedules)
+    for item in await asyncio.to_thread(schedules.due, now, {allowed_user_id, 0}):
+        chat_id = item.chat_id or allowed_user_id
         try:
-            reply = await asyncio.to_thread(hub.run_scheduled, item.user_id, item.chat_id, item.command)
+            reply = await asyncio.to_thread(hub.run_scheduled, item.user_id or allowed_user_id, chat_id, item.command)
         except Exception as exc:          # one broken schedule must not stop the loop
             reply = f"Lịch {item.id} lỗi: {type(exc).__name__}: {exc}"
-        await _send_to_chat(bot, item.chat_id, f"⏰ {item.time} · {item.command}\n\n{reply}")
+        try:
+            inbox.add(item, reply, now)
+        except Exception:
+            LOGGER.exception("Could not keep the result for VS Code")
+        await _send_to_chat(bot, chat_id, f"⏰ {item.when} · {item.command}\n\n{reply}")
         ran += 1
     return ran
 
@@ -634,7 +638,7 @@ def main() -> None:
                       "/allow — thư mục agent được làm việc (xem · thêm · bỏ)",
                       "/hint <gợi ý> — nhắn thêm cho Code Agent đang chạy (vd: lỗi nằm ở hàm update)",
                       "/recall <từ khoá> — tìm lại hội thoại cũ (không gọi LLM)",
-                      "/schedule HH:MM <lệnh> · list · del <id> — chạy lệnh mỗi ngày",
+                      "/schedule <khi nào> <lệnh> · list · del <id> — lịch bằng lời: 8h, mỗi thứ 2 9h, mỗi 2 tiếng…",
                       "/research deep <câu hỏi> — research sâu (tối đa 6 lần gọi LLM)",
                       "/git [diff | branch <tên> | commit | commit push | push | pr | merge] — git có bước duyệt",
                       "/code plan <yêu cầu> — việc lớn: lập kế hoạch, duyệt một lần, làm từng bước · /code tiếp",
@@ -685,20 +689,9 @@ def main() -> None:
     async def schedule_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None:
             return
-        action, payload = parse_schedule_args(" ".join(context.args or []))
-        if action == "list":
-            text = format_schedules(schedules.list())
-        elif action == "delete":
-            text = "Đã xoá lịch." if schedules.remove(str(payload)) else f"Không có lịch id={payload}."
-        elif action == "add":
-            when, command = payload
-            try:
-                item = schedules.add(when, command, update.effective_chat.id, update.effective_user.id)
-                text = f"Đã lên lịch {item.id}: mỗi ngày {item.time} chạy `{item.command}`."
-            except ValueError as exc:
-                text = str(exc)
-        else:
-            text = SCHEDULE_HELP
+        args = (update.effective_message.text or "").partition(" ")[2]      # keep ":" "|" and line breaks
+        text = await asyncio.to_thread(schedule_reply, args, schedules, update.effective_chat.id,
+                                       update.effective_user.id)
         await _send_text(update.effective_message, text)
 
     async def scheduler_loop(app) -> None:

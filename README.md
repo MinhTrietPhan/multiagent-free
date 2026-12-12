@@ -15,7 +15,7 @@ Agent Hub là nền tảng multi-agent chạy local bằng Python và LangGraph,
 | `data` | Phân tích CSV/TSV/JSON/Excel: tổng quan cột, tổng/trung bình/đếm theo nhóm, lọc, top, biểu đồ | 0 (câu có điều kiện: 1) |
 | `browse` | Mở trang web hoặc web app ở localhost: lỗi console, request hỏng, ảnh chụp, khổ điện thoại, bấm thử | 0 (có câu hỏi: 1) |
 
-Thêm: `/review` (thay đổi chưa commit hoặc `/review pr <số>` trên GitHub), `/doc` (PDF/DOCX/ảnh), `/undo`, `/doctor`, `/usage`, `/privacy`, `/allow` (thư mục agent được làm việc), `/schedule`.
+Thêm: `/review` (thay đổi chưa commit hoặc `/review pr <số>` trên GitHub), `/doc` (PDF/DOCX/ảnh), `/undo`, `/doctor`, `/usage`, `/privacy`, `/allow` (thư mục agent được làm việc), `/schedule` (lịch bằng câu tự nhiên, kết quả về Telegram và VS Code).
 
 Cài đặt từ đầu (clone, Python, `.env`, extension VS Code): xem [Cài đặt](#cài-đặt); dùng nhanh: [Bắt đầu sử dụng](#bắt-đầu-sử-dụng).
 
@@ -488,17 +488,34 @@ Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <
   - File được lưu ở `<HUB_DATA_DIR>/uploads/<chat>/`; bot chỉ giữ 5 file gần nhất mỗi chat.
   - Tên file giống file bí mật (`.env`, `id_rsa`, `credentials.json`…) bị từ chối **trước khi tải về**. File lớn hơn `HUB_DOC_MAX_MB` (mặc định 10, tối đa 20 MB) cũng bị từ chối.
 
-**Lịch chạy hằng ngày** (tương tự lịch của Hermes, chạy bằng Python, không cần thêm extra):
+**Lịch chạy bằng câu tự nhiên** (`/schedule`, có ở Telegram, VS Code và CLI; đọc thời gian bằng luật, 0 request):
 
 ```text
-/schedule 07:30 /research tin AI hôm nay   # chạy mỗi ngày lúc 07:30 theo giờ máy, gửi kết quả vào chat
+/schedule 07:30 /research tin AI hôm nay              # mỗi ngày 07:30 (giờ máy); cũng hiểu 8h, 8h30, 9 giờ tối, 8pm
+/schedule mỗi thứ 2 lúc 8h /research tin AI tuần này  # thứ 2, t2, thứ 2 đến thứ 6, t2-t6, chủ nhật, monday…
+/schedule ngày thường 17h30: tóm tắt việc hôm nay      # ngày thường / cuối tuần
+/schedule ngày 1 hằng tháng 9h /git status             # ngày / mùng N mỗi tháng
+/schedule mỗi 2 tiếng /run test                        # mỗi N phút / tiếng (tối thiểu 5 phút), mỗi giờ
+/schedule ngày mai 7h nhắc tôi nộp báo cáo             # một lần: hôm nay, ngày mai, 25/12
+/schedule 0 8 * * 1-5 | /research tin công nghệ        # cron 5 trường
 /schedule list
 /schedule del <id>
 ```
 
-- Lịch lưu trong `<HUB_DATA_DIR>/schedules.json`, tối đa 10 lịch, và chỉ chạy cho user được phép.
-- Lần chạy bị lỡ khi bot tắt chỉ được chạy bù trong `HUB_SCHEDULE_CATCHUP_MINUTES` phút (mặc định 30).
-- Mỗi lịch chạy trong một thread riêng, nên không bao giờ bị hiểu nhầm là câu trả lời cho một câu hỏi đang chờ trong chat. Lịch chạy không có tin nhắn trạng thái.
+- Viết tiếng Việt có dấu, không dấu hoặc tiếng Anh. Lệnh cần chạy là phần sau: từ chữ `/agent` đầu tiên, sau `:` / `|` /
+  `->`, hoặc đơn giản là phần chữ không thuộc thời gian ("mỗi sáng 7h tóm tắt tin AI"). Không hiểu thì hub nói rõ chữ nào
+  và cho ví dụ; tạo xong thì báo **lần chạy tới**.
+- **Ai chạy lịch:** bot Telegram (`hub-telegram`) hoặc backend của khung chat VS Code, cái nào đang mở. Mở cả hai thì
+  một file khoá đảm bảo mỗi lần chỉ chạy một lần. Không cái nào mở thì lịch chờ; lần lỡ chỉ chạy bù trong
+  `HUB_SCHEDULE_CATCHUP_MINUTES` phút (mặc định 30), lịch lặp không dồn lại nhiều lần.
+- **Kết quả gửi về cả hai nơi:** Telegram (qua bot, hoặc Bot API khi lịch chạy trong VS Code; cần
+  `HUB_TELEGRAM_BOT_TOKEN` + `HUB_TELEGRAM_ALLOWED_USER_ID`) và VS Code (hiện trong khung chat kèm thông báo, lưu vào lịch
+  sử; VS Code đang đóng thì hiện lần mở sau, giữ tối đa 7 ngày).
+- Lịch lưu trong `<HUB_DATA_DIR>/schedules.json` (tối đa 10 lịch; lịch `HH:MM` cũ vẫn chạy). Telegram chỉ chạy lịch của
+  user được phép và lịch tạo trên máy này (CLI/VS Code).
+- Mỗi lịch chạy trong một thread riêng, nên không bị hiểu nhầm là câu trả lời cho câu hỏi đang chờ. Agent cần hỏi lại
+  (duyệt patch…) thì lịch dừng ở đó và ghi chú trong kết quả. Trong VS Code, lịch chạy xen giữa các yêu cầu của bạn (yêu
+  cầu mới chờ lịch đang chạy xong). Tắt việc chạy lịch trong VS Code: `HUB_VSCODE_SCHEDULES=0`.
 
 Khi agent cần hỏi lại (chọn project, duyệt patch, câu hỏi của Code Agent), bot gắn **nút bấm** dưới câu hỏi: `✅ Áp dụng` / `❌ Huỷ` / `📄 Diff` cho patch, số thứ tự khi chọn dự án, `1 · map`… cho menu context, `⏹ Dừng` cho câu hỏi của Code Agent. Nút chỉ gửi đúng chữ bạn có thể gõ (`y`, `n`, `diff 2`, `1`…). Mỗi nút gắn với đúng câu hỏi đã hiện: bấm nút của một câu hỏi cũ (patch trước, trang diff đã qua) bị từ chối, nên không thể duyệt nhầm patch khác. Vẫn có thể **trả lời bằng tin nhắn tiếp theo**; tin nhắn đó được dùng làm câu trả lời. Câu hỏi đang chờ được lưu trong checkpoint SQLite, nên restart bot vẫn trả lời tiếp được. Gửi một lệnh agent (`/qa …`, `/code …`) thay vì trả lời thì yêu cầu đang chờ bị bỏ (không có file nào bị ghi trước khi bạn duyệt).
 

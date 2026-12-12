@@ -420,8 +420,10 @@ def help_text() -> str:
               '/undo · /undo list · /undo <id> · /undo yes <id> -> xem/hoàn tác lần sửa code của /code (0 request).',
               '/doctor [ping] -> kiểm tra cài đặt; ping gọi thử Gemini 1 request (không in giá trị key).',
               '/allow [thư mục | bỏ <số>] -> xem/cho phép/bỏ thư mục agent được làm việc (thư mục mới cũng được hỏi khi bạn nhắc tới).',
+              '/schedule <khi nào> <lệnh> -> lịch bằng lời: "mỗi thứ 2 lúc 8h /research tin AI", "mỗi 2 tiếng /run test" · list · del <id>. '
+              'Chạy khi bot Telegram hoặc khung chat VS Code đang mở; kết quả gửi về cả hai.',
               'Lệnh: /models · /usage · /privacy · /allow · /doctor · /agents · /skills · /tools · /tool <name> <JSON> · /history · '
-              '/recall <từ khoá> · /memory · /remember · /review · /undo · /doc · /reset · /help · exit']
+              '/recall <từ khoá> · /memory · /remember · /review · /undo · /doc · /schedule · /reset · /help · exit']
     return '\n'.join(lines)
 
 
@@ -663,6 +665,10 @@ def main():
                 print("Đã lưu ghi chú vào user memory (mọi project).")
             else:
                 print(store.read_user_memory() or "User memory đang trống. Dùng /memory add <ghi chú> để lưu thủ công.")
+            continue
+        if cmd == "/schedule":
+            from .schedules import schedule_reply
+            print(schedule_reply(text[len("/schedule"):].strip()))
             continue
         if cmd == "/remember":
             note = text[len("/remember"):].strip()

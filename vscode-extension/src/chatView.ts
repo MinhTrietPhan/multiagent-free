@@ -23,6 +23,8 @@ type WebviewMessage = {
   accept?: boolean;
 };
 
+const INBOX_POLL_MS = 20_000;               // how often the panel asks for /schedule results
+
 /** The chat panel: webview UI on one side, `hub-serve` on the other. */
 export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
   static readonly id = "agentHub.chat";
@@ -30,6 +32,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
   private busy = false;
   private question: QuestionEvent | undefined;
   private lastRoot?: string;               // project of the last approval: resolves file links in replies
+  private inboxTimer: ReturnType<typeof setInterval> | undefined;
   private readonly listeners: vscode.Disposable[] = [];
 
   constructor(
@@ -60,6 +63,26 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
     view.webview.options = { enableScripts: true, localResourceRoots: [media] };
     view.webview.html = this.html(view.webview, media);
     view.webview.onDidReceiveMessage((msg: WebviewMessage) => void this.onMessage(msg));
+    // Results of /schedule jobs (run by this backend or the Telegram bot): shown here while the panel is open.
+    if (!this.inboxTimer) {
+      this.inboxTimer = setInterval(() => void this.checkInbox(), INBOX_POLL_MS);
+      this.listeners.push({ dispose: () => clearInterval(this.inboxTimer) });
+    }
+  }
+
+  private async checkInbox(): Promise<void> {
+    if (!this.view) return;
+    let items: { title: string; text: string }[] = [];
+    try {
+      items = (await this.backend.call("schedules.inbox", { chat: this.chatId })).items ?? [];
+    } catch {
+      return;                                              // backend restarting: try again on the next tick
+    }
+    for (const item of items) {
+      this.post({ type: "reply", agent: "⏰ lịch", text: `**${item.title}**\n\n${item.text}`, cost: "", models: [] });
+      void vscode.window.showInformationMessage(`Agent Hub: ${item.title} đã chạy xong.`, "Xem")
+        .then((choice) => { if (choice) void vscode.commands.executeCommand(`${ChatView.id}.focus`); });
+    }
   }
 
   private post(message: object): void {

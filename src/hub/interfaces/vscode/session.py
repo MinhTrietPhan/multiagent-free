@@ -331,6 +331,30 @@ class HubSession:
         if item:
             emit({"type": "memory_offer", **item})
 
+    def run_scheduled(self, command: str, schedule=None) -> str:
+        """A due /schedule job, in a chat of its own; a question it asks is dropped (nobody is there to answer)."""
+        chat = f"schedule-{getattr(schedule, 'id', 'job')}"
+        events: list[dict] = []
+        self.send(chat, command, events.append)
+        replies = [e for e in events if e.get("type") in {"reply", "error"}]
+        asked = any(e.get("type") == "question" for e in events)
+        if asked:
+            self.reset(chat)
+        text = (replies[-1].get("text") or replies[-1].get("message") or "") if replies else ""
+        if asked:
+            text = (text + "\n\n" if text else "") + "(Lịch chạy không trả lời được câu hỏi của agent; " \
+                                                      "gửi lệnh trực tiếp để làm tiếp.)"
+        return text or "(không có kết quả)"
+
+    def schedule_inbox(self, chat_id: str) -> list[dict]:
+        """Results of scheduled jobs not shown yet; kept in this chat's history too."""
+        from ...schedules import Inbox
+        items = Inbox(self.store.directory / "schedule_inbox.json").take()
+        if chat_id:
+            for item in items:
+                self.store.save_turn(thread_id_for(chat_id), item["title"], item["text"], "schedule")
+        return items
+
     def decide_memory(self, suggestion_id: str, accept: bool) -> str:
         from ...memory.suggest import decide
         return decide(suggestion_id, accept, self.store)

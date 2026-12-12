@@ -25,6 +25,8 @@ COMMANDS: list[dict] = [
     {"name": "hint", "usage": "<gợi ý>", "description": "Gợi ý cho Code Agent đang chạy (hoặc cứ gõ khi agent đang làm)"},
     {"name": "doctor", "usage": "[ping]", "description": "Kiểm tra cài đặt (ping gọi thử Gemini 1 request)"},
     {"name": "skills", "usage": "", "description": "Skill đã cài"},
+    {"name": "schedule", "usage": "<khi nào> <lệnh> | list | del <id>",
+     "description": "Lịch bằng lời (8h, mỗi thứ 2 9h, mỗi 2 tiếng…): kết quả về đây và Telegram"},
 ]
 SERVER_COMMANDS = {c["name"] for c in COMMANDS if not c.get("client")}
 AGENT_USAGE = {"research": "[deep] <câu hỏi>", "code": "<yêu cầu sửa code>", "context": "[đường dẫn]",
@@ -80,6 +82,9 @@ def run_command(name: str, arg: str, project: str | None, store, thread: str) ->
             store.append_user_memory(arg[4:].strip())
             return "Đã lưu ghi chú vào user memory (mọi project)."
         return store.read_user_memory() or "User memory đang trống. Dùng `/memory add <ghi chú>`."
+    if name == "schedule":
+        from ...schedules import schedule_reply
+        return schedule_reply(arg)
     if name == "recall":
         from ...memory.store import recall_report
         return recall_report(store, arg)

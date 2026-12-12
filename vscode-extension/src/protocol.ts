@@ -27,7 +27,8 @@ export type HubEvent =
   | { type: "error"; message: string }
   | { type: "dismissed"; text: string }
   | { type: "memory_offer"; id: string; text: string; scope: "user" | "project"; where: string }
-  | { type: "result"; question?: QuestionEvent | null; history?: { role: string; content: string; agent?: string }[]; commands?: object[]; version?: number }
+  | { type: "result"; items?: { id: string; title: string; text: string; at: string }[]; text?: string;
+      question?: QuestionEvent | null; history?: { role: string; content: string; agent?: string }[]; commands?: object[]; version?: number }
   | { type: "done" };
 
 export interface Selection {
