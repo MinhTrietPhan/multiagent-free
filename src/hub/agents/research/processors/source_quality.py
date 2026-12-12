@@ -59,10 +59,6 @@ def is_aggregator(url: str) -> bool:
     return _matches(host_of(url), AGGREGATOR_DOMAINS)
 
 
-def is_approved(url: str) -> bool:
-    return _matches(host_of(url), TRUSTED_DOMAINS)
-
-
 def source_score(url: str) -> float:
     host = host_of(url)
     if is_aggregator(url):

@@ -4,7 +4,7 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from hub import build_hub
 from hub.agents.base import AgentSpec
-from hub.agents.chat.graph import build_chat_graph, parse_handoff
+from hub.agents.chat.graph import build_chat_graph, parse_handoff_block
 from hub.supervisor import make_supervisor
 
 AMBIGUOUS = "cái màn hình đăng nhập hơi xấu, làm lại cho đẹp hơn được không"
@@ -96,13 +96,17 @@ def test_llm_router_can_be_turned_back_on(monkeypatch):
     assert out["next"] == "qa" and out["handoff_targets"] == [] and router.calls == 1
 
 
+def agent_of(reply, targets):
+    return parse_handoff_block(reply, targets)[0]
+
+
 def test_parse_handoff():
     targets = ["code", "qa"]
-    assert parse_handoff('```handoff\n{"agent": "qa"}\n```', targets) == "qa"
-    assert parse_handoff('```handoff {"agent":"code"}```', targets) == "code"
-    assert parse_handoff("```handoff\ncode\n```", targets) == "code"
-    assert parse_handoff('```handoff\n{"agent": "rm -rf"}\n```', targets) == ""
-    assert parse_handoff("không có khối nào", targets) == ""
+    assert agent_of('```handoff\n{"agent": "qa"}\n```', targets) == "qa"
+    assert agent_of('```handoff {"agent":"code"}```', targets) == "code"
+    assert agent_of("```handoff\ncode\n```", targets) == "code"
+    assert agent_of('```handoff\n{"agent": "rm -rf"}\n```', targets) == ""
+    assert agent_of("không có khối nào", targets) == ""
 
 
 def test_research_handoff_carries_a_standalone_task_for_one_turn():

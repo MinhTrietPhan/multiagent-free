@@ -536,12 +536,6 @@ def fetch_article_meta(url: str) -> tuple[str, str, str | None]:
         return text, final_url, published
 
 
-def fetch_article(url: str) -> tuple[str, str]:
-    """Backward-compatible wrapper: text and final URL only."""
-    text, final_url, _published = fetch_article_meta(url)
-    return text, final_url
-
-
 def _fetch_with_browser(url: str, timeout: int = 15) -> tuple[str, str]:
     """Render a public JS page; this is not a CAPTCHA or access-control bypass."""
     try:

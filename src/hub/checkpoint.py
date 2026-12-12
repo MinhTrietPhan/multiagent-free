@@ -67,12 +67,6 @@ def make_checkpointer(path: str | Path | None = None):
     return saver
 
 
-def describe_checkpointer(saver) -> str:
-    if type(saver).__name__ == "SqliteSaver":
-        return f"SQLite ({checkpoint_path()})"
-    return "bộ nhớ tạm (mất khi tắt chương trình)"
-
-
 def has_state(app, config: dict) -> bool:
     """True when the checkpointer already holds this thread's messages (no need to replay history)."""
     try:

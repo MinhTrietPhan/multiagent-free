@@ -99,10 +99,6 @@ _CANCEL = {"0", "q", "huỷ", "hủy", "huy", "thôi", "cancel", "bỏ qua"}
 JOURNAL_MAX = 24
 
 
-class LLMBudgetExceeded(RuntimeError):
-    pass
-
-
 def journal_add(state, *entries: str, update: dict | None = None) -> list[str]:
     """The investigation log with new lines (deduplicated, short, the latest JOURNAL_MAX kept)."""
     current = list((update or {}).get("journal") or state.get("journal") or [])

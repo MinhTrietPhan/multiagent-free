@@ -5,7 +5,6 @@ import pytest
 
 from hub.agents.qa.project import (
     discover_projects,
-    load_project_context,
     resolve_project_root,
     workspace_roots,
 )
@@ -55,23 +54,6 @@ def test_ambiguous_project_prompts_for_selection(tmp_path, monkeypatch):
     assert result == second.resolve()
     assert "nhiều dự án" in ask.call_args.args[0].lower()
     assert first.resolve() != result
-
-
-def test_missing_context_is_optional(tmp_path):
-    context, path = load_project_context(tmp_path)
-    assert context is None
-    assert path is None
-
-
-def test_context_is_loaded_only_from_selected_project(tmp_path):
-    project = make_project(tmp_path, "selected")
-    other = make_project(tmp_path, "other")
-    (other / "PROJECT_CONTEXT_full.md").write_text("wrong project", encoding="utf-8")
-    (project / "PROJECT_CONTEXT_map.md").write_text("selected project", encoding="utf-8")
-
-    context, path = load_project_context(project)
-    assert context == "selected project"
-    assert path == project / "PROJECT_CONTEXT_map.md"
 
 
 def test_parallel_resolution_does_not_interrupt_when_ambiguous(tmp_path, monkeypatch):

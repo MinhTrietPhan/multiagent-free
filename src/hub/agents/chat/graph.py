@@ -158,11 +158,6 @@ def render_handoff_agents(targets: list[str]) -> str:
     return "\n".join(f"- {name}: {HANDOFF_AGENTS.get(name, 'agent ' + name)}" for name in targets)
 
 
-def parse_handoff(reply: str, targets: list[str]) -> str:
-    """The agent named by a ```handoff block, if it is one of the allowed targets."""
-    return parse_handoff_block(reply, targets)[0]
-
-
 def parse_handoff_block(reply: str, targets: list[str]) -> tuple[str, str]:
     """(agent, task) from a ```handoff block; agent is "" unless it is an allowed target."""
     match = _HANDOFF.search(reply or "")

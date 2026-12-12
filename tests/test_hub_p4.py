@@ -102,7 +102,8 @@ def test_history_search_is_accent_insensitive_and_follows_deletes(tmp_path):
     hits = store.search_history("toi uu train_model")
     assert hits and {hit["thread_id"] for hit in hits} == {"t1"}
     assert store.search_history("train_model", exclude_thread="t1") == []
-    store.clear_thread("t1")
+    with store._connect() as db:
+        db.execute("DELETE FROM messages WHERE thread_id=?", ("t1",))
     assert store.search_history("train_model") == []
 
 

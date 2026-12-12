@@ -253,11 +253,10 @@ def test_research_node_uses_handoff_task_history_and_strips_prefixes(monkeypatch
 
 
 def test_chat_handoff_block_can_carry_a_research_task():
-    from hub.agents.chat.graph import parse_handoff, parse_handoff_block
+    from hub.agents.chat.graph import parse_handoff_block
 
     reply = '```handoff\n{"agent": "research", "task": "giá  iPhone 17 Pro"}\n```'
     assert parse_handoff_block(reply, ["research"]) == ("research", "giá iPhone 17 Pro")
-    assert parse_handoff(reply, ["research"]) == "research"
     assert parse_handoff_block(reply, ["code"]) == ("", "")
 
 

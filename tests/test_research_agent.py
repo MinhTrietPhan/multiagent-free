@@ -178,7 +178,7 @@ def test_fetch_article_uses_browser_for_thin_js_page(monkeypatch):
     )
     monkeypatch.setenv("HUB_RESEARCH_BROWSER_FALLBACK", "true")
 
-    text, final_url = fetch_module.fetch_article("https://example.com")
+    text, final_url, _published = fetch_module.fetch_article_meta("https://example.com")
     assert len(text) >= 200
     assert final_url.endswith("/article")
 

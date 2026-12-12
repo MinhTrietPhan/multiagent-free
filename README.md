@@ -19,7 +19,7 @@ Thêm: `/review` (thay đổi chưa commit hoặc `/review pr <số>` trên GitH
 
 Cài đặt từ đầu (clone, Python, `.env`, extension VS Code): xem [Cài đặt](#cài-đặt); dùng nhanh: [Bắt đầu sử dụng](#bắt-đầu-sử-dụng).
 
-Dự án được tối ưu cho **Gemini API miễn phí**: ít request, ít token, và **không gửi dữ liệu nhạy cảm** lên Google. Xem [Gemini free tier: tiết kiệm và bảo mật](#gemini-free-tier-tiết-kiệm-và-bảo-mật) và [docs/OPTIMIZATION_PROPOSAL.md](docs/OPTIMIZATION_PROPOSAL.md).
+Dự án được tối ưu cho **Gemini API miễn phí**: ít request, ít token, và **không gửi dữ liệu nhạy cảm** lên Google. Xem [Gemini free tier: tiết kiệm và bảo mật](#gemini-free-tier-tiết-kiệm-và-bảo-mật).
 
 ## Architecture
 
@@ -410,6 +410,15 @@ repo-context <project-path>
 
 ## Telegram Bot
 
+Bot chạy trên chính máy bạn bằng long polling: không cần IP public, webhook hay VPS, nhưng máy phải bật, có mạng và
+đang chạy `hub-telegram`. Lịch sử Telegram dùng thread riêng (không lẫn với CLI) trong cùng `HUB_DATA_DIR`.
+
+**Tạo bot** (một lần):
+
+1. Trong Telegram, nhắn cho `@BotFather`, gõ `/newbot`, làm theo hướng dẫn rồi chép **token** của bot.
+2. Lấy **user id dạng số** của bạn, ví dụ bằng `@userinfobot`.
+3. Không gửi token cho ai. Lỡ lộ thì thu hồi trong BotFather và tạo token mới.
+
 Cài extra `telegram`, rồi cấu hình trong `.env` (không commit `.env`):
 
 ```dotenv
@@ -421,6 +430,8 @@ HUB_TELEGRAM_ALLOWED_USER_ID=<user id số của bạn>   # chỉ tài khoản n
 conda activate agent-hub
 hub-telegram
 ```
+
+`HUB_TELEGRAM_ALLOWED_USER_ID` là bắt buộc: thiếu thì bot không chạy, và mọi tài khoản khác đều bị từ chối. Giữ terminal mở khi dùng bot, dừng bằng `Ctrl+C`.
 
 Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <từ khoá>`, `/review`, `/undo`, `/doctor`, `/doc` và một lệnh cho mỗi agent (`/qa`, `/search`, `/context`, `/research`, `/code`, `/git`, `/run`, `/data`, `/browse`).
 

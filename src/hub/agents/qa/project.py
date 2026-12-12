@@ -413,24 +413,3 @@ def resolve_project(state: dict, question: str, *, allow_interrupt: bool = True)
 def resolve_project_root(state: dict, question: str, *, allow_interrupt: bool = True) -> Path:
     """Resolve explicit path/name first, then remembered project, then unique workspace match."""
     return resolve_project(state, question, allow_interrupt=allow_interrupt)[0]
-
-
-def load_project_context(project_root: str | Path) -> tuple[str | None, Path | None]:
-    """Load the newest context file directly inside the selected project root only.
-
-    No longer called automatically by QA (which builds an on-the-fly index instead).
-    Kept for callers that deliberately want a PROJECT_CONTEXT*.md file.
-    """
-    root = Path(project_root).resolve()
-    try:
-        files = sorted(
-            (p for p in root.glob("PROJECT_CONTEXT*.md") if p.is_file()),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
-    except OSError:
-        files = []
-    if not files:
-        return None, None
-    path = files[0]
-    return path.read_text(encoding="utf-8", errors="ignore"), path

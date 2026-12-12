@@ -127,14 +127,6 @@ class MemoryStore:
             rows = db.execute("SELECT role, content, agent FROM (SELECT id, role, content, agent FROM messages WHERE thread_id=? ORDER BY id DESC LIMIT ?) ORDER BY id", (thread_id, limit)).fetchall()
         return [{"role": r[0], "content": r[1], "agent": r[2]} for r in rows]
 
-    def clear_thread(self, thread_id: str):
-        with self._connect() as db:
-            db.execute("DELETE FROM messages WHERE thread_id=?", (thread_id,))
-
-    def list_threads(self, limit: int = 20) -> list[tuple[str, str, int]]:
-        with self._connect() as db:
-            return db.execute("SELECT thread_id, MAX(created_at), COUNT(*) FROM messages GROUP BY thread_id ORDER BY MAX(id) DESC LIMIT ?", (limit,)).fetchall()
-
     def read_user_memory(self) -> str:
         return self.user_memory_path.read_text(encoding="utf-8") if self.user_memory_path.exists() else ""
 
