@@ -41,7 +41,11 @@ def mode() -> str:
     if value in {"0", "false", "no", "off"}:
         return "off"
     if value == "auto":
-        return "local" if importlib.util.find_spec("faster_whisper") else "gemini"
+        try:
+            installed = importlib.util.find_spec("faster_whisper") is not None
+        except (ImportError, ValueError):
+            installed = False
+        return "local" if installed else "gemini"
     return value if value in {"local", "gemini"} else "gemini"
 
 

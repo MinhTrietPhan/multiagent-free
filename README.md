@@ -1,15 +1,21 @@
 # Agent Hub
 
-Agent Hub là nền tảng multi-agent chạy local bằng Python, LangGraph và Gemini. Giao diện gồm CLI, Telegram Bot và extension VS Code. Dự án có Chat, Context, QA, Search, Research và Code Agent, cùng Supervisor, Orchestrator, memory, skills, tool registry và MCP bridge.
+Agent Hub là nền tảng multi-agent chạy local bằng Python và LangGraph, mặc định dùng Gemini (thêm được Groq, OpenRouter hoặc Ollama chạy trên máy). Giao diện gồm CLI, Telegram Bot (nhận cả tin nhắn thoại), extension VS Code và MCP server. Dự án có 10 agent, cùng Supervisor, Orchestrator, memory, skills, tool registry và MCP bridge.
 
-| Agent | Chức năng | Model |
+| Agent | Chức năng | Request |
 |---|---|---|
-| `qa` | Hỏi đáp, phân tích kiến trúc/source code | Gemini |
-| `search` | Tìm kiếm read-only trong source dự án | Python |
-| `context` | Tạo/cập nhật Project Context | Python |
-| `research` | Trả lời câu hỏi bằng web (so sánh, giá, cách làm, tài liệu), tổng hợp tin, kiểm chứng: tìm, đọc, ghi chú, đi theo link, tìm tiếp phần còn thiếu, trả lời có trích dẫn | Gemini (tin tức 1, câu hỏi 3–4 request; `deep` ≤6) + Python |
-| `code` | Đọc, sửa và tạo source code trong dự án (Python, JS/TS, Go, Rust, C#…); xin phê duyệt trước khi ghi file; tự chạy kiểm tra của dự án; tra docs trên web khi cần | Gemini (thường 1–2 request/tác vụ) + Python |
-| `git` | Trạng thái, diff, tạo nhánh, commit (Gemini viết message), push, mở PR qua GitHub CLI; mọi lệnh ghi đều hỏi trước | Python (commit/PR không có message: 1 request) |
+| `chat` | Trò chuyện, kiến thức chung, code mẫu; câu mơ hồ thì tự chuyển cho agent phù hợp | 1 |
+| `qa` | Hỏi đáp, phân tích kiến trúc/source code của dự án | 1+ |
+| `search` | Tìm trong code: khớp nguyên văn, rồi tìm theo nghĩa (hiểu cả tiếng Việt) | 0 |
+| `context` | Tạo/cập nhật Project Context | 0 |
+| `research` | Trả lời câu hỏi bằng web (so sánh, giá, cách làm, tài liệu, Stack Overflow), tổng hợp tin, kiểm chứng; trả lời có trích dẫn | tin tức 1, câu hỏi 3–4, `deep` ≤6 |
+| `code` | Đọc, sửa và tạo code (Python, JS/TS, Go, Rust, C#…); duyệt diff trước khi ghi; tự kiểm tra và tự sửa lỗi; `/code plan` cho việc nhiều bước trên nhánh riêng | thường 1–2 mỗi bước |
+| `git` | Trạng thái, diff, tạo nhánh, commit, push, mở PR, merge; mọi lệnh ghi đều hỏi trước | 0 (commit/PR không có message: 1) |
+| `run` | Chạy test, build, cài thư viện, chạy chương trình và cho xem output; cài đặt/lệnh lạ hỏi trước | 0 |
+| `data` | Phân tích CSV/TSV/JSON/Excel: tổng quan cột, tổng/trung bình/đếm theo nhóm, lọc, top, biểu đồ | 0 (câu có điều kiện: 1) |
+| `browse` | Mở trang web hoặc web app ở localhost: lỗi console, request hỏng, ảnh chụp, khổ điện thoại, bấm thử | 0 (có câu hỏi: 1) |
+
+Thêm: `/review` (thay đổi chưa commit hoặc `/review pr <số>` trên GitHub), `/doc` (PDF/DOCX/ảnh), `/undo`, `/doctor`, `/usage`, `/privacy`, `/schedule`.
 
 Dự án được tối ưu cho **Gemini API miễn phí**: ít request, ít token, và **không gửi dữ liệu nhạy cảm** lên Google. Xem [Gemini free tier: tiết kiệm và bảo mật](#gemini-free-tier-tiết-kiệm-và-bảo-mật) và [docs/OPTIMIZATION_PROPOSAL.md](docs/OPTIMIZATION_PROPOSAL.md).
 
@@ -18,11 +24,15 @@ Dự án được tối ưu cho **Gemini API miễn phí**: ít request, ít tok
 ```text
 CLI / Telegram Bot / VS Code
   -> Supervisor (luật từ khoá bằng Python trước; LLM chỉ khi câu mơ hồ, có kèm lịch sử gần đây)
-      -> Chat / QA / Search / Context / Research / Code / Git / Run
+      -> Chat / QA / Search / Context / Research / Code / Git / Run / Data / Browse
       -> Orchestrator (chỉ phối hợp các agent parallel-safe)
 
-Mọi request Gemini -> LLM Gateway (model_router.py)
-  redact (privacy.py) -> cache -> rate limit -> gọi/failover -> ledger + egress log -> khôi phục placeholder
+Mọi request LLM -> LLM Gateway (model_router.py)
+  redact (privacy.py) -> cache -> rate limit -> gọi/failover (Gemini, Groq, OpenRouter, Ollama) -> ledger + egress log
+  -> khôi phục placeholder
+
+Tìm code (code_search.py, trên máy, 0 request): chunk theo hàm/class -> tách từ trong tên -> Việt->Anh, đồng nghĩa
+  -> BM25 (+ embedding Ollama nếu bật); dùng cho /search, QA, MCP và Code Agent
 
 Research Agent
   -> Planner (Python cho tin tức ngắn; Gemini cho câu hỏi/kiểm chứng/câu hỏi tiếp: câu hỏi độc lập, truy vấn, từ khoá 2 thứ tiếng)
@@ -38,6 +48,8 @@ Code Agent (LangGraph subgraph)
         -> propose (vòng gọi tool: read/grep/glob/ls/outline/run_tests; rồi edits / remaining / question) -> validate
         -> approval (human) -> execute (apply + checks + Python review) -> report (+ lưu công thức)
               ^---- repair loop (context gọn) ----|      ^---- next round / ask user ----|
+  /code plan: plan_make (1 request) -> plan_approval (human, 1 lần) -> nhánh hub/<việc>
+        -> mỗi bước chạy lại luồng trên (tự duyệt trên nhánh) -> commit -> bước kế -> plan_done
 ```
 
 Research Agent và Code Agent đều là agent độc lập, `parallel_safe=False`. Mọi vòng lặp tìm kiếm/chọn/tải/xếp hạng/khám phá code là Python deterministic với ngân sách cứng; Gemini chỉ được gọi ở các bước cần suy luận.
@@ -64,6 +76,10 @@ Các extra (cài thêm khi cần):
 | `dev` | `pytest` |
 | `tokens` | Đếm token chính xác (`tiktoken`); mặc định ước lượng chars/4 |
 | `mcp` | Chạy Agent Hub làm MCP server `hub-mcp` (`mcp`). Dùng tool của MCP server khác thì **không** cần gói này |
+| `research-browser` | `/browse` và đọc trang cần JavaScript trong Research (`playwright`). Sau khi cài, chạy thêm `playwright install chromium` |
+| `voice` | Chuyển tin nhắn thoại Telegram thành chữ ngay trên máy (`faster-whisper`, 0 request). Không cài thì dùng Gemini |
+
+Không cần extra: `/data` (đọc CSV/Excel bằng thư viện chuẩn), `/run`, tìm code theo nghĩa. `/git pr` và `/review pr` cần [GitHub CLI](https://cli.github.com) (`gh auth login`).
 
 Điền `GOOGLE_API_KEY` trong `.env` nếu dùng QA, Supervisor hoặc Code Agent. Research Agent dùng Gemini cho planner/summarizer; đặt `HUB_RESEARCH_LLM=false` để chạy hoàn toàn bằng Python mà không cần API key.
 
@@ -125,6 +141,13 @@ hub
 /search ModelRouter
 /context full cho .
 /code trong dự án "D:\path\to\project" thêm hàm ... vào src/utils.py
+/code plan thêm đăng nhập và phân quyền
+/code tiếp
+/git commit push
+/run test
+/data D:\so-lieu\ban-hang.xlsx | tổng doanh thu theo tháng, vẽ biểu đồ
+/browse localhost:5173 mobile
+/review pr 12
 /usage
 /privacy
 /recall train_model
@@ -137,7 +160,7 @@ hub
 /help
 ```
 
-Các lệnh `/chat`, `/qa`, `/search`, `/context`, `/research`, `/code` gọi agent trực tiếp, không qua bước định tuyến. Câu không có prefix được Python định tuyến theo từ khoá (tắt bằng `HUB_KEYWORD_ROUTER=false`). Câu mơ hồ vào thẳng Chat, không tốn request điều phối:
+Các lệnh `/chat`, `/qa`, `/search`, `/context`, `/research`, `/code`, `/git`, `/run`, `/data`, `/browse` gọi agent trực tiếp, không qua bước định tuyến. Câu không có prefix được Python định tuyến theo từ khoá (tắt bằng `HUB_KEYWORD_ROUTER=false`). Câu mơ hồ vào thẳng Chat, không tốn request điều phối:
 - Chat trả lời được (trò chuyện, kiến thức chung, code mẫu) thì trả lời luôn: tổng **1 request**.
 - Cần đọc/sửa dự án hoặc tra web: Chat chỉ trả về khối `handoff`, hub chuyển nguyên tin nhắn cho QA/Code/Research. Tổng 2 request, nhưng người quyết định đã thấy lịch sử hội thoại. Mỗi lượt chuyển tối đa một lần.
 - Gõ `/chat` thì Chat không chuyển việc.
@@ -156,7 +179,7 @@ Các lệnh khác trong CLI:
   Log chỉ nằm trên máy (`usage.sqlite3`), tắt bằng `HUB_TURN_LOG=false`.
 - `/privacy`: những gì đã gửi lên Gemini gần đây.
 - `/recall <từ khoá>`: tìm trong hội thoại cũ bằng SQLite FTS5, không dấu, không gọi LLM.
-- `/review [đường dẫn]`: review các thay đổi chưa commit của project đang chọn (1 request). Xem [Tiện ích](#tiện-ích).
+- `/review [đường dẫn]`: review các thay đổi chưa commit của project đang chọn (1 request). `/review pr <số> [gửi]`: review một pull request GitHub, `gửi` để đăng góp ý lên PR. Xem [Tiện ích](#tiện-ích).
 - `/undo`, `/undo list`, `/undo <id>`, `/undo yes <id>`: xem hoặc hoàn tác một lần sửa code của `/code` (0 request).
 - `/doc <đường dẫn> | <câu hỏi>`: hỏi một file PDF/DOCX/văn bản/code hoặc ảnh; bỏ câu hỏi để tóm tắt (1 request).
 - **Ảnh trong terminal** (Gemini đọc ảnh trực tiếp, không cần model khác):
@@ -279,7 +302,7 @@ Rồi trong VS Code Settings (JSON) đặt Python đã cài agent-hub và thư m
 |---|---|---|
 | `research(query, deep=false)` | Research có nguồn: trả lời câu hỏi, tổng hợp tin, kiểm chứng | 1–4 (`deep` ≤6) |
 | `ask_project(question, project_path)` | Hỏi về code của một dự án (QA Agent) | 1 |
-| `search_code(query, project_path, max_results=30)` | Tìm hàm/class/chuỗi trong dự án | 0 |
+| `search_code(query, project_path, max_results=30)` | Tìm trong dự án: khớp nguyên văn, rồi code liên quan theo nghĩa (hiểu tiếng Việt) | 0 |
 | `project_context(project_path, mode="map")` | Bản đồ dự án `map`/`balanced`/`full`, trả về dạng chữ (không ghi file) | 0 |
 | `ask_document(path, question="")` | Hỏi file PDF/DOCX/văn bản/code hoặc ảnh | 1 |
 | `review_changes(project_path)` | Review thay đổi chưa commit | 1 |
@@ -523,6 +546,7 @@ src/hub/agents/code/
 ├── settings.py    # đọc/ghi/validate cấu hình, lệnh /code config
 ├── security.py    # chính sách đường dẫn, secret và allowlist lệnh
 ├── newproject.py  # nhận diện yêu cầu tạo dự án mới, chọn thư mục
+├── plan.py        # /code plan: kế hoạch nhiều bước, lưu tiến độ, nhánh hub/…, commit mỗi bước
 ├── commands.py    # phân loại lệnh (tự chạy / hỏi / chặn), chạy thử có giới hạn
 ├── checks.py      # kiểm tra tự động cho JS/TS, Go, Rust, C# và nhận lỗi có từ trước
 ├── autofix.py     # ruff/eslint --fix trước khi gọi Gemini, nhận ra lần sửa không tiến triển
@@ -531,6 +555,20 @@ src/hub/agents/code/
 ├── tools.py       # context, patch, diff, backup, git (chỉ đọc), kiểm tra
 ├── prompts.py     # prompt và schema cho Gemini
 └── report.py      # prompt duyệt, trang diff, báo cáo cuối
+```
+
+Các module khác:
+
+```text
+src/hub/
+├── supervisor.py, orchestrator.py, graph.py, registry.py   # định tuyến và ghép các agent
+├── model_router.py, providers.py, llm.py                   # gateway LLM, Gemini + Groq/OpenRouter/Ollama
+├── privacy.py, usage.py                                     # che dữ liệu, ledger, egress log, giới hạn
+├── code_search.py                                           # tìm code theo nghĩa (BM25 + embedding tuỳ chọn)
+├── review.py, pr_review.py, review_store.py                 # /review, /review pr, góp ý cho /code sửa theo review
+├── voice.py, images.py, documents.py                        # tin nhắn thoại, ảnh, PDF/DOCX
+├── agents/  chat, qa, search, context, research, code, git, run, data, browse
+└── interfaces/  telegram, vscode                            # (CLI: cli.py, MCP: mcp_server.py)
 ```
 
 `approval`, `ask` và `commands` là các node riêng, không gọi LLM: LangGraph chạy lại cả node bị gián đoạn khi resume, nên cách này đảm bảo patch bạn đã duyệt chính là patch được áp dụng.
@@ -735,7 +773,8 @@ HUB_PROJECT_SCAN_DEPTH=4
   - Chào hỏi, hỏi hub làm được gì, kiến thức lập trình chung và nhờ viết code mẫu (không nhắc dự án, file hay tên hàm cụ thể) đi tới **Chat Agent**; câu không rõ loại cũng mặc định về Chat.
 - **Chat Agent:** trợ lý chung, 1 request, không đọc dự án và không sửa file. Dùng lịch sử hội thoại đã nén (chung với QA) và file/đoạn đang chọn nếu giao diện gửi kèm; khi cần đọc dự án, tra web hay ghi file thì gợi ý `/qa`, `/research`, `/code`.
 - **Orchestrator:** chạy các subagent độc lập song song và tổng hợp kết quả.
-- **ModelRouter (LLM Gateway):** preferred model theo agent, Gemini fallback pool, che dữ liệu, cache, rate limit, usage ledger và egress log.
+- **ModelRouter (LLM Gateway):** preferred model theo agent, pool dự phòng nhiều nhà cung cấp (Gemini, Groq, OpenRouter, Ollama; ảnh và âm thanh chỉ tới model đọc được), che dữ liệu, cache, rate limit, usage ledger và egress log.
+- **Code search:** chỉ mục trong RAM theo từng project, chỉ đọc lại file đã đổi; xem [tìm code theo nghĩa](#qa--search--code-chọn-project).
 - **Checkpoint:** `SqliteSaver` trong `<HUB_DATA_DIR>/checkpoints.sqlite3` (`HUB_CHECKPOINT=sqlite|memory`). Mỗi thread chỉ giữ checkpoint mới nhất sau mỗi lượt; `/reset` xoá checkpoint của thread cũ, lịch sử đọc được vẫn nằm trong MemoryStore.
 - **Progress:** `hub.progress.report()` từ agent và `detail()` từ gateway; CLI hiện spinner, Telegram sửa tin nhắn trạng thái.
 - **MemoryStore:** SQLite conversation history có chỉ mục FTS5 (không dấu; dùng LIKE nếu SQLite không có FTS5), cùng user/project Markdown memory.

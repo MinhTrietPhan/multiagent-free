@@ -111,16 +111,16 @@ _COUNTS_JS = """() => ({
 
 def open_page(url: str, clicks: list[str] = (), mobile: bool = False, timeout: int = 20,
               screenshot: bool = True) -> PageReport:
-    try:
+    url = normalize(url)
+    local = is_local(url)
+    if clicks and not local:
+        raise BrowseError("Chỉ bấm thử trên web app chạy ở máy (localhost); trang công khai chỉ được xem.")
+    check_url(url)
+    try:                                       # after the checks: a refused URL is refused even without Playwright
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
         raise BrowseError("Chưa cài Playwright: pip install -e \".[research-browser]\" rồi playwright install chromium") \
             from exc
-    url = normalize(url)
-    check_url(url)
-    local = is_local(url)
-    if clicks and not local:
-        raise BrowseError("Chỉ bấm thử trên web app chạy ở máy (localhost); trang công khai chỉ được xem.")
     report = PageReport(url=url)
     started = time.monotonic()
     with sync_playwright() as playwright:
