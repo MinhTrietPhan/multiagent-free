@@ -21,7 +21,8 @@ export class Backend implements vscode.Disposable {
     const roots = [...folders, ...(config.get<string[]>("extraWorkspaceRoots") ?? [])];
     const cwd = config.get<string>("hubDir") || folders[0] || process.cwd();
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONUTF8: "1", NO_COLOR: "1", HUB_SPINNER: "false" };
-    if (roots.length) env.HUB_WORKSPACE_ROOTS = roots.join(";");
+    // The backend remembers these folders (shared with CLI/Telegram) on top of HUB_WORKSPACE_ROOTS from .env
+    if (roots.length) env.HUB_VSCODE_FOLDERS = roots.join(";");
 
     this.log.appendLine(`[agent-hub] ${python} -m hub.interfaces.vscode.server (cwd ${cwd})`);
     const proc = spawn(python, ["-m", "hub.interfaces.vscode.server"], { cwd, env, windowsHide: true });

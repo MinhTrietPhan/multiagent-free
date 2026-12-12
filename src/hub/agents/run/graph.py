@@ -15,7 +15,7 @@ from langgraph.types import interrupt
 
 from ...progress import report as progress
 from ..code import commands as cmd
-from ..code.security import in_workspace
+from ...workspace import confirm as confirm_workspace
 from ..code.settings import load_settings
 from ..qa.project import resolve_project_root
 from . import plan as rp
@@ -84,8 +84,9 @@ def build_run_graph(checkpointer=None, settings_loader=load_settings):
         except (InterruptedError, FileNotFoundError, OSError) as exc:
             return finish(str(exc) or "Không xác định được project.")
         root = Path(root).resolve()
-        if not in_workspace(root):
-            return finish(f"{root} nằm ngoài HUB_WORKSPACE_ROOTS; /run chỉ chạy lệnh trong project thuộc workspace.")
+        ok, note = confirm_workspace(root, ask=interrupt)      # a new folder: ask once, then remembered
+        if not ok:
+            return finish(note)
         lines, asked = rp.expand(request, root)
         if not lines and asked == "unclear":
             return finish("Không hiểu đây là lệnh nào. Gõ đúng lệnh cần chạy, vd `/run pytest -x`, `/run npm run build`, "

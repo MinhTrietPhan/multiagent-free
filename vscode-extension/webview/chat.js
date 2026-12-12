@@ -169,6 +169,8 @@ function questionMessage(q) {
     html = `<div class="q-title">🔌 Agent muốn dùng tool MCP</div>${md.render(toolCalls(q.text))}`;
   } else if (q.kind === "agent_question") {
     html = `<div class="q-title">Code Agent hỏi bạn</div>${md.render(q.text.replace(/^CODE AGENT hỏi bạn[^\n]*\n?/, ""))}`;
+  } else if (q.kind === "folder") {
+    html = `<div class="q-title">🔐 Cho phép thư mục mới</div>${md.render(q.text.replace(/^🔐 Cho phép Agent Hub làm việc trong thư mục/, "Cho phép Agent Hub làm việc trong thư mục"))}`;
   } else if (q.kind === "plan") {
     html = `<div class="q-title">📋 Kế hoạch của Code Agent</div>${md.render(q.text.replace(/^📋 KẾ HOẠCH[^\n]*\n?/, ""))}`;
   } else {
@@ -184,6 +186,9 @@ function questionMessage(q) {
   } else if (q.kind === "command") {
     row.appendChild(button("▶ Cho phép", () => answer("y"), "primary"));
     row.appendChild(button("Bỏ qua", () => answer("n")));
+  } else if (q.kind === "folder") {
+    row.appendChild(button("✓ Cho phép", () => answer("y"), "primary"));
+    row.appendChild(button("✕ Không", () => answer("n")));
   } else if (q.kind === "tool") {
     row.appendChild(button("▶ Cho phép", () => answer("y"), "primary"));
     row.appendChild(button("✓ Luôn cho phép", () => answer("a")));

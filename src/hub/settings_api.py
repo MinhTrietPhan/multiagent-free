@@ -55,7 +55,8 @@ ENV_FIELDS: list[tuple[str, str, str, str, str]] = [
     ("HUB_LLM_ROUTER", "Tốn 1 request LLM để điều phối câu mơ hồ (tắt: Chat trả lời hoặc tự chuyển việc)", "bool",
      "model", ""),
     ("HUB_WORKSPACE_ROOTS", "Workspace (CLI/Telegram)", "list", "workspace",
-     "Thư mục agent được làm việc, cách nhau bằng ; — VS Code dùng các folder đang mở"),
+     "Không bắt buộc: khai sẵn thư mục (cách nhau bằng ;). Thư mục mới được hỏi một lần khi bạn nhắc tới, "
+     "folder mở trong VS Code được tự nhớ"),
     ("HUB_PROJECT_SCAN_DEPTH", "Độ sâu tìm dự án", "int", "workspace", "Mặc định 4"),
     ("HUB_CHECKPOINT", "Lưu câu hỏi đang chờ", "select:sqlite|memory", "workspace", "sqlite = còn sau khi khởi động lại"),
     ("HUB_REDACT", "Che dữ liệu nhạy cảm trước khi gửi", "bool", "privacy", "Không nên tắt"),

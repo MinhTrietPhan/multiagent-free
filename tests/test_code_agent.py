@@ -433,8 +433,18 @@ def test_project_outside_workspace_is_refused(project, tmp_path, monkeypatch):
     elsewhere.mkdir()
     monkeypatch.setenv("HUB_WORKSPACE_ROOTS", str(elsewhere))
     llm = FakeLLM([proposal(ADD_SUB)])
-    reply, _ = run(make_app(llm, tmp_path), f"thêm sub trong {project}", [])
-    assert llm.calls == 0 and "HUB_WORKSPACE_ROOTS" in reply
+    reply, _ = run(make_app(llm, tmp_path), f"thêm sub trong {project}", ["n"])      # asked once: refused
+    assert llm.calls == 0 and "chưa cho phép" in reply
+
+
+def test_new_folder_allowed_once_is_remembered(project, tmp_path, monkeypatch):
+    from hub.agents.code.security import in_workspace
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setenv("HUB_WORKSPACE_ROOTS", str(elsewhere))
+    reply, said = run(make_app(FakeLLM([proposal(ADD_SUB)]), tmp_path), f"thêm sub trong {project}", ["y", "y"])
+    assert said[0].startswith("🔐 Cho phép") and in_workspace(project)
+    assert "nằm ngoài" not in reply
 
 
 def test_two_requests_same_thread_do_not_share_run_state(project, tmp_path):

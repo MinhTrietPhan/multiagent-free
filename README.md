@@ -15,7 +15,7 @@ Agent Hub là nền tảng multi-agent chạy local bằng Python và LangGraph,
 | `data` | Phân tích CSV/TSV/JSON/Excel: tổng quan cột, tổng/trung bình/đếm theo nhóm, lọc, top, biểu đồ | 0 (câu có điều kiện: 1) |
 | `browse` | Mở trang web hoặc web app ở localhost: lỗi console, request hỏng, ảnh chụp, khổ điện thoại, bấm thử | 0 (có câu hỏi: 1) |
 
-Thêm: `/review` (thay đổi chưa commit hoặc `/review pr <số>` trên GitHub), `/doc` (PDF/DOCX/ảnh), `/undo`, `/doctor`, `/usage`, `/privacy`, `/schedule`.
+Thêm: `/review` (thay đổi chưa commit hoặc `/review pr <số>` trên GitHub), `/doc` (PDF/DOCX/ảnh), `/undo`, `/doctor`, `/usage`, `/privacy`, `/allow` (thư mục agent được làm việc), `/schedule`.
 
 Dự án được tối ưu cho **Gemini API miễn phí**: ít request, ít token, và **không gửi dữ liệu nhạy cảm** lên Google. Xem [Gemini free tier: tiết kiệm và bảo mật](#gemini-free-tier-tiết-kiệm-và-bảo-mật) và [docs/OPTIMIZATION_PROPOSAL.md](docs/OPTIMIZATION_PROPOSAL.md).
 
@@ -150,6 +150,7 @@ hub
 /review pr 12
 /usage
 /privacy
+/allow
 /recall train_model
 /review
 /undo
@@ -292,7 +293,7 @@ Rồi trong VS Code Settings (JSON) đặt Python đã cài agent-hub và thư m
   - Lệnh và cấu hình JSON để dùng chính Agent Hub làm MCP server.
 - **Lượng dùng & kiểm tra**: `/usage`, `/privacy`, `/doctor`.
 
-**Cách hoạt động**: extension chạy `python -m hub.interfaces.vscode.server` (`hub-serve`), nói chuyện bằng JSON lines qua stdin/stdout. Workspace folder đang mở được đặt làm `HUB_WORKSPACE_ROOTS`, nên Code Agent chỉ sửa trong các thư mục đó (thêm thư mục khác bằng `agentHub.extraWorkspaceRoots`). Mọi request Gemini vẫn đi qua gateway như CLI. VS Code chỉ dùng chế độ duyệt: nếu Code Agent đang ở `approval_mode=auto`, backend từ chối thay vì sửa file mà không cho xem diff.
+**Cách hoạt động**: extension chạy `python -m hub.interfaces.vscode.server` (`hub-serve`), nói chuyện bằng JSON lines qua stdin/stdout. Workspace folder đang mở (và `agentHub.extraWorkspaceRoots`) được hub tự nhớ là thư mục được phép, cộng với `HUB_WORKSPACE_ROOTS` trong `.env`; CLI và Telegram cũng dùng được các thư mục này. Mọi request Gemini vẫn đi qua gateway như CLI. VS Code chỉ dùng chế độ duyệt: nếu Code Agent đang ở `approval_mode=auto`, backend từ chối thay vì sửa file mà không cho xem diff.
 
 ## MCP server: dùng Agent Hub từ Claude Code, Claude Desktop, Cursor…
 
@@ -307,7 +308,7 @@ Rồi trong VS Code Settings (JSON) đặt Python đã cài agent-hub và thư m
 | `ask_document(path, question="")` | Hỏi file PDF/DOCX/văn bản/code hoặc ảnh | 1 |
 | `review_changes(project_path)` | Review thay đổi chưa commit | 1 |
 
-- `project_path` phải là đường dẫn tuyệt đối nằm trong `HUB_WORKSPACE_ROOTS`; file bí mật và `.hubignore` không bao giờ được đọc.
+- `project_path` phải là đường dẫn tuyệt đối nằm trong một thư mục được phép (`HUB_WORKSPACE_ROOTS` hoặc đã cho phép bằng `/allow`; client MCP không tự cấp quyền được); file bí mật và `.hubignore` không bao giờ được đọc.
 - **Không** có tool nào ghi vào dự án. Code Agent không được đưa ra MCP vì nó cần bước duyệt patch của con người.
 - Mỗi lần gọi chạy trong thread riêng trong bộ nhớ. Nếu agent cần hỏi lại (ví dụ chọn dự án), câu hỏi được trả về dạng chữ để bạn gọi lại rõ hơn.
 
@@ -362,7 +363,7 @@ Code Agent thao tác trực tiếp trên source code của một dự án theo y
 /code trong dự án "D:\Do_An\MyProject" thêm một model CNN1D gồm 4 convolutional blocks, BatchNorm, ReLU, MaxPool. Giữ nguyên các model hiện tại.
 ```
 
-1. **Xác định project.** Dùng đường dẫn trong yêu cầu, hoặc project đang chọn trong thread. Project phải nằm trong `HUB_WORKSPACE_ROOTS` (trừ dự án mới, xem [Tạo dự án mới](#tạo-dự-án-mới)). Nếu `<project>/.hub/skills/` có **công thức đã học** từ một tác vụ tương tự, các file trong công thức đó được nạp sẵn.
+1. **Xác định project.** Dùng đường dẫn trong yêu cầu, hoặc project đang chọn trong thread. Project phải nằm trong thư mục được phép; thư mục mới thì agent hỏi một lần rồi nhớ (trừ dự án mới, xem [Tạo dự án mới](#tạo-dự-án-mới)). Nếu `<project>/.hub/skills/` có **công thức đã học** từ một tác vụ tương tự, các file trong công thức đó được nạp sẵn.
 2. **Khám phá bằng Python, không tốn lần gọi Gemini nào.**
    - Dựng import graph và chỉ mục symbol, rồi chọn file liên quan: file được nêu tên, file import nó hoặc được nó import, và nơi đăng ký/factory dùng symbol đó. Mỗi file kèm lý do được chọn.
    - File dài được **cắt theo AST**: giữ import, thân đầy đủ của hàm/class liên quan, và chỉ chữ ký của phần còn lại. Đoạn giữa file không còn bị mất.
@@ -723,8 +724,16 @@ HUB_RESEARCH_DEBUG=false
 
 ## QA / Search / Code: chọn project
 
-- QA, Search và Code chỉ tìm hoặc thao tác project bên trong `HUB_WORKSPACE_ROOTS`; không quét toàn bộ ổ đĩa.
-- Khai báo nhiều workspace bằng dấu `;`, ví dụ trong `.env`:
+- Agent chỉ đọc và sửa trong các **thư mục được phép**, không quét toàn bộ ổ đĩa. Không cần khai báo tay:
+  - **Hỏi một lần:** nhắc tới một thư mục mới (vd `/code trong D:\Do_An\web sửa lỗi đăng nhập`), agent hỏi
+    "🔐 Cho phép Agent Hub làm việc trong thư mục …?" (có nút trên Telegram/VS Code). Chọn có thì hub nhớ luôn, dùng chung
+    cho CLI, Telegram, VS Code và MCP.
+  - **Folder mở trong VS Code** được tự nhớ.
+  - Dự án do `/code` tạo cũng được nhớ.
+  - Không bao giờ nhận gốc ổ đĩa, thư mục người dùng hay thư mục hệ thống (quá rộng); hãy chọn thư mục của một dự án.
+- `/allow` xem danh sách, `/allow <thư mục>` cho phép trước, `/allow bỏ <số>` bỏ một thư mục (file không bị đụng tới).
+  Trong VS Code: Cài đặt → "Thư mục đã cho phép".
+- Vẫn có thể khai sẵn trong `.env` (tuỳ chọn), cách nhau bằng dấu `;`:
 
 ```dotenv
 HUB_WORKSPACE_ROOTS=D:\Trietdeptrai;D:\Projects

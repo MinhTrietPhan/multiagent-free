@@ -1,3 +1,4 @@
+from pathlib import Path
 """/run: commands run in the project folder with the Code Agent's tiers, 0 Gemini requests."""
 
 import pytest
@@ -111,8 +112,15 @@ def test_outside_the_workspace_is_refused(tmp_path, monkeypatch):
     monkeypatch.setenv("HUB_DATA_DIR", str(tmp_path / "data"))
     (tmp_path / "ws").mkdir()
     (tmp_path / "other").mkdir()
-    reply, _ = run(tmp_path / "other", "test")
-    assert "ngoài HUB_WORKSPACE_ROOTS" in reply
+    reply, asked = run(tmp_path / "other", "test", ["n"])              # a new folder: asked once
+    assert asked[0].startswith("🔐 Cho phép") and "chưa cho phép" in reply
+
+
+def test_too_broad_folder_is_never_offered(tmp_path, monkeypatch):
+    from hub.workspace import confirm, too_broad
+    assert too_broad(Path(tmp_path.anchor)) and too_broad(Path.home())
+    ok, note = confirm(Path.home(), ask=lambda _: "y")
+    assert not ok and "người dùng" in note
 
 
 @pytest.mark.parametrize("text, routed", [

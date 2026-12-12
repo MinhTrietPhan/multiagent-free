@@ -419,7 +419,8 @@ def help_text() -> str:
               '/data <file csv/xlsx/json> [| câu hỏi] -> tổng quan cột, tổng/TB/đếm theo nhóm, top, biểu đồ SVG (thường 0 request; câu có điều kiện: 1 request, Gemini chỉ thấy tên cột).',
               '/undo · /undo list · /undo <id> · /undo yes <id> -> xem/hoàn tác lần sửa code của /code (0 request).',
               '/doctor [ping] -> kiểm tra cài đặt; ping gọi thử Gemini 1 request (không in giá trị key).',
-              'Lệnh: /models · /usage · /privacy · /doctor · /agents · /skills · /tools · /tool <name> <JSON> · /history · '
+              '/allow [thư mục | bỏ <số>] -> xem/cho phép/bỏ thư mục agent được làm việc (thư mục mới cũng được hỏi khi bạn nhắc tới).',
+              'Lệnh: /models · /usage · /privacy · /allow · /doctor · /agents · /skills · /tools · /tool <name> <JSON> · /history · '
               '/recall <từ khoá> · /memory · /remember · /review · /undo · /doc · /reset · /help · exit']
     return '\n'.join(lines)
 
@@ -588,6 +589,10 @@ def main():
             continue
         if cmd == "/privacy":
             print(privacy_report())
+            continue
+        if cmd == "/allow":
+            from .workspace import allow_command
+            print(allow_command(text[len(cmd):].strip()))
             continue
         if cmd == "/skills":
             skills = SkillRegistry().load_all()

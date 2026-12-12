@@ -11,6 +11,7 @@ import re
 APPROVAL, AGENT_QUESTION, MENU, CHOICE, TEXT = "approval", "agent_question", "menu", "choice", "text"
 COMMAND = "command"          # the Code Agent asks to run commands (pip install, npm install, ...)
 TOOL = "tool"                # the Chat agent asks to call an MCP tool (y / a = always / n)
+FOLDER = "folder"            # a request names a folder not yet allowed: y / n (remembered)
 PLAN = "plan"                # the Code Agent shows a plan: y / n, or typed changes (free text)
 MAX_OPTIONS = 8
 FILE_LINE = re.compile(r"^\s+[+~] \S", re.MULTILINE)
@@ -24,6 +25,8 @@ def classify(question: str) -> str:
         return COMMAND
     if text.startswith("🔌 Agent muốn dùng tool MCP"):
         return TOOL
+    if text.startswith("🔐 Cho phép Agent Hub làm việc trong thư mục"):
+        return FOLDER
     if text.startswith("📋 KẾ HOẠCH"):
         return PLAN
     if "y = áp dụng" in text:
@@ -42,7 +45,7 @@ def choice_options(question: str) -> list[tuple[int, str]]:
     return [(int(n), label) for n, label in OPTION.findall(question or "") if int(n) > 0][:MAX_OPTIONS]
 
 
-_CANCEL_ANSWER = {APPROVAL: "n", COMMAND: "n", TOOL: "n", CHOICE: "0", MENU: "0"}
+_CANCEL_ANSWER = {APPROVAL: "n", COMMAND: "n", TOOL: "n", FOLDER: "n", CHOICE: "0", MENU: "0"}
 _SHORT_NO = {"n", "no", "không", "khong", "huỷ", "hủy", "huy", "thôi", "cancel", "từ chối", "bỏ qua", "0"}
 
 
@@ -61,7 +64,7 @@ def looks_like_answer(kind: str, text: str) -> bool:
         return False
     if kind == CHOICE and (re.match(r"^[A-Za-z]:[\\/]|^~|^\.|^/", value) is not None):     # a folder path
         return True
-    limit = {APPROVAL: 3, COMMAND: 3, TOOL: 3, CHOICE: 5, MENU: 3}[kind]
+    limit = {APPROVAL: 3, COMMAND: 3, TOOL: 3, FOLDER: 3, CHOICE: 5, MENU: 3}[kind]
     return len(value.split()) <= limit and len(value) <= 80
 
 

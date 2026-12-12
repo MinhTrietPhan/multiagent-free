@@ -52,7 +52,8 @@ def resolve_root(arg: str, active: str | Path | None) -> Path:
                           "hoặc hỏi /qa hay /code một câu để chọn project trước.")
     root = root.resolve()
     if not in_workspace(root):
-        raise ReviewError(f"{root} nằm ngoài HUB_WORKSPACE_ROOTS; chỉ review project trong workspace đã khai báo.")
+        from .workspace import confirm
+        raise ReviewError(confirm(root)[1])
     return root
 
 

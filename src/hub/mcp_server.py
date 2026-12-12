@@ -92,7 +92,7 @@ class HubTools:
         if not project_path or not path.is_absolute() or not path.is_dir():
             raise ValueError(f"project_path phải là thư mục tuyệt đối có thật: {project_path!r}")
         if not in_workspace(path):
-            raise ValueError(f"{path} nằm ngoài HUB_WORKSPACE_ROOTS: Agent Hub chỉ đọc các workspace đã khai báo.")
+            raise ValueError(f"{path} nằm ngoài HUB_WORKSPACE_ROOTS và các thư mục đã cho phép. Cho phép bằng `/allow {path}` trong Agent Hub (CLI, Telegram hoặc VS Code).")
         return str(path.resolve())
 
     # ---- tools ----------------------------------------------------------------------------------

@@ -577,6 +577,7 @@ def main() -> None:
         lines.extend(f"/{name} <nội dung>" for name in agent_names)
         lines.extend(["/agents — danh sách agent", "/usage [routes] — lượng dùng LLM hôm nay · định tuyến 7 ngày",
                       "/privacy — dữ liệu đã gửi lên LLM",
+                      "/allow — thư mục agent được làm việc (xem · thêm · bỏ)",
                       "/recall <từ khoá> — tìm lại hội thoại cũ (không gọi LLM)",
                       "/schedule HH:MM <lệnh> · list · del <id> — chạy lệnh mỗi ngày",
                       "/research deep <câu hỏi> — research sâu (tối đa 6 lần gọi LLM)",
@@ -613,6 +614,12 @@ def main() -> None:
         if not await authorized(update) or update.effective_message is None:
             return
         await _send_text(update.effective_message, "```\n" + privacy_report() + "\n```")
+
+    async def allow_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await authorized(update) or update.effective_message is None:
+            return
+        from ...workspace import allow_command as allow_text
+        await _send_text(update.effective_message, allow_text(" ".join(context.args or [])))
 
     async def recall_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None:
@@ -901,6 +908,7 @@ def main() -> None:
     application.add_handler(CommandHandler("reset", reset_command))
     application.add_handler(CommandHandler("usage", usage_command))
     application.add_handler(CommandHandler("privacy", privacy_command))
+    application.add_handler(CommandHandler("allow", allow_command))
     application.add_handler(CommandHandler("undo", undo_cmd))
     application.add_handler(CommandHandler("doctor", doctor_cmd))
     application.add_handler(CommandHandler("review", review_cmd))

@@ -251,7 +251,8 @@ function workspaceSection(main) {
   main.append(h("div", { class: "actions" }, save));
 
   const created = data.overview.created_projects;
-  main.append(h("h2", {}, "Dự án do Code Agent tạo"));
+  main.append(h("h2", {}, "Thư mục đã cho phép"));
+  main.append(h("p", { class: "muted" }, "Hub tự nhớ: folder mở trong VS Code, thư mục bạn cho phép khi được hỏi, dự án do Code Agent tạo. Dùng chung cho CLI, Telegram, VS Code. Quên = agent không được làm việc ở đó nữa (file không bị đụng tới)."));
   if (!created.length) main.append(h("p", { class: "muted" }, "Chưa có."));
   for (const path of created) {
     main.append(h("div", { class: "path" }, h("code", {}, path),

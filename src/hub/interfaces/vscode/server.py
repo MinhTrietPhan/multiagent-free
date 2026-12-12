@@ -15,6 +15,7 @@ import os
 import queue
 import sys
 import threading
+from pathlib import Path
 
 from .session import HubSession
 
@@ -129,11 +130,31 @@ class Server:
             thread.join(timeout=60)
 
 
+def open_folders(raw: str) -> None:
+    """Folders open in VS Code: remembered as workspaces (CLI and Telegram may use them later).
+
+    A folder too broad to remember (a drive root, the home folder) is still allowed for this VS Code session only,
+    as before: the user opened it in the editor."""
+    from ...workspace import remember_folders, too_broad
+    folders = [item.strip().strip('"') for item in (raw or "").split(";") if item.strip()]
+    if not folders:
+        return
+    try:
+        remember_folders(folders)
+    except OSError:
+        pass
+    broad = [f for f in folders if Path(f).is_dir() and too_broad(Path(f))]
+    if broad:
+        current = os.getenv("HUB_WORKSPACE_ROOTS", "").strip() or str(Path.cwd())
+        os.environ["HUB_WORKSPACE_ROOTS"] = ";".join([current, *broad])
+
+
 def main() -> None:
     from dotenv import load_dotenv
     load_dotenv()
     os.environ.setdefault("NO_COLOR", "1")
     os.environ.setdefault("HUB_SPINNER", "false")
+    open_folders(os.getenv("HUB_VSCODE_FOLDERS", ""))
     requests, out = claim_stdio()
     Server(out).serve(requests)
 

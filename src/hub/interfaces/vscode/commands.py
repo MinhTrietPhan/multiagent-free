@@ -21,6 +21,7 @@ COMMANDS: list[dict] = [
     {"name": "models", "usage": "", "description": "Model pool và model sẽ gọi tiếp"},
     {"name": "usage", "usage": "[routes]", "description": "Số request / token đã dùng · routes: định tuyến và chuyển việc 7 ngày"},
     {"name": "privacy", "usage": "", "description": "Dữ liệu nào được gửi lên LLM"},
+    {"name": "allow", "usage": "[thư mục | bỏ <số>]", "description": "Thư mục agent được làm việc: xem, cho phép, bỏ"},
     {"name": "doctor", "usage": "[ping]", "description": "Kiểm tra cài đặt (ping gọi thử Gemini 1 request)"},
     {"name": "skills", "usage": "", "description": "Skill đã cài"},
 ]
@@ -84,6 +85,9 @@ def run_command(name: str, arg: str, project: str | None, store, thread: str) ->
     if name == "models":
         from ...cli import models_report
         return models_report()
+    if name == "allow":
+        from ...workspace import allow_command
+        return allow_command(arg)
     if name == "usage":
         from ...usage import usage_report
         return usage_report(arg)

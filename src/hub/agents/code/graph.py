@@ -51,7 +51,8 @@ from .loop import (MAX_RESEARCH, MAX_TEST_RUNS, RESEARCH_COST, Scratchpad, call_
                    default_researcher, describe_call, normalize_calls, research_query, run_tool)
 from .prompts import AgentStep, Review, build_prompt, build_review_prompt
 from .report import parse_approval, render_approval_prompt, render_diff_page, render_report
-from .security import in_workspace, normalize_rel
+from ...workspace import confirm as confirm_workspace
+from .security import normalize_rel
 from .settings import CodeSettings, handle_config_command, load_settings_checked
 from .state import CodeState
 from .tools import (ToolBudget, _clean_env, apply_changes, build_changes, build_context, classify_request,
@@ -328,9 +329,9 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
             root = resolve_project_root(state, state["request"])
         except (InterruptedError, FileNotFoundError, OSError) as exc:
             return {"error": str(exc) or "Không xác định được project root."}
-        if not in_workspace(root):
-            return {"error": f"Project nằm ngoài HUB_WORKSPACE_ROOTS: {root}. Code Agent chỉ sửa code trong "
-                             "các workspace đã khai báo (đặt HUB_WORKSPACE_ROOTS trong .env)."}
+        ok, note = confirm_workspace(root, ask=interrupt)      # a new folder: ask once, then remembered
+        if not ok:
+            return {"error": note}
         if state.get("plan_cmd") == "resume":
             plan = plans.load_plan(root)
             if plan is None or plans.next_index(plan) == -1:     # nothing to resume: "tiếp" is a normal request

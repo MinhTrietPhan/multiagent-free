@@ -15,7 +15,7 @@ from langgraph.types import interrupt
 
 from ...progress import report as progress
 from ..code.report import parse_approval
-from ..code.security import in_workspace
+from ...workspace import confirm as confirm_workspace
 from ..qa.project import resolve_project_root
 from . import ops
 
@@ -111,8 +111,9 @@ def build_git_graph(llm_factory=None, runner=None, checkpointer=None):
         except (InterruptedError, FileNotFoundError, OSError) as exc:
             return finish(str(exc) or "Không xác định được project.")
         root = Path(root).resolve()
-        if not in_workspace(root):
-            return finish(f"{root} nằm ngoài HUB_WORKSPACE_ROOTS; /git chỉ làm việc với project trong workspace.")
+        ok, note = confirm_workspace(root, ask=interrupt)      # a new folder: ask once, then remembered
+        if not ok:
+            return finish(note)
         progress("Đọc trạng thái git…")
         repo = ops.repo_info(root, run)
         if repo is None:

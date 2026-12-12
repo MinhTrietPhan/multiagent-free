@@ -11,7 +11,7 @@ export interface Change {
 
 export interface QuestionEvent {
   type: "question";
-  kind: "approval" | "command" | "tool" | "agent_question" | "menu" | "choice" | "text";
+  kind: "approval" | "command" | "tool" | "folder" | "plan" | "agent_question" | "menu" | "choice" | "text";
   text: string;
   options?: { answer: string; label: string }[];
   changes?: Change[];
