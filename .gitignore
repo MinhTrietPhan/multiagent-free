@@ -15,3 +15,7 @@ vscode-extension/out/
 vscode-extension/*.vsix
 vscode-extension/media/chat.js
 vscode-extension/media/settings.js
+
+# written by install.ps1 / install.sh (extras chosen, used by `hub update`)
+.hub-install.json
+*.egg-info/

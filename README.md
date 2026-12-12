@@ -61,6 +61,43 @@ Research Agent và Code Agent đều là agent độc lập, `parallel_safe=Fals
 Hướng dẫn từ lúc clone về tới lúc chạy được CLI, Telegram và extension VS Code. Các lệnh dưới đây viết cho
 PowerShell trên Windows; macOS/Linux ghi chú ở từng bước.
 
+### Cài nhanh bằng một lệnh
+
+Cần có sẵn **Git** và **Python 3.11+** (thêm **Node.js** nếu muốn extension VS Code). Script làm hết Bước 1–3 và 5:
+clone (hoặc `git pull` nếu đã có), tạo môi trường Python riêng `.venv`, `pip install -e`, tạo `.env` từ
+`.env.example` (không ghi đè `.env` đã có), build và cài extension VS Code khi có Node.js, rồi thêm lệnh `hub` vào PATH.
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/MinhTrietPhan/multiagent-free/main/install.ps1 | iex
+```
+
+macOS / Linux / Git Bash:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MinhTrietPhan/multiagent-free/main/install.sh | bash
+```
+
+Mặc định cài vào `~/agent-hub`. Tuỳ chọn:
+
+| PowerShell | Bash | Ý nghĩa |
+|---|---|---|
+| `-Dir D:gent-hub` | `--dir ~/tools/agent-hub` | Thư mục cài |
+| `-Full` | `--full` | Cài thêm `/browse` (Playwright + Chromium), voice, MCP server, đếm token chính xác |
+| `-NoExtension` | `--no-extension` | Không build extension VS Code |
+| `-NoPath` | `--no-path` | Không thêm `hub` vào PATH |
+
+Truyền tuỳ chọn khi cài một lệnh:
+`& ([scriptblock]::Create((irm https://raw.githubusercontent.com/MinhTrietPhan/multiagent-free/main/install.ps1))) -Dir D:\agent-hub -Full`
+hoặc `curl -fsSL …/install.sh | bash -s -- --dir ~/tools/agent-hub --full`. Đã clone sẵn thì chạy `.\install.ps1` /
+`./install.sh` ngay trong thư mục đó. Chạy lại script bất cứ lúc nào cũng an toàn.
+
+Xong thì điền `GOOGLE_API_KEY` trong `.env` (Bước 3), mở **terminal mới** và gõ `hub`. Windows thêm
+`<thư mục>\.venv\Scripts` vào PATH của user; macOS/Linux tạo link trong `~/.local/bin`. Script in sẵn hai dòng
+`agentHub.pythonPath` / `agentHub.hubDir` để dán vào VS Code Settings. Các bước dưới đây là cách cài tay (dùng Conda
+hoặc venv tự tạo).
+
 ### Bước 0. Phần mềm cần có
 
 | Phần mềm | Dùng cho | Bắt buộc? |
@@ -230,19 +267,24 @@ Rồi chỉ cho extension Python đã cài hub và thư mục chứa `.env`. Ctr
 Cuối cùng Ctrl+Shift+P → **Developer: Reload Window**. Biểu tượng **Agent Hub** hiện ở thanh bên trái; mở nó và gõ
 `/doctor` để kiểm tra.
 
-### Cập nhật sau khi `git pull`
+### Cập nhật: `hub update`
 
 ```powershell
-git pull
-pip install -e ".[research,telegram,docs,images,dev]"     # chỉ cần khi pyproject.toml đổi thư viện
-cd vscode-extension
-npm install
-npm run package
-code --install-extension agent-hub-vscode-0.3.0.vsix --force
-cd ..
+hub update --check    # chỉ xem có gì mới
+hub update            # cập nhật
 ```
 
-Rồi **Developer: Reload Window** trong VS Code. Chỉ sửa phần Python: chạy lệnh **Agent Hub: Khởi động lại backend**
+`hub update` ([updater.py](src/hub/updater.py), không gọi LLM):
+
+1. `git fetch` và liệt kê các commit mới.
+2. `git pull --ff-only`: không bao giờ tự gộp. Nếu bạn có commit riêng hoặc sửa đúng file mà bản mới cũng sửa, nó
+   dừng và chỉ cách xử lý (`git stash`, chạy lại, `git stash pop`).
+3. `pyproject.toml` đổi → `pip install -e ".[extras]"` với đúng các extra lúc cài (lưu trong `.hub-install.json`;
+   cài tay thì mặc định `research,telegram,docs,images`). Không đổi thì bỏ qua pip.
+4. `vscode-extension/` đổi và có npm → build lại extension; có lệnh `code` thì cài lại luôn.
+
+Cài tay không có `hub` trong PATH thì chạy `python -m hub.cli update` trong môi trường đã cài. Sau khi cập nhật:
+**Developer: Reload Window** trong VS Code (nếu extension đổi). Chỉ sửa phần Python: chạy lệnh **Agent Hub: Khởi động lại backend**
 là đủ, không cần build lại extension. Bot Telegram chạy riêng: tắt (Ctrl+C) rồi chạy lại `hub-telegram`.
 
 ### Lỗi thường gặp

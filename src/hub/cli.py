@@ -518,6 +518,9 @@ def _resume_pending_at_start(app, config: dict, store: MemoryStore, thread_id: s
 
 
 def main():
+    if sys.argv[1:2] == ["update"]:       # `hub update [--check]`: no hub, no LLM, just git/pip/npm
+        from .updater import main as update_main
+        raise SystemExit(update_main(sys.argv[2:]))
     app = build_hub()
     names = [a.name for a in AGENTS]
     store = MemoryStore()
