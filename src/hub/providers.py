@@ -6,6 +6,11 @@ A model name with a provider prefix in ``HUB_MODELS`` / ``HUB_MODEL_<AGENT>`` go
 * ``openrouter:<model>``  — OpenRouter (``:free`` models cost nothing; key ``OPENROUTER_API_KEY``)
 * ``ollama:<model>``      — Ollama on this machine (0 requests to the internet; ``OLLAMA_BASE_URL``,
                              default http://localhost:11434/v1), e.g. ``ollama:qwen2.5-coder:7b``
+* ``openai:<model>``      — any OpenAI-compatible endpoint: ``OPENAI_BASE_URL`` (default https://api.openai.com/v1)
+                             and ``OPENAI_API_KEY`` (may be empty for a local server)
+* ``<name>:<model>``      — endpoints of your own in ``HUB_OPENAI_ENDPOINTS``, ``;``-separated
+                             ``name=base_url[|KEY_ENV_VAR]``, e.g.
+                             ``lmstudio=http://localhost:1234/v1;together=https://api.together.xyz/v1|TOGETHER_API_KEY``
 
 Every call still goes through the gateway (``model_router.ModelRouter``): redaction, cache, limits, failover,
 ledger and egress log work the same. Errors are raised with the words the gateway already understands
@@ -32,7 +37,28 @@ PROVIDERS = {
     "groq": ("", "https://api.groq.com/openai/v1", "GROQ_API_KEY"),
     "openrouter": ("", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
     "ollama": ("OLLAMA_BASE_URL", "http://localhost:11434/v1", ""),
+    "openai": ("OPENAI_BASE_URL", "https://api.openai.com/v1", "OPENAI_API_KEY"),
 }
+_ENDPOINT_NAME = re.compile(r"^[a-z][a-z0-9_-]{1,30}$")
+
+
+def endpoints(raw: str | None = None) -> dict[str, tuple[str, str, str]]:
+    """Named OpenAI-compatible endpoints from ``HUB_OPENAI_ENDPOINTS`` ("name=url[|KEY_ENV]", ";"-separated).
+    A name that is not a plain word, or would shadow a built-in provider, is ignored."""
+    found = {}
+    for entry in (os.getenv("HUB_OPENAI_ENDPOINTS", "") if raw is None else raw).split(";"):
+        name, sep, rest = entry.strip().partition("=")
+        name = name.strip().casefold()
+        url, _, key_env = rest.partition("|")
+        if sep and _ENDPOINT_NAME.match(name) and name not in PROVIDERS and url.strip().startswith(("http://",
+                                                                                                    "https://")):
+            found[name] = ("", url.strip(), key_env.strip())
+    return found
+
+
+def registry() -> dict[str, tuple[str, str, str]]:
+    """Built-in providers + the endpoints of HUB_OPENAI_ENDPOINTS."""
+    return {**PROVIDERS, **endpoints()}
 _THINK = re.compile(r"<think>.*?</think>\s*", re.DOTALL | re.IGNORECASE)
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 
@@ -40,23 +66,25 @@ _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 def provider_of(name: str) -> str:
     """'groq' for 'groq:llama-3.3-70b'; '' for a Gemini model."""
     head, sep, _ = str(name or "").partition(":")
-    return head.casefold() if sep and head.casefold() in PROVIDERS else ""
+    return head.casefold() if sep and head.casefold() in registry() else ""
 
 
 def base_url(provider: str) -> str:
-    env, default, _ = PROVIDERS[provider]
+    env, default, _ = registry()[provider]
     return (os.getenv(env, "").strip() if env else "") or default
 
 
 def api_key(provider: str) -> str:
-    key_env = PROVIDERS[provider][2]
+    key_env = registry()[provider][2]
     return os.getenv(key_env, "").strip() if key_env else ""
 
 
 def missing_key(name: str) -> str:
     """The env var a provider model still needs ('' when it is usable)."""
     provider = provider_of(name)
-    key_env = PROVIDERS[provider][2] if provider else ""
+    key_env = registry()[provider][2] if provider else ""
+    if provider == "openai" and os.getenv("OPENAI_BASE_URL", "").strip():
+        return ""                     # a local / self-hosted OpenAI-compatible server may need no key
     return key_env if key_env and not api_key(provider) else ""
 
 
@@ -176,8 +204,8 @@ class OpenAICompatChat(BaseChatModel):
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
         key = api_key(self.provider)
-        if PROVIDERS[self.provider][2] and not key:
-            raise RuntimeError(f"{self.model}: thiếu {PROVIDERS[self.provider][2]} trong .env")
+        if missing_key(self.model):
+            raise RuntimeError(f"{self.model}: thiếu {registry()[self.provider][2]} trong .env")
         try:
             return _post(f"{base_url(self.provider).rstrip('/')}/chat/completions", payload, key, self.timeout)
         except RuntimeError as error:

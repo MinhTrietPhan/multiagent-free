@@ -18,6 +18,7 @@ COMMANDS: list[dict] = [
     {"name": "remember", "usage": "<ghi chú>", "description": "Lưu ghi chú vào memory của project đang làm"},
     {"name": "memory", "usage": "[add <ghi chú>]", "description": "Xem / thêm user memory (mọi project)"},
     {"name": "recall", "usage": "<từ khoá>", "description": "Tìm trong lịch sử trò chuyện"},
+    {"name": "model", "usage": "[agent] [số | tên | reset]", "description": "Đổi model ngay trong chat (cả endpoint kiểu OpenAI)"},
     {"name": "models", "usage": "", "description": "Model pool và model sẽ gọi tiếp"},
     {"name": "usage", "usage": "[routes]", "description": "Số request / token đã dùng · routes: định tuyến và chuyển việc 7 ngày"},
     {"name": "privacy", "usage": "", "description": "Dữ liệu nào được gửi lên LLM"},
@@ -82,6 +83,9 @@ def run_command(name: str, arg: str, project: str | None, store, thread: str) ->
             store.append_user_memory(arg[4:].strip())
             return "Đã lưu ghi chú vào user memory (mọi project)."
         return store.read_user_memory() or "User memory đang trống. Dùng `/memory add <ghi chú>`."
+    if name == "model":
+        from ...model_choice import model_command
+        return model_command(arg)
     if name == "schedule":
         from ...schedules import schedule_reply
         return schedule_reply(arg)

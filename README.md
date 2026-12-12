@@ -362,11 +362,29 @@ Hết quota Gemini thì hub chuyển sang model kế tiếp trong pool, kể c�
 | `groq:<model>` | Groq | `GROQ_API_KEY` (gói free ở console.groq.com) | Rất nhanh; vd `groq:llama-3.3-70b-versatile` |
 | `openrouter:<model>` | OpenRouter | `OPENROUTER_API_KEY` | Model có đuôi `:free` không tốn tiền; OpenRouter chuyển prompt tới nhà cung cấp của model đó |
 | `ollama:<model>` | Ollama trên máy bạn | Cài và mở [Ollama](https://ollama.com), `ollama pull <model>` | **Không gửi gì ra internet, không tốn quota**; `OLLAMA_BASE_URL` nếu không chạy ở `localhost:11434` |
+| `openai:<model>` | Endpoint bất kỳ kiểu OpenAI (`/v1/chat/completions`) | `OPENAI_API_KEY`; `OPENAI_BASE_URL` (mặc định api.openai.com) | Đặt `OPENAI_BASE_URL` cho vLLM, LM Studio, llama.cpp server… (khi đó không bắt buộc key) |
+| `<tên>:<model>` | Endpoint riêng trong `HUB_OPENAI_ENDPOINTS` | Biến key tự đặt (nếu có) | Nhiều endpoint một lúc, vd `HUB_OPENAI_ENDPOINTS=lmstudio=http://localhost:1234/v1;together=https://api.together.xyz/v1\|TOGETHER_API_KEY` → `lmstudio:qwen2.5-7b`, `together:meta-llama/Llama-3.3-70B-Instruct-Turbo` |
 
 Ví dụ: `HUB_MODELS=gemini-2.5-flash-lite,gemini-2.5-flash,groq:llama-3.3-70b-versatile,ollama:qwen2.5-coder:7b`. Hoặc dùng model local cho bước điều phối: `HUB_MODEL_SUPERVISOR=ollama:qwen2.5:3b`. Tên model thay đổi theo thời gian, nên xem danh sách hiện tại trên trang của từng nhà cung cấp.
 
 - Mọi lời gọi vẫn qua cùng gateway: che dữ liệu, cache, `HUB_LIMITS` (vd `groq:llama-3.3-70b-versatile:30rpm,1000rpd`, giới hạn đọc theo dấu `:` cuối), failover, sổ ghi lượng dùng và nhật ký gửi đi. `/privacy` ghi rõ prompt đang đi tới đâu.
 - Model thiếu key bị bỏ qua (xem `/models`, `/doctor`). Lỗi sai key, model không còn, mất kết nối hoặc 429 đều chuyển sang model kế tiếp.
+
+**Đổi model ngay trong chat: `/model`** (CLI, Telegram, VS Code; không cần sửa `.env` hay khởi động lại):
+
+```text
+/model                                   # danh sách đánh số, agent nào đang dùng model nào
+/model 4                                 # mọi agent dùng model số 4 trước
+/model groq:llama-3.3-70b-versatile      # hoặc gõ tên, kể cả openai:… / endpoint riêng
+/model code gemini-2.5-flash             # chỉ một agent: chat, qa, code, research, supervisor, git, data, browse, vision, context
+/model reset · /model code reset         # quay về model trong .env
+```
+
+- Lựa chọn lưu ở `<HUB_DATA_DIR>/model_choice.json`, có hiệu lực từ lần gọi model kế tiếp và dùng chung cho CLI,
+  Telegram, VS Code. Nó đứng trước `HUB_MODEL_<AGENT>`; các model trong `HUB_MODELS` vẫn ở phía sau làm dự phòng, nên
+  model đã chọn hết quota/lỗi thì hub tự chuyển tiếp như trước. `/model code …` áp dụng cho cả bước mạnh/ý kiến thứ hai
+  của Code Agent.
+- Tên provider lạ bị từ chối ngay. Thiếu key thì vẫn lưu nhưng cảnh báo (hub dùng model kế tiếp cho tới khi có key).
 - Ảnh chỉ gửi cho model có trong `HUB_VISION_MODELS` (vd `groq:meta-llama/llama-4-scout-17b-16e-instruct`); model khác được bỏ qua cho lần gọi có ảnh. Thinking budget chỉ áp dụng cho Gemini. Kết quả có cấu trúc dùng JSON mode + schema trong prompt; model nhỏ chạy local có thể trả JSON sai thường xuyên hơn.
 
 **Tiết kiệm request và token:**

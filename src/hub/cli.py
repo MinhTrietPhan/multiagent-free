@@ -422,7 +422,8 @@ def help_text() -> str:
               '/allow [thư mục | bỏ <số>] -> xem/cho phép/bỏ thư mục agent được làm việc (thư mục mới cũng được hỏi khi bạn nhắc tới).',
               '/schedule <khi nào> <lệnh> -> lịch bằng lời: "mỗi thứ 2 lúc 8h /research tin AI", "mỗi 2 tiếng /run test" · list · del <id>. '
               'Chạy khi bot Telegram hoặc khung chat VS Code đang mở; kết quả gửi về cả hai.',
-              'Lệnh: /models · /usage · /privacy · /allow · /doctor · /agents · /skills · /tools · /tool <name> <JSON> · /history · '
+              '/model [agent] [số | tên | reset] -> đổi model ngay (vd /model groq:llama-3.3-70b-versatile, /model code gemini-2.5-flash).',
+              'Lệnh: /model · /models · /usage · /privacy · /allow · /doctor · /agents · /skills · /tools · /tool <name> <JSON> · /history · '
               '/recall <từ khoá> · /memory · /remember · /review · /undo · /doc · /schedule · /reset · /help · exit']
     return '\n'.join(lines)
 
@@ -665,6 +666,10 @@ def main():
                 print("Đã lưu ghi chú vào user memory (mọi project).")
             else:
                 print(store.read_user_memory() or "User memory đang trống. Dùng /memory add <ghi chú> để lưu thủ công.")
+            continue
+        if cmd == "/model":
+            from .model_choice import model_command
+            print(model_command(text[len("/model"):].strip()))
             continue
         if cmd == "/schedule":
             from .schedules import schedule_reply

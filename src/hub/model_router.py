@@ -496,14 +496,19 @@ def _is_lite(model: str) -> bool:
     return "lite" in model.casefold()
 
 
-@lru_cache(maxsize=16)
 def get_model_router(agent: str | None = None):
     """Return a shared router; optional per-agent model preference precedes the common fallback pool.
 
     `code_strong` without HUB_MODEL_CODE_STRONG puts the non-lite models (flash/pro) first, lite ones last.
     `code_alt` (a second opinion when the Code Agent is stuck) without HUB_MODEL_CODE_ALT starts with the model that
-    comes SECOND in that order, so it is a different model from the one that got stuck."""
-    pool = pool_for(agent)
+    comes SECOND in that order, so it is a different model from the one that got stuck.
+    The pool is worked out on every call, so a `/model` switch applies to the next call (one router per pool)."""
+    return _router(agent, tuple(pool_for(agent)))
+
+
+@lru_cache(maxsize=32)
+def _router(agent: str | None, pool: tuple[str, ...]):
+    pool = list(pool)
     budget, cap = thinking_budget(agent), max_output_tokens(agent)
     if budget is None:
         return ModelRouter(get_llm_models(pool, max_output_tokens=cap), agent=agent)
@@ -511,9 +516,14 @@ def get_model_router(agent: str | None = None):
                        plain_models=get_llm_models(pool, max_output_tokens=cap))
 
 
+get_model_router.cache_clear = _router.cache_clear
+
+
 def pool_for(agent: str | None) -> list[str]:
-    """Model names in the order the router tries them for this agent."""
-    preferred = os.getenv(f"HUB_MODEL_{agent.upper()}") if agent else None
+    """Model names in the order the router tries them for this agent: a `/model` choice first, then
+    HUB_MODEL_<AGENT>, then the pool."""
+    from .model_choice import chosen
+    preferred = chosen(agent) or (os.getenv(f"HUB_MODEL_{agent.upper()}") if agent else None)
     rest = [m for m in MODEL_POOL if m != preferred]
     if agent in {"code_strong", "code_alt"} and not preferred:
         rest = [m for m in rest if not _is_lite(m)] + [m for m in rest if _is_lite(m)]

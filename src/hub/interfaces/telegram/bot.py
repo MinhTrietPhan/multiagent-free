@@ -639,6 +639,7 @@ def main() -> None:
                       "/hint <gợi ý> — nhắn thêm cho Code Agent đang chạy (vd: lỗi nằm ở hàm update)",
                       "/recall <từ khoá> — tìm lại hội thoại cũ (không gọi LLM)",
                       "/schedule <khi nào> <lệnh> · list · del <id> — lịch bằng lời: 8h, mỗi thứ 2 9h, mỗi 2 tiếng…",
+                      "/model [agent] [số | tên | reset] — đổi model ngay trong chat (Gemini, groq:, openrouter:, ollama:, openai:…)",
                       "/research deep <câu hỏi> — research sâu (tối đa 6 lần gọi LLM)",
                       "/git [diff | branch <tên> | commit | commit push | push | pr | merge] — git có bước duyệt",
                       "/code plan <yêu cầu> — việc lớn: lập kế hoạch, duyệt một lần, làm từng bước · /code tiếp",
@@ -668,6 +669,12 @@ def main() -> None:
         if not await authorized(update) or update.effective_message is None:
             return
         await _send_text(update.effective_message, "```\n" + usage_report(" ".join(context.args or [])) + "\n```")
+
+    async def model_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await authorized(update) or update.effective_message is None:
+            return
+        from ...model_choice import model_command as model_reply
+        await _send_text(update.effective_message, model_reply(" ".join(context.args or [])))
 
     async def privacy_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None:
@@ -979,6 +986,7 @@ def main() -> None:
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("recall", recall_command))
     application.add_handler(CommandHandler("schedule", schedule_command))
+    application.add_handler(CommandHandler("model", model_command))
     application.add_handler(CommandHandler("help", help_command))
     application.add_handler(CommandHandler("agents", agents_command))
     application.add_handler(CommandHandler("reset", reset_command))
