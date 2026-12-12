@@ -17,6 +17,8 @@ Agent Hub là nền tảng multi-agent chạy local bằng Python và LangGraph,
 
 Thêm: `/review` (thay đổi chưa commit hoặc `/review pr <số>` trên GitHub), `/doc` (PDF/DOCX/ảnh), `/undo`, `/doctor`, `/usage`, `/privacy`, `/allow` (thư mục agent được làm việc), `/schedule`.
 
+Cài đặt từ đầu (clone, Python, `.env`, extension VS Code): xem [Cài đặt](#cài-đặt); dùng nhanh: [Bắt đầu sử dụng](#bắt-đầu-sử-dụng).
+
 Dự án được tối ưu cho **Gemini API miễn phí**: ít request, ít token, và **không gửi dữ liệu nhạy cảm** lên Google. Xem [Gemini free tier: tiết kiệm và bảo mật](#gemini-free-tier-tiết-kiệm-và-bảo-mật) và [docs/OPTIMIZATION_PROPOSAL.md](docs/OPTIMIZATION_PROPOSAL.md).
 
 ## Architecture
@@ -54,18 +56,66 @@ Code Agent (LangGraph subgraph)
 
 Research Agent và Code Agent đều là agent độc lập, `parallel_safe=False`. Mọi vòng lặp tìm kiếm/chọn/tải/xếp hạng/khám phá code là Python deterministic với ngân sách cứng; Gemini chỉ được gọi ở các bước cần suy luận.
 
-## Install
+## Cài đặt
 
-Yêu cầu Python 3.11+ (khuyến nghị 3.12) và [Conda](https://docs.conda.io/en/latest/miniconda.html).
+Hướng dẫn từ lúc clone về tới lúc chạy được CLI, Telegram và extension VS Code. Các lệnh dưới đây viết cho
+PowerShell trên Windows; macOS/Linux ghi chú ở từng bước.
+
+### Bước 0. Phần mềm cần có
+
+| Phần mềm | Dùng cho | Bắt buộc? |
+|---|---|---|
+| [Git](https://git-scm.com) | Clone mã nguồn; Git Agent, `/undo`, `/code plan` (nhánh riêng) | Có |
+| Python 3.11+ (khuyến nghị 3.12): [Miniconda](https://docs.conda.io/en/latest/miniconda.html) hoặc [python.org](https://www.python.org/downloads/) | Chạy hub | Có |
+| Gemini API key (miễn phí) ở [Google AI Studio](https://aistudio.google.com/apikey) | Mọi agent dùng LLM | Có (trừ khi chỉ dùng Ollama) |
+| [Node.js](https://nodejs.org) 18+ (khuyến nghị bản LTS) | Build extension VS Code; agent chạy/kiểm tra dự án JS/TS | Khi dùng VS Code hoặc làm dự án JS |
+| [VS Code](https://code.visualstudio.com) 1.90+ | Extension Agent Hub | Khi dùng VS Code |
+| [GitHub CLI](https://cli.github.com) (`gh auth login`) | `/git pr`, `/review pr` | Tuỳ chọn |
+| Go, Rust (cargo), .NET SDK | Agent kiểm tra/chạy dự án viết bằng các ngôn ngữ đó | Tuỳ chọn |
+| [Ollama](https://ollama.com) | Model chạy trên máy, không gửi gì ra internet | Tuỳ chọn |
+
+Kiểm tra nhanh:
+
+```powershell
+git --version
+python --version      # hoặc: conda --version
+node --version        # chỉ cần khi dùng VS Code / dự án JS
+```
+
+### Bước 1. Lấy mã nguồn
+
+```powershell
+git clone https://github.com/MinhTrietPhan/multiagent-free.git agent-hub
+cd agent-hub
+```
+
+Các bước sau đều chạy trong thư mục `agent-hub` này.
+
+### Bước 2. Tạo môi trường Python và cài hub
+
+**Cách A: Conda** (khuyến nghị)
 
 ```powershell
 conda create -n agent-hub python=3.12 -y
 conda activate agent-hub
 pip install -e ".[research,telegram,docs,images,dev]"
-copy .env.example .env      # macOS/Linux: cp .env.example .env
 ```
 
-Các extra (cài thêm khi cần):
+**Cách B: venv của Python** (không cần Conda)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1          # macOS/Linux: source .venv/bin/activate
+pip install -e ".[research,telegram,docs,images,dev]"
+```
+
+PowerShell báo "running scripts is disabled": chạy một lần
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, rồi kích hoạt lại.
+
+`-e` (editable) nghĩa là hub chạy thẳng từ thư mục mã nguồn: sau `git pull` không cần cài lại, trừ khi
+`pyproject.toml` có thêm thư viện.
+
+Các extra trong ngoặc vuông là phần cài thêm. Dòng trên đủ cho hầu hết tính năng; thêm extra khác khi cần:
 
 | Extra | Dùng cho |
 |---|---|
@@ -73,21 +123,177 @@ Các extra (cài thêm khi cần):
 | `telegram` | Telegram Bot (`python-telegram-bot`) |
 | `docs` | Hỏi file PDF/DOCX bằng `/doc` và file gửi qua Telegram (`pypdf`, `python-docx`); file văn bản/code không cần extra này |
 | `images` | `/paste` ảnh từ clipboard và thu nhỏ ảnh lớn (`pillow`); ảnh PNG/JPG/WebP kéo vào terminal vẫn dùng được khi thiếu extra này |
-| `dev` | `pytest` |
-| `tokens` | Đếm token chính xác (`tiktoken`); mặc định ước lượng chars/4 |
+| `dev` | `pytest` (chạy bộ test của hub) |
+| `research-browser` | `/browse`, công cụ `browse` của Code Agent và đọc trang cần JavaScript trong Research (`playwright`). **Sau khi cài, chạy thêm `playwright install chromium`** |
 | `mcp` | Chạy Agent Hub làm MCP server `hub-mcp` (`mcp`). Dùng tool của MCP server khác thì **không** cần gói này |
-| `research-browser` | `/browse` và đọc trang cần JavaScript trong Research (`playwright`). Sau khi cài, chạy thêm `playwright install chromium` |
 | `voice` | Chuyển tin nhắn thoại Telegram thành chữ ngay trên máy (`faster-whisper`, 0 request). Không cài thì dùng Gemini |
+| `tokens` | Đếm token chính xác (`tiktoken`); mặc định ước lượng chars/4 |
 
-Không cần extra: `/data` (đọc CSV/Excel bằng thư viện chuẩn), `/run`, tìm code theo nghĩa. `/git pr` và `/review pr` cần [GitHub CLI](https://cli.github.com) (`gh auth login`).
-
-Điền `GOOGLE_API_KEY` trong `.env` nếu dùng QA, Supervisor hoặc Code Agent. Research Agent dùng Gemini cho planner/summarizer; đặt `HUB_RESEARCH_LLM=false` để chạy hoàn toàn bằng Python mà không cần API key.
-
-Mỗi lần mở terminal mới, kích hoạt lại môi trường trước khi chạy:
+Cài đủ mọi thứ:
 
 ```powershell
-conda activate agent-hub
+pip install -e ".[research,research-browser,telegram,docs,images,voice,mcp,tokens,dev]"
+playwright install chromium
 ```
+
+Không cần extra: `/data` (đọc CSV/Excel bằng thư viện chuẩn), `/run`, tìm code theo nghĩa.
+
+### Bước 3. Tạo file `.env`
+
+```powershell
+copy .env.example .env      # macOS/Linux: cp .env.example .env
+```
+
+Mở `.env` và điền tối thiểu:
+
+```dotenv
+GOOGLE_API_KEY=<key lấy ở aistudio.google.com/apikey>
+```
+
+Những khoá hay dùng khác (đều có giải thích trong `.env.example`):
+
+| Khoá | Ý nghĩa |
+|---|---|
+| `HUB_MODELS` | Thứ tự model dự phòng, vd `gemini-2.5-flash-lite,gemini-2.5-flash` |
+| `HUB_MODEL_CODE`, `HUB_MODEL_CODE_STRONG`, `HUB_MODEL_CODE_ALT` | Model cho Code Agent (thường, mạnh, model đổi sang khi bị kẹt) |
+| `HUB_WORKSPACE_ROOTS` | Thư mục agent được làm việc, cách nhau `;`. **Không bắt buộc**: thư mục mới được hỏi một lần rồi nhớ, thư mục mở trong VS Code tự được nhớ, `/allow` để xem/thêm/bỏ |
+| `HUB_TELEGRAM_BOT_TOKEN`, `HUB_TELEGRAM_ALLOWED_USER_ID` | Chỉ khi dùng Telegram |
+| `HUB_DATA_DIR` | Nơi lưu lịch sử, memory, cache, backup (mặc định `~/.agent-hub`) |
+
+`.env` chứa key nên đã nằm trong `.gitignore`: đừng commit nó. Sửa `.env` bằng giao diện cũng được: trang Cài đặt
+của extension VS Code.
+
+### Bước 4. Chạy thử và kiểm tra
+
+```powershell
+hub
+```
+
+Trong `hub`, gõ:
+
+```text
+/doctor          # model và key, gói đã cài, Playwright/Chromium, GitHub CLI, file .env đang dùng (0 request)
+/doctor ping     # gọi thử Gemini 1 request: key đúng chưa, model nào dùng được
+/help
+```
+
+Mỗi lần mở terminal mới, kích hoạt lại môi trường trước khi chạy `hub`:
+`conda activate agent-hub` (hoặc `.\.venv\Scripts\Activate.ps1`).
+
+Chạy bộ test của hub (tuỳ chọn, cần extra `dev`):
+
+```powershell
+python -m pytest -q
+```
+
+### Bước 5. Cài extension VS Code (build cả extension lẫn webview)
+
+Extension nằm trong `vscode-extension/`. Bản build **không có sẵn trong git**: `out/` (code extension đã bundle),
+`media/chat.js`, `media/settings.js` (webview khung chat và trang Cài đặt) và file `.vsix` đều được tạo ra từ mã nguồn,
+nên sau khi clone phải build một lần:
+
+```powershell
+cd vscode-extension
+npm install          # tải công cụ build (esbuild, typescript, vsce) và markdown-it
+npm run package      # typecheck -> build extension -> build webview -> đóng gói agent-hub-vscode-0.3.0.vsix
+code --install-extension agent-hub-vscode-0.3.0.vsix --force
+cd ..
+```
+
+`npm run package` làm lần lượt:
+
+| Lệnh con | Làm gì | Kết quả |
+|---|---|---|
+| `npm run typecheck` | Kiểm tra kiểu TypeScript | (không tạo file) |
+| `npm run build:ext` | Bundle `src/*.ts` bằng esbuild | `out/extension.js` |
+| `npm run build:webview` | Bundle webview `webview/chat.js`, `webview/settings.js` | `media/chat.js`, `media/settings.js` |
+| `vsce package` | Đóng gói | `agent-hub-vscode-0.3.0.vsix` |
+
+Không có lệnh `code` trong terminal: trong VS Code mở **Extensions** (Ctrl+Shift+X) → nút `...` → **Install from
+VSIX...** → chọn file `.vsix` vừa tạo. (Hoặc bật lệnh: Ctrl+Shift+P → **Shell Command: Install 'code' command in
+PATH** trên macOS; trên Windows bản cài VS Code có tuỳ chọn "Add to PATH".)
+
+Rồi chỉ cho extension Python đã cài hub và thư mục chứa `.env`. Ctrl+Shift+P → **Preferences: Open User Settings
+(JSON)**, thêm:
+
+```json
+"agentHub.pythonPath": "C:/Users/<bạn>/miniconda3/envs/agent-hub/python.exe",
+"agentHub.hubDir": "D:/duong-dan/agent-hub"
+```
+
+- `agentHub.pythonPath`: Python của môi trường ở Bước 2. Lấy đường dẫn bằng
+  `python -c "import sys; print(sys.executable)"` khi môi trường đang bật. Với venv:
+  `D:/duong-dan/agent-hub/.venv/Scripts/python.exe`.
+- `agentHub.hubDir`: thư mục `agent-hub` (nơi có `.env`). Bỏ trống thì dùng thư mục workspace đầu tiên.
+- `agentHub.extraWorkspaceRoots` (tuỳ chọn): thư mục được phép làm việc ngoài các thư mục đang mở.
+
+Cuối cùng Ctrl+Shift+P → **Developer: Reload Window**. Biểu tượng **Agent Hub** hiện ở thanh bên trái; mở nó và gõ
+`/doctor` để kiểm tra.
+
+### Cập nhật sau khi `git pull`
+
+```powershell
+git pull
+pip install -e ".[research,telegram,docs,images,dev]"     # chỉ cần khi pyproject.toml đổi thư viện
+cd vscode-extension
+npm install
+npm run package
+code --install-extension agent-hub-vscode-0.3.0.vsix --force
+cd ..
+```
+
+Rồi **Developer: Reload Window** trong VS Code. Chỉ sửa phần Python: chạy lệnh **Agent Hub: Khởi động lại backend**
+là đủ, không cần build lại extension. Bot Telegram chạy riêng: tắt (Ctrl+C) rồi chạy lại `hub-telegram`.
+
+### Lỗi thường gặp
+
+| Hiện tượng | Cách xử lý |
+|---|---|
+| `hub` / `hub-telegram`: "not recognized" | Chưa kích hoạt môi trường: `conda activate agent-hub` (hoặc `.venv`) |
+| VS Code: "Không chạy được python" / "Backend dừng ngay khi khởi động" | `agentHub.pythonPath` chưa trỏ tới Python đã `pip install -e .`; xem chi tiết bằng **Agent Hub: Mở log** |
+| VS Code: giao diện chat không đổi sau khi cập nhật | Chưa build lại webview (`npm run package`), chưa cài lại `.vsix` (`--force`) hoặc chưa **Reload Window** |
+| VS Code: khung chat trắng | Thiếu `media/chat.js`: chạy `npm run build` (hoặc `npm run package`) trong `vscode-extension` |
+| `npm run package` lỗi cú pháp / esbuild | Node.js quá cũ: cài bản LTS mới |
+| Agent không đọc được `.env` / báo thiếu `GOOGLE_API_KEY` | CLI: chạy `hub` từ thư mục có `.env`; VS Code: kiểm tra `agentHub.hubDir`. Mục "Bí mật trong git" của `/doctor` ghi đường dẫn file `.env` đang dùng |
+| `Chưa cài Playwright` khi `/browse` | `pip install -e ".[research-browser]"` rồi `playwright install chromium` |
+| 429 / hết quota | Thêm model vào `HUB_MODELS` (vd bản `-lite`, Groq, Ollama), xem `/models` và `/usage` |
+| Agent "chưa cho phép" thư mục dự án | Trả lời `y` khi được hỏi, hoặc `/allow D:\duong-dan\du-an` |
+
+## Bắt đầu sử dụng
+
+**CLI:** gõ `hub`, rồi nói bình thường; hub tự chọn agent. Gọi thẳng agent bằng `/tên`:
+
+```text
+giải thích file src/main.py làm gì
+/code trong dự án "D:\du-an\game" thêm màn hình tạm dừng khi bấm P
+kiểm tra xem game bị lỗi gì
+/research so sánh FastAPI và Flask năm nay
+/run test
+/undo
+```
+
+Lần đầu nhắc tới một thư mục dự án, hub hỏi bạn có cho phép làm việc trong đó không (`y`), rồi nhớ luôn.
+
+**VS Code:** mở thư mục dự án (File → Open Folder), bấm biểu tượng **Agent Hub**, gõ yêu cầu. File đang mở được gửi
+kèm. Code Agent đề xuất sửa thì diff mở trong trình diff của VS Code: bấm **Chấp nhận** hoặc **Từ chối**. Khi agent
+đang chạy, gõ vào ô chat để gửi gợi ý, Esc để dừng.
+
+**Telegram:** điền token ở Bước 3, chạy `hub-telegram`, nhắn cho bot như nhắn CLI. Xem [Telegram Bot](#telegram-bot).
+
+**Code Agent hay dùng nhất:**
+
+| Bạn muốn | Gõ |
+|---|---|
+| Sửa / thêm tính năng | `/code thêm nút lưu game vào main.py` |
+| Tìm và sửa lỗi | `kiểm tra xem game bị lỗi gì` · `tại sao rắn đi xuyên tường` |
+| Chỉ liệt kê lỗi, không sửa | `/code kiểm tra lỗi, chỉ báo thôi` |
+| Việc lớn nhiều bước | `/code plan thêm đăng nhập và phân quyền`, rồi `/code tiếp` |
+| Tạo dự án mới | `/code tạo game rắn săn mồi bằng pygame` |
+| Nhắc thêm khi agent đang làm | `/hint lỗi nằm ở hàm update` (Telegram) · gõ vào ô chat (VS Code) |
+| Hoàn tác lần sửa | `/undo` |
+| Xem / đổi cấu hình | `/code config` · `/code config max_llm_calls 12` |
+
+Chi tiết từng phần ở các mục bên dưới.
 
 ## Gemini free tier: tiết kiệm và bảo mật
 
@@ -247,21 +453,7 @@ Khi agent cần hỏi lại (chọn project, duyệt patch, câu hỏi của Cod
 
 Extension trong `vscode-extension/` đưa hub vào VS Code: khung chat ở thanh bên trái, tự gửi kèm file đang mở và đoạn đang chọn. Khi Code Agent đề xuất sửa file, mỗi file mở trong **trình diff của VS Code** (trái: file trên đĩa, phải: bản đề xuất). Bấm **Chấp nhận** hoặc **Từ chối** trong khung chat hoặc trên thông báo. Chưa có gì được ghi trước khi bạn chấp nhận.
 
-**Cài đặt** (một lần):
-
-```powershell
-cd D:\Trietdeptrai\agent-hub\vscode-extension
-npm install
-npm run package
-code --install-extension agent-hub-vscode-0.3.0.vsix --force
-```
-
-Rồi trong VS Code Settings (JSON) đặt Python đã cài agent-hub và thư mục chứa `.env`:
-
-```json
-"agentHub.pythonPath": "C:/Users/<bạn>/miniconda3/envs/agent-hub/python.exe",
-"agentHub.hubDir": "D:/Trietdeptrai/agent-hub"
-```
+**Cài đặt:** xem [Bước 5 của phần Cài đặt](#bước-5-cài-extension-vs-code-build-cả-extension-lẫn-webview) (build extension và webview, cài `.vsix`, đặt `agentHub.pythonPath` và `agentHub.hubDir`).
 
 **Cách dùng**
 - Biểu tượng **Agent Hub** ở thanh bên trái → gõ câu hỏi như trong CLI. Không có prefix thì hub tự định tuyến.
@@ -532,8 +724,73 @@ Số lần gọi thường gặp:
   - Sửa file chính của game/GUI/server chạy được không cần màn hình (pygame với `SDL_VIDEODRIVER=dummy`, Qt offscreen, Flask/FastAPI/`http.server`…) thì agent tự chạy thử vài giây, rồi dừng cả cây tiến trình.
   - Chương trình loại này **thoát ngay** thì tính là lỗi, không phải ✓. Script thường thoát là bình thường và không tự chạy, vì có thể ghi file hoặc chờ nhập.
   - Bạn báo "không chạy / mở không lên / tự tắt" thì agent chạy thử trước khi sửa, đưa kết quả thật vào context và đọc hết file chính.
+- **Tìm lỗi trước khi sửa** ([diagnose.py](src/hub/agents/code/diagnose.py)): câu như "kiểm tra xem game bị lỗi gì", "tại sao
+  bị crash", "sửa lỗi…" (không kèm traceback) đi thẳng tới Code Agent, không qua `/run`. Trước khi gọi model, agent tự kiểm tra
+  trên máy, 0 request:
+  - biên dịch mọi file Python (lỗi cú pháp);
+  - tên chưa định nghĩa, import hỏng (ruff, hoặc pyflakes, nếu đã cài; import không dùng không tính là lỗi);
+  - test của dự án (pytest; `npm test`, `go vet`, `cargo check` khi có);
+  - chạy thử chương trình chính có giới hạn thời gian (game/GUI chạy với màn hình ảo).
 
-Chọn model: `/code` dùng `get_llm("code")` và `get_llm("code_strong")` của ModelRouter. Đặt `HUB_MODEL_CODE` và `HUB_MODEL_CODE_STRONG` trong `.env` để chọn model. Nếu để trống `HUB_MODEL_CODE_STRONG`, `code_strong` lấy các model không phải lite trong `HUB_MODELS` trước (flash/pro), lite để dự phòng.
+  Model nhận đúng các lỗi thật này (kèm dòng lỗi) rồi mới đề xuất sửa. Sau khi sửa, đúng các kiểm tra đã báo lỗi được chạy lại;
+  còn lỗi thì vào vòng tự sửa như bình thường.
+  - Không thấy lỗi và bạn không mô tả hiện tượng: agent báo đã kiểm tra những gì và hỏi hiện tượng cụ thể, **không gọi model**,
+    không bịa patch. Có mô tả hiện tượng (vd "rắn đi xuyên tường"): model tìm lỗi logic; không chắc thì hỏi lại chứ không bị ép sửa.
+  - `/code kiểm tra lỗi, chỉ báo thôi`: chỉ liệt kê lỗi, không sửa (0 request). `/run kiểm tra lỗi` cũng cho cùng báo cáo.
+- **Lỗi logic (chạy được nhưng làm sai), vd "tại sao rắn đi xuyên tường":**
+  - **Chơi thử game bằng phím giả** ([game_probe.py](src/hub/agents/code/game_probe.py), 0 request): game pygame chạy trên
+    màn hình ảo, Python bấm phím hợp với mô tả (sang phải, lên, cách…) rồi ở mỗi khung hình (tối đa 2 lần/giây) ghi lại
+    các biến của vòng lặp game (điểm, vị trí rắn, hướng, `game_over`…) và chụp ảnh. Model đọc các biến này như một bảng
+    theo thời gian để thấy chỗ sai; ảnh chụp có trong báo cáo (Telegram gửi kèm ảnh). Model cũng tự gọi được công cụ
+    `play` với phím và thời điểm nó chọn (vd `RIGHT@0.5 DOWN@2`) để thử lại.
+  - **Tái hiện lỗi trước khi sửa** ([repro.py](src/hub/agents/code/repro.py), 1 request): model viết code gọi thẳng code của
+    dự án và `assert` hành vi đúng. Python chạy nó: fail ở assertion nghĩa là đã tái hiện được lỗi; phần tái hiện đi kèm khi
+    đề xuất sửa và **phải chạy qua sau khi sửa** (nằm trong các kiểm tra chạy lại). Chạy qua hoặc hỏng thì model được báo
+    là chưa tái hiện được. Muốn giữ làm test hồi quy, model thêm nó vào patch (bạn duyệt như mọi file khác).
+    - Python: một script trong thư mục dữ liệu của hub, không ghi vào dự án.
+    - JS/TS, Go, Rust: một file test theo framework của dự án (vitest, jest, `node --test`, `go test`, `cargo test`), chạy
+      trong **bản sao tạm** của dự án nên file của bạn không bị đụng.
+    - Tắt bằng `/code config repro_first false`.
+
+### Công cụ lấy bằng chứng của Code Agent
+
+Model tự gọi các công cụ này trong vòng tìm hiểu (0 request mỗi lần chạy, chỉ tốn lượt của model):
+
+| Công cụ | Làm gì |
+|---|---|
+| `refs` | Nơi định nghĩa và **mọi chỗ dùng** một hàm/class/biến, mọi ngôn ngữ phổ biến ([symbols.py](src/hub/agents/code/symbols.py)). Sau khi sửa, Python cũng báo tên bị xoá/đổi mà file JS/TS/Go/Rust/C# khác vẫn dùng. |
+| `trace` | **Xem giá trị biến** tại một dòng mỗi lần dòng đó chạy khi chạy test/chương trình ([trace.py](src/hub/agents/code/trace.py)). Python: `sys.settrace`, không sửa file nào; biểu thức được kiểm tra trước (chỉ tên biến, thuộc tính, chỉ số, phép tính, `len/min/max…`). JS/TS, Go, Rust, C#, Java, Kotlin: chèn dòng in tạm vào bản sao dự án. "Dòng không chạy lần nào" cũng là bằng chứng. |
+| `run_tests`, `run` | Chạy test / chạy thử chương trình có sẵn. |
+| `play` | Chơi thử game pygame bằng phím giả, ghi biến theo thời gian. |
+| `browse` | Mở web app của dự án trong Chromium ẩn: lỗi console, request hỏng, bấm thử nút, ảnh chụp ([webcheck.py](src/hub/agents/code/webcheck.py)). URL `localhost` (app bạn đang chạy) hoặc file `.html` của dự án (Python tự phục vụ thư mục dự án ở 127.0.0.1, file bí mật và file ẩn trả 404). Cần Playwright. |
+| `research` | Tra web (tài liệu, thông báo lỗi lạ), 1-2 request. |
+
+Server JS/Go/Rust (express/fastify/koa, `net/http`/gin/echo/fiber, axum/actix/rocket) cũng được tự chạy thử vài giây sau
+khi sửa và khi tìm lỗi, như game/server Python ([commands.py](src/hub/agents/code/commands.py)). CLI và GUI không tự chạy
+(có thể ghi file hoặc cần màn hình). Cổng đang bận thì bỏ qua, không tính là lỗi.
+
+### Cách Code Agent sửa: bản nháp, nhật ký, đổi model
+
+- **Chạy thử bản nháp trước khi hỏi bạn** ([shadow.py](src/hub/agents/code/shadow.py)): patch được áp dụng vào một **bản sao
+  tạm** của dự án (trong thư mục dữ liệu của hub; `node_modules`/`.venv` được liên kết, không chép) và chạy đủ các kiểm tra
+  như sau khi áp dụng thật: test, kiểm tra tĩnh, script/test tái hiện lỗi, chạy thử chương trình. Bản nháp lỗi thì agent
+  tự sửa trước (file của bạn chưa bị đụng); bạn chỉ được hỏi duyệt bản đã chạy qua, và trang duyệt ghi rõ điều đó. Áp dụng
+  đúng bản nháp đó thì kết quả kiểm tra được dùng lại, không chạy lần hai. Dự án quá lớn để chép (> 6000 file / 150 MB):
+  bỏ qua bước này. Tắt: `/code config verify_draft false`.
+- **Nhật ký điều tra:** model ghi điều đã xác định / đã loại trừ kèm bằng chứng; Python ghi thêm mỗi lần sửa và kết quả kiểm
+  tra. Nhật ký đi theo mọi lượt và lần sửa sau ("đừng thử lại hướng đã loại trừ") và nằm cuối báo cáo. Nhận định mới nhất
+  của model hiện trong tiến trình ("Nhận định: …").
+- **Ngân sách theo tiến triển:** lần sửa nào cũng làm số lỗi giảm (test fail, lỗi type, lỗi lint) thì được thêm tối đa 2 lần
+  sửa (và 4 request); đứng yên thì dừng như cũ. Tắt: `adaptive_budget false`.
+- **Đổi model khi kẹt:** sửa 2 lần vẫn đúng một lỗi thì thay vì dừng, agent thử thêm một lần với model khác: `code` → model
+  mạnh (`code_strong`), model mạnh → `code_alt` (model đứng thứ hai trong pool, hoặc `HUB_MODEL_CODE_ALT`, vd một model
+  OpenRouter/Ollama). Tắt: `escalate_model false`.
+- **Ý kiến thứ hai (tuỳ chọn, +1 request):** `/code config second_opinion true` để patch từ 60 dòng được một model khác đọc
+  lại trước khi tới bạn; lỗi thật nó chỉ ra được sửa trước, còn lại hiện trên trang duyệt.
+- **Gợi ý giữa chừng:** đang chạy mà bạn nghĩ ra điều gì ("lỗi nằm ở hàm update", "đừng đụng file config"): Telegram gõ
+  `/hint <gợi ý>`, VS Code cứ gõ vào ô chat khi agent đang làm. Agent đọc nó trước bước suy luận tiếp theo (0 request thêm).
+
+Chọn model: `/code` dùng `get_llm("code")`, `get_llm("code_strong")` và khi bị kẹt `get_llm("code_alt")` của ModelRouter. Đặt `HUB_MODEL_CODE` và `HUB_MODEL_CODE_STRONG` trong `.env` để chọn model. Nếu để trống `HUB_MODEL_CODE_STRONG`, `code_strong` lấy các model không phải lite trong `HUB_MODELS` trước (flash/pro), lite để dự phòng.
 
 **Thinking** (model suy nghĩ trước khi trả lời: tốn thêm token, không tốn thêm request). Mặc định Code Agent 4096 token, Code Agent mạnh 8192, Chat/QA/Research 1024, supervisor để model tự quyết. Đổi bằng `HUB_THINKING_<AGENT>` (`-1` = model tự quyết, `0` = tắt), tắt hết bằng `HUB_THINKING=false`, hoặc trong trang Cài đặt → Model & API. Model nào không nhận cấu hình thinking (lỗi 400) thì hub tự gọi lại không có thinking và ghi nhớ cho các lần sau.
 
@@ -551,7 +808,15 @@ src/hub/agents/code/
 ├── commands.py    # phân loại lệnh (tự chạy / hỏi / chặn), chạy thử có giới hạn
 ├── checks.py      # kiểm tra tự động cho JS/TS, Go, Rust, C# và nhận lỗi có từ trước
 ├── autofix.py     # ruff/eslint --fix trước khi gọi Gemini, nhận ra lần sửa không tiến triển
-├── loop.py        # vòng gọi công cụ (read/grep/glob/ls/outline/run_tests/run/research)
+├── loop.py        # vòng gọi công cụ (read/grep/glob/ls/outline/refs/run_tests/run/trace/play/browse/research)
+├── diagnose.py    # tìm lỗi thật trước khi sửa (biên dịch, kiểm tra tĩnh, test, chạy thử)
+├── repro.py       # tái hiện lỗi logic bằng script/test trước khi sửa
+├── shadow.py      # bản sao tạm của dự án: chạy thử bản nháp, log tạm, test tái hiện
+├── trace.py       # công cụ trace: giá trị biến tại một dòng
+├── symbols.py     # công cụ refs, tên bị xoá vẫn được dùng (nhiều ngôn ngữ)
+├── webcheck.py    # công cụ browse cho web app của dự án
+├── game_probe.py  # công cụ play: chơi thử game pygame bằng phím giả
+├── hints.py       # gợi ý người dùng gửi khi agent đang chạy (/hint)
 ├── explore.py     # import graph, symbol index, AST slicing, Python review, công thức đã học
 ├── tools.py       # context, patch, diff, backup, git (chỉ đọc), kiểm tra
 ├── prompts.py     # prompt và schema cho Gemini

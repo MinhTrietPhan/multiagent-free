@@ -163,7 +163,7 @@ def test_does_not_run_report_runs_the_program_first(project, tmp_path, monkeypat
     llm = FakeLLM([fix])
     reply, said = run(make_app(llm, tmp_path), "chạy server.py xong mở lên không chạy luôn", answers=["y"])
     first = llm.proposal_prompts[0]
-    assert "<run_result>" in first and "THOÁT NGAY" in first and "if __name__" in first     # whole file read
+    assert "<diagnosis>" in first and "THOÁT NGAY" in first and "if __name__" in first     # whole file read
     assert "main()" in (project / "server.py").read_text()
     assert "python server.py" in reply                       # the fixed server was started again after the patch
 

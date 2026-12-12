@@ -452,7 +452,7 @@ class StructuredOutputRouter:
 # Thinking budget per agent (tokens the model may spend reasoning before it answers: costs tokens, not requests).
 # None = model default. Override with HUB_THINKING_<AGENT> (0 = off, -1 = dynamic); HUB_THINKING=false turns it off.
 # The supervisor keeps the model default: some models reject 0 ("cannot turn thinking off") with a bare HTTP 400.
-THINKING_DEFAULTS = {"chat": 1024, "qa": 1024, "research": 1024, "code": 4096, "code_strong": 8192}
+THINKING_DEFAULTS = {"chat": 1024, "qa": 1024, "research": 1024, "code": 4096, "code_strong": 8192, "code_alt": 8192}
 
 
 def thinking_budget(agent: str | None) -> int | None:
@@ -469,7 +469,7 @@ def thinking_budget(agent: str | None) -> int | None:
 
 # Output cap per agent (tokens, thinking included). A normal patch is 2-8k tokens; 32k still fits a ~2000-line file
 # rewrite, and a model that runs away (repeating itself) stops at half of Gemini's 65k default, saving time and TPM.
-MAX_OUTPUT_DEFAULTS = {"code": 32768, "code_strong": 32768}
+MAX_OUTPUT_DEFAULTS = {"code": 32768, "code_strong": 32768, "code_alt": 32768}
 
 
 def max_output_tokens(agent: str | None) -> int | None:
@@ -481,7 +481,7 @@ def max_output_tokens(agent: str | None) -> int | None:
         except ValueError:
             return MAX_OUTPUT_DEFAULTS.get(agent or "")
         return value if value > 0 else None
-    if agent == "code_strong" and os.getenv("HUB_MAX_OUTPUT_CODE", "").strip():
+    if agent in {"code_strong", "code_alt"} and os.getenv("HUB_MAX_OUTPUT_CODE", "").strip():
         return max_output_tokens("code")
     return MAX_OUTPUT_DEFAULTS.get(agent or "")
 
@@ -500,17 +500,27 @@ def _is_lite(model: str) -> bool:
 def get_model_router(agent: str | None = None):
     """Return a shared router; optional per-agent model preference precedes the common fallback pool.
 
-    `code_strong` without HUB_MODEL_CODE_STRONG puts the non-lite models (flash/pro) first, lite ones last."""
-    preferred = os.getenv(f"HUB_MODEL_{agent.upper()}") if agent else None
-    rest = [m for m in MODEL_POOL if m != preferred]
-    if agent == "code_strong" and not preferred:
-        rest = [m for m in rest if not _is_lite(m)] + [m for m in rest if _is_lite(m)]
-    pool = ([preferred] if preferred else []) + rest
+    `code_strong` without HUB_MODEL_CODE_STRONG puts the non-lite models (flash/pro) first, lite ones last.
+    `code_alt` (a second opinion when the Code Agent is stuck) without HUB_MODEL_CODE_ALT starts with the model that
+    comes SECOND in that order, so it is a different model from the one that got stuck."""
+    pool = pool_for(agent)
     budget, cap = thinking_budget(agent), max_output_tokens(agent)
     if budget is None:
         return ModelRouter(get_llm_models(pool, max_output_tokens=cap), agent=agent)
     return ModelRouter(get_llm_models(pool, thinking_budget=budget, max_output_tokens=cap), agent=agent,
                        plain_models=get_llm_models(pool, max_output_tokens=cap))
+
+
+def pool_for(agent: str | None) -> list[str]:
+    """Model names in the order the router tries them for this agent."""
+    preferred = os.getenv(f"HUB_MODEL_{agent.upper()}") if agent else None
+    rest = [m for m in MODEL_POOL if m != preferred]
+    if agent in {"code_strong", "code_alt"} and not preferred:
+        rest = [m for m in rest if not _is_lite(m)] + [m for m in rest if _is_lite(m)]
+        if agent == "code_alt" and len(rest) > 1:
+            strong = os.getenv("HUB_MODEL_CODE_STRONG", "").strip() or rest[0]
+            rest = [m for m in rest if m != strong] + [strong]
+    return ([preferred] if preferred else []) + rest
 
 
 def get_llm(agent: str | None = None):

@@ -489,7 +489,7 @@ def attachments_in(text: str) -> list[Path]:
     found = []
     for raw in _ATTACHMENT.findall(text or ""):
         path = Path(raw.strip()).resolve()
-        if path.is_file() and path.is_relative_to(base) and path.parent.name in {"browser", "charts"}:
+        if path.is_file() and path.is_relative_to(base) and path.parent.name in {"browser", "charts", "game"}:
             found.append(path)
     return list(dict.fromkeys(found))[:4]
 
@@ -508,6 +508,38 @@ async def _send_attachments(message, text: str) -> None:
                 await message.reply_document(document=handle, filename=path.name)
         except Exception as exc:
             LOGGER.warning("Could not send attachment %s: %s", path.name, exc)
+
+
+def is_hint_update(update) -> bool:
+    message = getattr(update, "effective_message", None)
+    text = (getattr(message, "text", None) or "").lstrip()
+    return text.casefold().startswith("/hint")
+
+
+def hint_first_processor():
+    """Updates are handled one at a time, in order, as before; only `/hint …` skips the queue, so a hint reaches the
+    Code Agent while it is still working on the previous message."""
+    from telegram.ext import BaseUpdateProcessor
+
+    class HintFirst(BaseUpdateProcessor):
+        def __init__(self):
+            super().__init__(max_concurrent_updates=16)
+            self._ordered = asyncio.Lock()          # FIFO: every other update keeps its turn
+
+        async def do_process_update(self, update, coroutine) -> None:
+            if is_hint_update(update):
+                await coroutine
+                return
+            async with self._ordered:
+                await coroutine
+
+        async def initialize(self) -> None:
+            pass
+
+        async def shutdown(self) -> None:
+            pass
+
+    return HintFirst()
 
 
 def main() -> None:
@@ -578,6 +610,7 @@ def main() -> None:
         lines.extend(["/agents — danh sách agent", "/usage [routes] — lượng dùng LLM hôm nay · định tuyến 7 ngày",
                       "/privacy — dữ liệu đã gửi lên LLM",
                       "/allow — thư mục agent được làm việc (xem · thêm · bỏ)",
+                      "/hint <gợi ý> — nhắn thêm cho Code Agent đang chạy (vd: lỗi nằm ở hàm update)",
                       "/recall <từ khoá> — tìm lại hội thoại cũ (không gọi LLM)",
                       "/schedule HH:MM <lệnh> · list · del <id> — chạy lệnh mỗi ngày",
                       "/research deep <câu hỏi> — research sâu (tối đa 6 lần gọi LLM)",
@@ -899,7 +932,14 @@ def main() -> None:
         photo = update.effective_message.photo[-1]          # largest size Telegram kept
         await image_message(update, photo, f"photo-{photo.file_unique_id}.jpg", photo.file_size)
 
-    application = Application.builder().token(token).post_init(start_scheduler).build()
+    async def hint_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await authorized(update) or update.effective_message is None:
+            return
+        from ...agents.code.hints import add_hint
+        await _send_text(update.effective_message, add_hint(" ".join(context.args or [])))
+
+    application = (Application.builder().token(token).post_init(start_scheduler)
+                   .concurrent_updates(hint_first_processor()).build())
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("recall", recall_command))
     application.add_handler(CommandHandler("schedule", schedule_command))
@@ -909,6 +949,7 @@ def main() -> None:
     application.add_handler(CommandHandler("usage", usage_command))
     application.add_handler(CommandHandler("privacy", privacy_command))
     application.add_handler(CommandHandler("allow", allow_command))
+    application.add_handler(CommandHandler("hint", hint_command))
     application.add_handler(CommandHandler("undo", undo_cmd))
     application.add_handler(CommandHandler("doctor", doctor_cmd))
     application.add_handler(CommandHandler("review", review_cmd))

@@ -355,6 +355,7 @@ def test_invalid_patch_is_repaired_without_user_seeing_it(project, tmp_path):
 
 
 def test_failed_tests_trigger_slim_repair(project, tmp_path):
+    write_settings(tmp_path, verify_draft=False)          # the repair AFTER applying (drafts: test_code_tools_v2)
     llm = FakeLLM([proposal(BREAK_ADD), proposal(FIX_ADD)])
     reply, said = run(make_app(llm, tmp_path), "đổi add trong src/calc.py", ["y"])
     assert llm.calls == 2 and len(said) == 1          # the repair stays in the approved file: applied unasked
@@ -369,6 +370,7 @@ def test_failed_tests_trigger_slim_repair(project, tmp_path):
 
 
 def test_second_repair_upgrades_the_model(project, tmp_path):
+    write_settings(tmp_path, verify_draft=False, escalate_model=False)
     llm = FakeLLM([proposal(BREAK_ADD), proposal(modify("return a - b", "return a * b")),
                    proposal(modify("return a * b", "return a + b"))])
     reply, _ = run(make_app(llm, tmp_path), "đổi add trong src/calc.py", ["y", "y", "y"])
@@ -376,6 +378,7 @@ def test_second_repair_upgrades_the_model(project, tmp_path):
 
 
 def test_repair_attempts_are_bounded(project, tmp_path):
+    write_settings(tmp_path, verify_draft=False, escalate_model=False, adaptive_budget=False)
     llm = FakeLLM([proposal(BREAK_ADD)])                                    # keeps proposing a stale/broken patch
     reply, _ = run(make_app(llm, tmp_path), "đổi add trong src/calc.py", ["y"])
     assert llm.calls == 3                                                   # 1 + max_repair_attempts(2), no infinite loop
@@ -866,8 +869,9 @@ def test_repeating_the_same_calls_ends_the_loop(project, tmp_path):
 
 
 def test_run_tests_tool_reproduces_before_editing(project, tmp_path):
+    write_settings(tmp_path, repro_first=False)          # this test is about the run_tests tool, not the repro step
     llm = FakeLLM([tools({"tool": "run_tests", "path": "tests/test_calc.py"}), proposal(ADD_SUB)])
-    run(make_app(llm, tmp_path), "sửa lỗi trong src/calc.py", ["n"])
+    run(make_app(llm, tmp_path), "sửa lỗi add cộng ra kết quả sai trong src/calc.py", ["n"])
     assert "[OK]" in llm.proposal_prompts[1] and "passed" in llm.proposal_prompts[1]
     msg, _ = cl.run_tool(project, {"tool": "run_tests", "path": "src/calc.py"}, cs.CodeSettings(), ct.ToolBudget(5))
     assert msg.startswith("LỖI: run_tests chỉ nhận một file test")                # not a test file: nothing runs

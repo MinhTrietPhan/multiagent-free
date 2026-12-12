@@ -183,6 +183,11 @@ def _is_data_question(text: str, last_agent: str | None) -> bool:
     return last_agent == "data" and _has(text, _DATA_WORDS) and not _URL.search(text)
 
 
+# "game", "code hiện tại", "dự án của tôi": the user's own program, not a general question ("lỗi 404 là gì")
+_OWN_WORK = re.compile(r"\b(?:game|code|mã nguồn|dự án|project|app|ứng dụng|chương trình|web|trang|tool|bot|script)\b"
+                       r"|\b(?:hiện tại|của tôi|của mình|này)\b|\.\w{1,4}\b", re.IGNORECASE)
+
+
 def keyword_route(request: str, names: list[str], last_agent: str | None = None) -> str | None:
     """Python routing for unambiguous messages; ``None`` means "ask the LLM".
 
@@ -221,6 +226,10 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None)
         return "git"                    # "commit và push", "tạo nhánh feature/x", "mở pull request"
     if "code" in names and wants_new_project(original):
         return "code"                   # "làm cho tôi game rắn ở desktop": build a new project
+    if "code" in names and _OWN_WORK.search(text):
+        from .agents.code.diagnose import wants_diagnosis
+        if wants_diagnosis(text) and not re.match(r"\s*(?:tại sao|vì sao|sao)\b", text):
+            return "code"               # ("tại sao import này lỗi?" stays a question: QA explains it)               # "kiểm tra xem game bị lỗi gì": find the real errors, then fix (not /run)
     kinds: set[str] = set()
     if "research" in names and (_has(text, _RESEARCH_MARKERS) or _URL.search(text)):
         kinds.add("research")           # a pasted link is read and summarized by the research agent

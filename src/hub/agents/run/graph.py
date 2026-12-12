@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Annotated, TypedDict
 
@@ -88,6 +89,12 @@ def build_run_graph(checkpointer=None, settings_loader=load_settings):
         if not ok:
             return finish(note)
         lines, asked = rp.expand(request, root)
+        if not lines and asked == "unclear" and re.search(r"lỗi|bug|kiểm tra|check|crash|sai", request, re.IGNORECASE):
+            # "/run kiểm tra lỗi": not a command, but the checks of the project answer it (0 requests)
+            from ..code import diagnose
+            settings = settings_loader()
+            diag = diagnose.collect(root, settings.command_timeout, getattr(settings, "python_path", ""))
+            return finish(diagnose.render_report(diag, root, only=True), str(root))
         if not lines and asked == "unclear":
             return finish("Không hiểu đây là lệnh nào. Gõ đúng lệnh cần chạy, vd `/run pytest -x`, `/run npm run build`, "
                           "hoặc `/run test` · `/run build` · `/run install`.", str(root))

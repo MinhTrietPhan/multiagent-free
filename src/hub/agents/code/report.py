@@ -86,6 +86,19 @@ def render_approval_prompt(state: dict) -> str:
     for warning in (state.get("warnings") or [])[:5]:
         head.append(f"Cảnh báo: {_clip(warning, 200)}")
     plan_checks = state.get("checks_plan") or []
+    notes = [n for n in state.get("review_notes") or [] if n]
+    earlier = [n.split("]", 1)[-1].strip() for n in notes if n.startswith("[bản nháp trước]")]
+    if earlier:
+        head += ["", "Model thứ hai đã chỉ ra ở bản nháp trước (bản này đã sửa lại): " + _clip("; ".join(earlier), 400)]
+    elif notes and notes != ["không thấy lỗi"]:
+        head += ["", "Model thứ hai lưu ý: " + _clip("; ".join(notes), 400)]
+    elif notes:
+        head += ["", "✓ Model thứ hai đã đọc lại patch: không thấy lỗi."]
+    dry = state.get("dry_run") or {}
+    if dry.get("ok"):
+        passed = [c["cmd"] for c in dry.get("checks") or [] if not c.get("skipped")]
+        head += ["", "✓ Đã chạy thử bản nháp trên một bản sao dự án (file của bạn chưa bị sửa): "
+                 + (_clip(", ".join(passed), 300) or "không có kiểm tra nào chạy") + " — đều qua."]
     head.append("")
     head.append("Lệnh sẽ chạy: " + ("; ".join(display_command(c) for c in plan_checks)
                                     if plan_checks else "(không chạy kiểm tra tự động)"))

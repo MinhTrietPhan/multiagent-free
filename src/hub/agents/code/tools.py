@@ -20,7 +20,8 @@ from ...project_files import iter_project_files
 from ...privacy import has_placeholder, redact_text
 from ...progress import report as progress
 from ..context.tools.pyparse import analyze
-from .explore import focus_terms, related_files, slice_python, slice_text, top_symbols
+from .explore import focus_terms, related_files, slice_python, slice_text
+from .symbols import top_symbols_any
 from .security import PathDenied, check_read, check_write, is_allowed_command, is_private_path, normalize_rel
 from .checks import display as display_check, is_allowed_check, language_checks, unrelated_failure
 
@@ -696,8 +697,8 @@ def build_changes(root: Path, edits: list[dict], allow_shrink: bool = False, lit
         diff, added, removed = _diff(rel, original, text)
         if removed > 40:
             warnings.append(f"{rel}: patch xoá {removed} dòng; hãy kiểm tra kỹ.")
-        before = top_symbols(original) if rel.endswith(".py") else []
-        after = top_symbols(text) if rel.endswith(".py") else []
+        before = top_symbols_any(rel, original)           # Python: AST; JS/TS/Go/Rust/C#…: definitions by pattern
+        after = top_symbols_any(rel, text)
         if plan_text is not None and original is not None and rel.endswith(".py"):
             lost = [s for s in before if s not in after and not _mentioned(s, plan_text)]
             if _main_guard_start(original) is not None and _main_guard_start(text) is None \
@@ -1004,7 +1005,7 @@ def stale_references(root: Path, changes: list[dict], limit: int = 20) -> dict |
 
 
 def run_checks(root: Path, commands: list[list[str]], timeout: int, budget: ToolBudget, python: str = "",
-               changed: list[str] | None = None) -> list[dict]:
+               changed: list[str] | None = None, env: dict[str, str] | None = None) -> list[dict]:
     """Run allowlisted checks. `changed` (files of the patch) lets whole-project checks tell old errors apart."""
     root = Path(root).resolve()
     py = project_python(root, python)
@@ -1020,7 +1021,7 @@ def run_checks(root: Path, commands: list[list[str]], timeout: int, budget: Tool
         progress(f"Chạy kiểm tra: {label}")
         try:
             done = subprocess.run(argv, cwd=root, capture_output=True, text=True, timeout=timeout,
-                                  env=_clean_env(), encoding="utf-8", errors="replace")
+                                  env=env or _clean_env(), encoding="utf-8", errors="replace")
         except subprocess.TimeoutExpired:
             results.append({"cmd": label, "ok": False, "skipped": False, "output": f"Quá thời gian {timeout}s."})
             continue

@@ -86,6 +86,9 @@ class Server:
             elif str(method).startswith("settings."):
                 from ...settings_api import handle as settings_handle
                 emit({"type": "result", **settings_handle(method, params)})
+            elif method == "hint":
+                from ...agents.code.hints import add_hint
+                emit({"type": "result", "text": add_hint(str(params.get("text") or ""))})
             elif method == "ping":
                 emit({"type": "result", "version": PROTOCOL_VERSION})
             else:
@@ -117,7 +120,8 @@ class Server:
             except ValueError as exc:
                 self.write({"type": "error", "message": f"JSON không hợp lệ: {exc}"})
                 continue
-            if str(request.get("method") or "").startswith("settings."):
+            method = str(request.get("method") or "")
+            if method.startswith("settings.") or method == "hint":
                 # The settings page must answer while an agent is busy on the worker thread.
                 thread = threading.Thread(target=self.handle, args=(request,), daemon=True)
                 thread.start()

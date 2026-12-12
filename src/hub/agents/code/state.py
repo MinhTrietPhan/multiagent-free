@@ -31,6 +31,16 @@ class CodeState(TypedDict, total=False):
     explore_log: list[str]  # tool calls the model made in the tool loop (shown in approval/report)
     touched: list[str]      # files already changed in this run (re-read first when repairing)
     feedback: str           # why the previous proposal was rejected / failed
+    diagnosis: dict         # real errors found before the first proposal (diagnose.py): found, rerun, smoke, checks
+    diagnosis_reply: str    # report-only / nothing found: the reply, without any request
+    repro_pending: bool     # a described logic bug no check shows: the repro node writes a script first
+    journal: list[str]      # investigation log: what was established / ruled out, each repair and its result
+    hints: list[str]        # messages the user sent while the agent was working (read at each pass)
+    escalated: str          # model key used after the repairs got stuck with the first one ("" = not escalated)
+    failure_counts: list[int]  # number of failing checks after each attempt: shrinking = progress (extra budget)
+    budget_bonus: int       # extra repair attempts granted because the repairs were making progress
+    dry_run: dict           # checks run on the DRAFT patch in a copy of the project, before approval
+    review_notes: list[str] # second model's remarks on a large patch (optional, 1 request)
     model_key: str
     proposal_model: str          # model that wrote the proposal (lite models get stricter checks)
 

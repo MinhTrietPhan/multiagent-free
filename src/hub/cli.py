@@ -594,6 +594,10 @@ def main():
             from .workspace import allow_command
             print(allow_command(text[len(cmd):].strip()))
             continue
+        if cmd == "/hint":
+            from .agents.code.hints import add_hint
+            print(add_hint(text[len(cmd):].strip()))
+            continue
         if cmd == "/skills":
             skills = SkillRegistry().load_all()
             print("Skills:" if skills else "Chưa có skill. Tạo skills/<tên>/SKILL.md hoặc ~/.agent-hub/skills/<tên>/SKILL.md")

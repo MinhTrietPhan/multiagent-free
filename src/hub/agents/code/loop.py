@@ -29,9 +29,10 @@ from .security import PathDenied, check_read, is_private_path, normalize_rel
 from .tools import (MAX_FILE_BYTES, TEXT_EXTS, ToolBudget, _file_section, _is_test_file, has_pytest,
                     project_python, read_text_file, run_checks)
 
-TOOLS = ("read", "grep", "glob", "ls", "outline", "run_tests", "run", "research")
+TOOLS = ("read", "grep", "glob", "ls", "outline", "refs", "run_tests", "run", "trace", "play", "browse", "research")
+RUNS = {"run_tests", "run", "trace", "play", "browse"}          # tools that run the project's code: capped per pass
 MAX_CALLS_PER_TURN = 6
-MAX_TEST_RUNS = 2            # per propose pass: tests are slow
+MAX_TEST_RUNS = 3            # per propose pass (run_tests/run/trace/play): runs are slow
 MAX_RESEARCH = 1             # per propose pass: a web look-up costs up to RESEARCH_COST requests
 RESEARCH_COST = 2
 RESEARCH_CAP = 5000
@@ -98,9 +99,9 @@ def _scope_filter(root: Path, scope: str):
 
 def call_signature(call: dict) -> tuple:
     if call.get("tool") == "research":
-        return ("research", research_query(call).casefold(), "", 0, 0)
+        return ("research", research_query(call).casefold(), "", 0, 0, "")
     return (call.get("tool"), normalize_rel(call.get("path") or ""), call.get("pattern") or "",
-            int(call.get("start") or 0), int(call.get("end") or 0))
+            int(call.get("start") or 0), int(call.get("end") or 0), " ".join(str(call.get("command") or "").split()))
 
 
 def describe_call(call: dict) -> str:
@@ -108,12 +109,20 @@ def describe_call(call: dict) -> str:
     if tool == "read":
         start, end = int(call.get("start") or 0), int(call.get("end") or 0)
         return f"read {path}" + (f":{start or 1}-{end or 'hết'}" if start or end else "")
-    if tool in {"grep", "glob"}:
+    if tool in {"grep", "glob", "refs"}:
         return f"{tool} `{pattern[:60]}`" + (f" trong {path}" if path else "")
     if tool == "run_tests":
         return "run_tests" + (f" {path}" if path else "")
     if tool == "run":
         return f"run `{' '.join(str(call.get('path') or '').split())[:80]}`"
+    if tool == "play":
+        return f"play {path or 'game'} `{pattern[:60]}`"
+    if tool == "browse":
+        target = str(call.get("path") or "").strip()[:80] or "index.html"
+        return f"browse {target}" + (f" bấm `{pattern[:60]}`" if pattern else "")
+    if tool == "trace":
+        command = " ".join(str(call.get("command") or "").split())[:60]
+        return f"trace {path}:{call.get('start') or 0} `{pattern[:60]}`" + (f" khi chạy `{command}`" if command else "")
     if tool == "research":
         return f"research `{research_query(call)[:80]}`"
     return f"{tool} {path or '.'}"
@@ -290,6 +299,19 @@ def tool_run(root: Path, command: str, settings) -> str:
     return f"[{status}{note}] {cmd.text}\n{result.get('output', '')[-TEST_OUTPUT_CAP:]}".strip()
 
 
+def tool_play(root: Path, entry: str, keys: str, seconds: int, settings) -> str:
+    """Play the pygame game with scripted keys and report the loop's variables (0 requests)."""
+    from . import game_probe
+
+    if not settings.auto_run_tests:
+        raise ValueError("auto_run_tests=false: người dùng tắt chạy chương trình")
+    entry = normalize_rel(entry) if entry else game_probe.game_entry(root)
+    if entry:
+        check_read(root, entry)
+    schedule = game_probe.parse_keys(keys) or game_probe.keys_for("")
+    return game_probe.render(game_probe.play(root, entry, schedule, seconds or 6, settings.python_path))
+
+
 def research_query(call: dict) -> str:
     return " ".join(str(call.get("pattern") or call.get("path") or "").split())
 
@@ -328,10 +350,22 @@ def run_tool(root: Path, call: dict, settings, budget: ToolBudget, focus: list[s
             return tool_ls(root, path), None
         if tool == "outline":
             return tool_outline(root, path), None
+        if tool == "refs":
+            from .symbols import find_refs
+            return find_refs(root, call.get("pattern") or path, path if call.get("pattern") else ""), None
         if tool == "run_tests":
             return tool_run_tests(root, path, settings, budget), None
         if tool == "run":
             return tool_run(root, path, settings), None
+        if tool == "trace":
+            from .trace import tool_trace
+            return tool_trace(root, path, int(call.get("start") or 0), call.get("pattern") or "",
+                              str(call.get("command") or ""), settings), None
+        if tool == "browse":
+            from .webcheck import tool_browse
+            return tool_browse(root, str(call.get("path") or ""), call.get("pattern") or "", settings), None
+        if tool == "play":
+            return tool_play(root, path, call.get("pattern") or "", int(call.get("end") or 0), settings), None
         if tool == "research":
             return "LỖI: research do vòng công cụ chạy riêng (cần ngân sách request)", None
         return f"LỖI: không có công cụ {tool!r}. Dùng một trong: {', '.join(TOOLS)}", None

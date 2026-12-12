@@ -81,6 +81,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
       case "cancel":
         if (this.busy) this.backend.stop();
         return;
+      case "hint":
+        return msg.text ? this.hint(msg.text) : undefined;
       case "pickFiles":
         return this.pickFiles();
       case "listFiles":
@@ -135,6 +137,16 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
       attachments: attachments.map((a) => path.basename(a)),
     });
     await this.run("send", { chat: this.chatId, text, attachments, ...ctx });
+  }
+
+  /** A hint for the agent that is working now: it skips the queue and is read before the agent's next step. */
+  private async hint(text: string): Promise<void> {
+    try {
+      const result = await this.backend.call("hint", { text });
+      this.post({ type: "hintSent", hint: text, text: String((result as { text?: string }).text ?? "") });
+    } catch (err) {
+      this.post({ type: "error", message: (err as Error).message });
+    }
   }
 
   async answer(text: string): Promise<void> {
@@ -332,14 +344,14 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
   <div id="composer">
     <div id="suggest" hidden></div>
     <div id="chips"></div>
-    <textarea id="input" rows="1" placeholder="Hỏi Agent Hub…  / lệnh · @ file"></textarea>
+    <textarea id="input" rows="1" placeholder="Hỏi, hoặc /code để sửa code…"></textarea>
     <div class="toolbar">
       <button class="icon" id="attach" title="Đính kèm file (code, PDF, DOCX, ảnh)">📎</button>
       <button class="icon" id="mention" title="Chọn file trong workspace">@</button>
       <button class="icon" id="slash" title="Lệnh và agent">/</button>
       <span class="spacer"></span>
-      <span class="tip">Enter gửi · Shift+Enter xuống dòng</span>
-      <button id="send" title="Gửi">Gửi ➤</button>
+      <span class="tip" id="tip">Enter gửi · Shift+Enter xuống dòng</span>
+      <button id="send" class="empty" title="Gửi (Enter)">↑</button>
     </div>
   </div>
   <script nonce="${nonce}" src="${js}"></script>

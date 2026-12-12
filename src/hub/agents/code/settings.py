@@ -25,7 +25,8 @@ INT_BOUNDS = {
     "max_context_chars": (2_000, 200_000),
     "command_timeout": (10, 1800),
 }
-BOOL_FIELDS = {"auto_run_tests", "learn_skills", "web_research", "auto_repair", "plan_branch", "plan_commits"}
+BOOL_FIELDS = {"auto_run_tests", "learn_skills", "web_research", "auto_repair", "plan_branch", "plan_commits",
+               "repro_first", "verify_draft", "adaptive_budget", "escalate_model", "second_opinion"}
 
 
 @dataclass(frozen=True)
@@ -42,12 +43,19 @@ class CodeSettings:
     command_timeout: int = 300
     python_path: str = ""        # interpreter used for checks (empty = project .venv, else the hub's own Python)
     learn_skills: bool = True    # after a successful run, write a recipe to <project>/.hub/skills/ (no LLM call)
+    repro_first: bool = True     # a logic bug no check shows: write a script that reproduces it before the fix
+                                 # (1 request); the fix must then make it pass
     web_research: bool = True    # the model may look up docs / an error message on the web (≤2 requests each)
     auto_repair: bool = True     # after you approve a patch, fixes of its failing checks inside the same files
                                  # are applied without asking again (ruff/eslint --fix first, Gemini only if needed)
     plan_branch: bool = True     # /code plan in a git repo works on a new branch hub/<task>; its steps then apply
                                  # after ONE approval of the plan (off: every step asks, on the current branch)
     plan_commits: bool = True    # on that branch, each finished step is committed (only the files it changed)
+    verify_draft: bool = True    # before asking you, run the checks on the DRAFT patch in a throw-away copy of the
+                                 # project; a broken draft is repaired first, so you approve a patch that passed
+    adaptive_budget: bool = True  # repairs that keep reducing the errors get up to 2 extra attempts (and requests)
+    escalate_model: bool = True  # repairs stuck on the same error: one more try with the strong / another model
+    second_opinion: bool = False  # a large patch is read by a second model before you see it (1 more request)
 
 
 def settings_path() -> Path:
@@ -151,6 +159,9 @@ def describe_settings(settings: CodeSettings, path: str | Path | None = None) ->
         "(ruff/eslint --fix trước, Gemini khi cần); /undo hoàn tác cả chuỗi.",
         "plan_branch: /code plan làm trên nhánh mới hub/<việc>, duyệt kế hoạch một lần rồi các bước tự áp dụng; "
         "tắt thì mỗi bước hỏi duyệt trên nhánh hiện tại. plan_commits: commit mỗi bước xong trên nhánh đó.",
+        "verify_draft: chạy kiểm tra trên bản NHÁP trong một bản sao dự án trước khi hỏi bạn; bản nháp lỗi thì tự sửa "
+        "trước. adaptive_budget: lần sửa nào cũng giảm lỗi thì được thêm tối đa 2 lần. escalate_model: sửa mãi cùng "
+        "một lỗi thì thử lại với model mạnh/khác. second_opinion: patch lớn được model thứ hai đọc lại (+1 request).",
     ]
     return "\n".join(lines)
 

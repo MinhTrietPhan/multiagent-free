@@ -39,7 +39,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .checks import NPM_PLACEHOLDER, npm_scripts
+from .checks import NPM_PLACEHOLDER, npm_scripts, package_json
 from .security import is_allowed_command
 
 SMOKE_SECONDS = 8
@@ -490,6 +490,49 @@ def is_entry(root: Path, rel: str, text: str | None = None) -> bool:
     return bool(re.search(r"^if\s+__name__\s*==\s*['\"]__main__['\"]", text, re.MULTILINE))
 
 
+_JS_SERVER = re.compile(r"\b(?:express|fastify|koa|hono|createServer)\b")
+_GO_SERVER = re.compile(r"ListenAndServe|gin\.|echo\.New|fiber\.New|\.Listen\(")
+_RS_SERVER = re.compile(r"\b(?:axum|actix_web|rocket|warp|TcpListener::bind)\b")
+_SOURCE_EXTS = (".js", ".mjs", ".cjs", ".ts", ".go", ".rs")
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")[:200_000]
+    except OSError:
+        return ""
+
+
+def server_entry(root: Path) -> tuple[str, Command] | None:
+    """(file, command) of a JS/Go/Rust SERVER the project can start headless, or None.
+
+    Servers are safe to smoke-run (they wait for requests). CLIs, GUIs and scripts are not started automatically:
+    they may write files, need a screen or wait for input."""
+    root = Path(root)
+    pkg = package_json(root)
+    if pkg or (root / "server.js").is_file() or (root / "index.js").is_file():
+        candidates = []
+        start = str((pkg.get("scripts") or {}).get("start", "")) if pkg else ""
+        if m := re.fullmatch(r"node\s+([\w./-]+\.(?:js|mjs|cjs))", start.strip()):
+            candidates.append(m.group(1))
+        if isinstance(pkg.get("main"), str):
+            candidates.append(pkg["main"])
+        candidates += ["server.js", "index.js", "app.js", "src/server.js", "src/index.js", "src/app.js"]
+        for rel in dict.fromkeys(c.removeprefix("./") for c in candidates):
+            text = _read(root / rel) if rel.endswith((".js", ".mjs", ".cjs")) and _safe_rel(rel) else ""
+            if text and _JS_SERVER.search(text) and ".listen(" in text:
+                return rel, Command(f"node {rel}", AUTO, "smoke", "tự chạy thử server", SMOKE_SECONDS, parts=[rel])
+    if (root / "go.mod").is_file() and _GO_SERVER.search(_read(root / "main.go")):
+        command = classify_command("go run .", root)
+        if command.tier == AUTO:
+            return "main.go", command
+    if (root / "Cargo.toml").is_file() and _RS_SERVER.search(_read(root / "src" / "main.rs")):
+        command = classify_command("cargo run", root)
+        if command.tier == AUTO:
+            return "src/main.rs", command
+    return None
+
+
 def auto_smoke(root: Path, changed: list[str], planned: list[Command]) -> list[Command]:
     """After a patch: start the changed entry program once (0 requests) when it is a GUI/server that can run headless.
 
@@ -502,6 +545,10 @@ def auto_smoke(root: Path, changed: list[str], planned: list[Command]) -> list[C
         if kind and (library.split(".")[0] in _HEADLESS or library in _HEADLESS):
             return [Command(f"python {rel}", AUTO, "smoke", f"tự chạy thử {kind} sau khi sửa", SMOKE_SECONDS,
                             parts=[rel])]
+    if any(rel.endswith(_SOURCE_EXTS) for rel in changed):
+        found = server_entry(root)
+        if found and all(c.text != found[1].text and c.kind not in {"smoke", "npm"} for c in planned):
+            return [found[1]]
     return []
 
 
@@ -526,6 +573,10 @@ def probe_entry(root: Path, default_timeout: int, python: str = "") -> tuple[str
         smoke = auto_smoke(root, [rel], [])
         if smoke:
             return rel, run_command(smoke[0], root, default_timeout, python)
+    found = server_entry(root)
+    if found:
+        rel, command = found
+        return rel, run_command(command, root, max(default_timeout, command.timeout or 0), python)
     return None
 
 
@@ -561,6 +612,10 @@ def run_command(command: Command, root: Path, default_timeout: int, python: str 
             result["note"] = f"thoát ngay sau {seconds:.1f}s"
             return result
         result["ok"] = True
+        return result
+    if smoke and re.search(r"EADDRINUSE|address already in use|Only one usage of each socket address", output,
+                           re.IGNORECASE):
+        result.update(ok=True, skipped=True, note="cổng mạng đang bận (chương trình đang chạy sẵn ở chỗ khác?)")
         return result
     if smoke and re.search(r"\bEOFError\b", output):
         result.update(ok=True, note="chương trình chờ nhập từ bàn phím (đã chạy tới bước nhập)")

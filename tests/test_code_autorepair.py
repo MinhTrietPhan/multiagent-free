@@ -4,8 +4,24 @@ from hub.agents.code import autofix as af
 from hub.agents.code.graph import auto_repair_blocker
 from hub.agents.code.settings import CodeSettings
 from hub.agents.code.undo import list_backups, undo_command
+import pytest
+
 from test_code_agent import (ADD_ONLY, BREAK_ADD, FIX_ADD, FakeLLM, make_app, modify, project, proposal,  # noqa: F401
-                             run, write_settings)
+                             run)
+from test_code_agent import write_settings as _write_settings
+
+# These tests are about repairs AFTER a patch is applied. The newer steps that act before (draft run in a copy of the
+# project, extra budget, switching models) have their own tests in test_code_tools_v2.py.
+OLD_FLOW = {"verify_draft": False, "escalate_model": False, "adaptive_budget": False}
+
+
+def write_settings(tmp_path, **values):
+    _write_settings(tmp_path, **{**OLD_FLOW, **values})
+
+
+@pytest.fixture(autouse=True)
+def after_apply_flow(tmp_path):
+    write_settings(tmp_path)
 
 FAKE_RUFF = '''import sys
 args = sys.argv[1:]

@@ -20,6 +20,7 @@ const state = {
   suggestions: [],      // current popup items
   selected: 0,
   mode: null,           // "command" | "file"
+  cancelling: false,
 };
 
 // ------------------------------------------------------------------ markdown
@@ -77,12 +78,9 @@ function add(cls, html) {
   return div;
 }
 
-const AGENT_ICONS = { chat: "💬", code: "✎", qa: "?", search: "⌕", research: "🌐", context: "🗺", docs: "📄", vision: "🖼", review: "✓", hub: "◆" };
-
 function agentHeader(agent, models) {
-  const icon = AGENT_ICONS[agent] || "◆";
-  const model = models && models.length ? `<span class="model">${esc(models.join(" → "))}</span>` : "";
-  return `<div class="head"><span class="badge">${icon} ${esc(agent || "hub")}</span>${model}</div>`;
+  const model = models && models.length ? `<span class="model">· ${esc(models.join(" → "))}</span>` : "";
+  return `<div class="head"><span class="dot"></span><span class="agent">${esc(agent || "hub")}</span>${model}</div>`;
 }
 
 function userMessage(text, extras) {
@@ -101,26 +99,76 @@ function replyMessage(m) {
     .dataset.raw = m.text;
 }
 
+// Progress: every stage the agent reports becomes a step on a small timeline (done steps keep their duration).
+// When the turn ends the timeline folds into one line ("4 bước · 12s") that can be opened again.
+const secs = (ms) => {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;
+};
+
 function startWorking(text) {
   if (!state.working) {
-    const el = add("working", `<span class="spinner"></span><span class="stage">Đang xử lý…</span><span class="elapsed"></span>` +
-      `<button class="link stop" data-act="cancel" title="Dừng agent (khởi động lại backend)">■ Dừng</button>`);
+    const el = add("steps", `<div class="steps-summary" hidden></div><ol class="steps-list"></ol>`);
     const started = Date.now();
     const timer = setInterval(() => {
-      const s = Math.round((Date.now() - started) / 1000);
-      el.querySelector(".elapsed").textContent = s >= 2 ? `${s}s` : "";
+      const live = el.querySelector("li.live .t");
+      if (live) live.textContent = secs(Date.now() - state.working.stepStarted);
     }, 1000);
-    state.working = { el, timer };
+    state.working = { el, timer, started, stepStarted: started, count: 0 };
+    addStep(text || "Đang xử lý…");
+  } else if (text) {
+    addStep(text);
   }
-  if (text) state.working.el.querySelector(".stage").textContent = text;
   scrollDown();
 }
 
-function stopWorking() {
+function addStep(text) {
+  const w = state.working;
+  const list = w.el.querySelector(".steps-list");
+  const live = list.querySelector("li.live");
+  const clean = String(text).replace(/^[…\s]+|[…\s]+$/g, "") || "Đang xử lý";
+  if (live) {
+    if (live.dataset.text === clean) return;
+    if (w.count === 1 && live.dataset.text === "Đang xử lý") {          // placeholder: replace, do not keep
+      live.dataset.text = clean;
+      live.querySelector(".s").textContent = clean;
+      return;
+    }
+    live.classList.replace("live", "done");
+    live.querySelector(".s").classList.remove("live-text");
+    live.querySelector(".t").textContent = secs(Date.now() - w.stepStarted);
+  }
+  const li = document.createElement("li");
+  li.className = "live";
+  li.dataset.text = clean;
+  li.innerHTML = `<span class="s live-text">${esc(clean)}</span><span class="t"></span>`;
+  list.appendChild(li);
+  w.stepStarted = Date.now();
+  w.count += 1;
+}
+
+function stopWorking(stopped = state.cancelling) {
   if (!state.working) return;
-  clearInterval(state.working.timer);
-  state.working.el.remove();
+  const w = state.working;
+  clearInterval(w.timer);
   state.working = null;
+  const live = w.el.querySelector("li.live");
+  if (live) {
+    live.classList.replace("live", stopped ? "stopped" : "done");
+    live.querySelector(".s").classList.remove("live-text");
+    live.querySelector(".t").textContent = secs(Date.now() - w.stepStarted);
+  }
+  const total = Date.now() - w.started;
+  const steps = w.el.querySelectorAll("li").length;
+  if (steps <= 1 && total < 1500 && !stopped) {                       // instant answer: no timeline needed
+    w.el.remove();
+    return;
+  }
+  const summary = w.el.querySelector(".steps-summary");
+  summary.textContent = `${stopped ? "Đã dừng · " : ""}${steps} bước · ${secs(total)}`;
+  summary.hidden = false;
+  w.el.classList.add("collapsed");
+  summary.addEventListener("click", () => w.el.classList.toggle("open"));
 }
 
 function disableQuestions() {
@@ -170,7 +218,9 @@ function questionMessage(q) {
   } else if (q.kind === "agent_question") {
     html = `<div class="q-title">Code Agent hỏi bạn</div>${md.render(q.text.replace(/^CODE AGENT hỏi bạn[^\n]*\n?/, ""))}`;
   } else if (q.kind === "folder") {
-    html = `<div class="q-title">🔐 Cho phép thư mục mới</div>${md.render(q.text.replace(/^🔐 Cho phép Agent Hub làm việc trong thư mục/, "Cho phép Agent Hub làm việc trong thư mục"))}`;
+    const body = q.text.replace(/^🔐 Cho phép Agent Hub làm việc trong thư mục/, "Cho phép Agent Hub làm việc trong thư mục")
+      .replace(/\n\s*y = cho phép[^\n]*$/, "");                                   // the buttons say it
+    html = `<div class="q-title">🔐 Cho phép thư mục mới</div>${md.render(body)}`;
   } else if (q.kind === "plan") {
     html = `<div class="q-title">📋 Kế hoạch của Code Agent</div>${md.render(q.text.replace(/^📋 KẾ HOẠCH[^\n]*\n?/, ""))}`;
   } else {
@@ -214,19 +264,22 @@ function questionMessage(q) {
 
 function welcome() {
   log.innerHTML = `<div class="welcome">
+    <div class="w-mark">◆</div>
     <div class="w-title">Agent Hub</div>
     <div class="w-sub">Hỏi về code, tìm trong dự án, research, hoặc <code>/code</code> để sửa file. Gõ <code>/</code> để xem lệnh, <code>@</code> để đính kèm file.</div>
     <div class="w-examples">
-      <button data-fill="Giải thích file đang mở làm gì">Giải thích file đang mở</button>
-      <button data-fill="/code ">/code sửa hoặc thêm tính năng</button>
-      <button data-fill="/review">/review thay đổi chưa commit</button>
-      <button data-fill="/research ">/research một chủ đề</button>
+      <button data-fill="Giải thích file đang mở làm gì"><span class="ex-icon">?</span>Giải thích file đang mở</button>
+      <button data-fill="/code "><span class="ex-icon">✎</span>Sửa hoặc thêm tính năng</button>
+      <button data-fill="/review"><span class="ex-icon">✓</span>Review thay đổi chưa commit</button>
+      <button data-fill="/run test"><span class="ex-icon">▶</span>Chạy test của dự án</button>
+      <button data-fill="/research "><span class="ex-icon">⌕</span>Research một chủ đề</button>
     </div></div>`;
 }
 
 // ------------------------------------------------------------------ composer: chips
 function renderChips() {
   chips.innerHTML = "";
+  sendBtn.classList.toggle("empty", !input.value.trim() && !state.attachments.length);
   if (state.activeFile) {
     const a = state.activeFile;
     const chip = document.createElement("span");
@@ -373,12 +426,41 @@ function choose(index) {
 // ------------------------------------------------------------------ composer: input
 function autosize() {
   input.style.height = "auto";
-  input.style.height = Math.min(input.scrollHeight, 200) + "px";
+  input.style.height = Math.min(input.scrollHeight, 220) + "px";
+  sendBtn.classList.toggle("empty", !input.value.trim() && !state.attachments.length);
+}
+
+function setBusy(value) {
+  state.busy = value;
+  sendBtn.classList.toggle("stop", value);
+  sendBtn.disabled = false;
+  sendBtn.textContent = value ? "■" : "↑";
+  sendBtn.title = value ? "Dừng agent (Esc)" : "Gửi (Enter)";
+  $("tip").textContent = value ? "Esc để dừng · Enter gửi gợi ý cho agent đang chạy" : "Enter gửi · Shift+Enter xuống dòng";
+  input.placeholder = value ? "Gợi ý cho agent (vd: lỗi nằm ở hàm update)…" : "Hỏi, hoặc /code để sửa code…";
+}
+
+function cancelRun() {
+  if (!state.busy) return;
+  sendBtn.disabled = true;
+  state.cancelling = true;
+  const live = state.working?.el.querySelector("li.live .s");
+  if (live) live.textContent = "Đang dừng…";
+  vscode.postMessage({ type: "cancel" });
 }
 
 function submit() {
   const text = input.value.trim();
-  if ((!text && !state.attachments.length) || state.busy) return;
+  if (state.busy) {
+    // the agent is working: what you type now is a hint it reads before its next step (no new request)
+    if (!text || state.cancelling) return;
+    vscode.postMessage({ type: "hint", text: text.replace(/^\/hint\s*/i, "") });
+    input.value = "";
+    autosize();
+    closeSuggestions();
+    return;
+  }
+  if (!text && !state.attachments.length) return;
   if (text === "/new" || text === "/clear") {
     input.value = "";
     vscode.postMessage({ type: "newChat" });
@@ -418,6 +500,11 @@ input.addEventListener("keydown", (e) => {
     closeSuggestions();
     return;
   }
+  if (e.key === "Escape" && state.busy) {
+    e.preventDefault();
+    cancelRun();
+    return;
+  }
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     submit();
@@ -449,7 +536,10 @@ composer.addEventListener("drop", (e) => {
   if (uris.length) vscode.postMessage({ type: "dropUris", uris });
 });
 
-sendBtn.addEventListener("click", submit);
+sendBtn.addEventListener("click", () => (state.busy ? cancelRun() : submit()));
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.busy && document.activeElement !== input) cancelRun();
+});
 $("attach").addEventListener("click", () => vscode.postMessage({ type: "pickFiles" }));
 $("mention").addEventListener("click", () => {
   const pos = input.selectionStart;
@@ -491,10 +581,6 @@ log.addEventListener("click", (e) => {
   } else if (act === "copy-reply") {
     vscode.postMessage({ type: "copy", text: target.closest(".msg").dataset.raw || "" });
     flash(target);
-  } else if (act === "cancel") {
-    target.disabled = true;
-    target.textContent = "Đang dừng…";
-    vscode.postMessage({ type: "cancel" });
   } else if (act === "undo") {
     vscode.postMessage({ type: "send", text: "/undo", includeFile: false, attachments: [] });
   }
@@ -510,17 +596,22 @@ function flash(el) {
 window.addEventListener("message", ({ data: m }) => {
   switch (m.type) {
     case "busy":
-      state.busy = m.value;
-      sendBtn.disabled = m.value;
+      setBusy(m.value);
       if (m.value) startWorking();
       else stopWorking();
+      sendBtn.disabled = false;
+      if (!m.value) state.cancelling = false;
       break;
     case "user":
       userMessage(m.text, m);
       break;
-    case "answered":
-      add("user", `<div class="bubble">${md.render(m.text)}</div>`);
+    case "answered": {
+      disableQuestions();
+      const short = { y: "Đồng ý", n: "Không", a: "Luôn cho phép", "0": "Huỷ" }[String(m.text).trim().toLowerCase()];
+      if (short || String(m.text).trim().length <= 3) add("answer", `↳ ${esc(short || m.text)}`);
+      else add("user", `<div class="bubble">${md.render(m.text)}</div>`);
       break;
+    }
     case "progress":
       startWorking(m.text);
       break;
@@ -537,9 +628,12 @@ window.addEventListener("message", ({ data: m }) => {
       disableQuestions();
       add("note", esc(m.text));
       break;
+    case "hintSent":
+      add("answer", `↳ Gợi ý: ${esc(m.hint)} <span class="hint-note">· ${esc(m.text)}</span>`);
+      break;
     case "error":
       stopWorking();
-      add("error", `<div class="head"><span class="badge err">Lỗi</span></div>${md.render(m.message)}`);
+      add("error", `<div class="head err"><span class="dot"></span><span class="agent">Lỗi</span></div><div class="body">${md.render(m.message)}</div>`);
       break;
     case "history":
       log.innerHTML = "";
