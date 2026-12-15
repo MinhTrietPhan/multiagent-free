@@ -457,7 +457,7 @@ Các lệnh khác trong CLI:
   trong Telegram hoặc nhắn "chọn 2" để phát. Phát nhầm thì bấm **Chọn video khác**.
   Câu nói về file, code, lỗi hay localhost vẫn đi tới agent như cũ. Qua Telegram (cả tin nhắn thoại) thì trang mở trên
   máy tính ở nhà, hợp với bot chạy nền. Tên có sẵn: youtube, gmail, zalo, facebook, drive, maps, shopee, vnexpress…;
-  thêm tên riêng bằng `HUB_OPEN_SITES`. Hub chỉ mở/phát, không thao tác tiếp trong trình duyệt. `HUB_YOUTUBE_KIDS=1`:
+  thêm tên riêng bằng `HUB_OPEN_SITES`. YouTube phát trong [một cửa sổ riêng](#việc-hằng-ngày). `HUB_YOUTUBE_KIDS=1`:
   yêu cầu cho bé mở YouTube Kids thay vì phát video đầu tiên. `HUB_OPEN=0` để tắt (máy chủ không màn hình).
 - `/compress [ai] [giữ N]`: nén hội thoại dài. Các lượt cũ gộp thành **một bản tóm tắt** (câu hỏi, file, số liệu, việc còn dở),
   `N` lượt mới nhất giữ nguyên (mặc định `HUB_COMPRESS_KEEP=4`). Mặc định tóm tắt bằng code (0 request); `/compress ai`
@@ -1165,7 +1165,12 @@ Các lệnh dưới đây chạy bằng code nên đa số **không tốn reques
 | `/stop` | Dừng việc đang chạy, kể cả lúc đang chờ model hoặc chạy lệnh | 0 |
 | `/remind` · "30 phút nữa nhắc tôi cho bé uống sữa" | Nhắc một lần hoặc lặp lại; tin nhắc có nút Xong / nhắc lại sau | 0 |
 | `/timer` · "45 phút nữa tắt video" | Hẹn giờ tắt video, tắt tiếng, khoá máy, cho máy ngủ, tắt máy (chừa 60 giây để huỷ) | 0 |
-| `/screen` · `/app` · `/media` | Chụp màn hình gửi về, mở ứng dụng, điều khiển video đang phát | 0 |
+| "mở youtube hoạt hình" · "tìm video …" rồi "chọn 2" | Phát YouTube trong một cửa sổ riêng, lên trước và toàn màn hình; chọn video khác vẫn dùng cửa sổ đó | 0 |
+| `/media` · "toàn màn hình" · "video tiếp theo" · "tua tới 2 phút" · "đóng youtube" | Điều khiển video đang phát | 0 |
+| `/app` · `/show` · `/close` · "đóng chrome" · "tắt cái đang mở trên màn hình" | Mở ứng dụng, đưa cửa sổ lên trước, đóng cửa sổ (như bấm nút X, không ép tắt) | 0 |
+| `/status` · "máy còn bao nhiêu pin" · "zalo có đang chạy không" | CPU, RAM, pin, ổ đĩa, cửa sổ đang mở, một ứng dụng có đang chạy không | 0 |
+| `/screen` | Chụp màn hình gửi về | 0 |
+| `/look` · "màn hình đang báo lỗi gì" | Nhìn màn hình rồi trả lời. Ảnh màn hình được gửi lên Gemini; tắt bằng `HUB_IMAGES=false` | 1 |
 | `/find` · "gửi tôi file hợp đồng trong Downloads" | Tìm file theo tên rồi gửi (tối đa 49 MB; không bao giờ gửi `.env`, khoá, kho mật khẩu) | 0 |
 | `/chi` · "cà phê 35k" | Ghi chi tiêu, xem tổng theo nhóm, xuất Excel | 0 |
 | `/note` · "ghi chú: …" | Ghi chú nhanh, tìm lại không cần dấu | 0 |
@@ -1180,6 +1185,15 @@ Các lệnh dưới đây chạy bằng code nên đa số **không tốn reques
 | `/video <chủ đề>` | Gọi công cụ làm video **của bạn** ở nền, xong gửi file về | 0 |
 
 Nhắc việc, hẹn giờ, theo dõi trang và `/video` chỉ báo về khi bot Telegram đang chạy hoặc khung chat VS Code đang mở (xem [chạy nền](#chạy-nền-tự-bật-khi-mở-máy)). Các lệnh điều khiển máy tắt bằng `HUB_PC=0`.
+
+**Nói tự do cũng được.** Câu nào không khớp sẵn một lệnh thì chat tự chọn lệnh, chạy rồi trả lời theo kết quả thật (thường 1 request; thêm 1 khi cần đọc kết quả hoặc thử cách khác). Các giới hạn là code, model không đổi được ([act.py](src/hub/act.py)):
+
+- Chỉ chạy được các lệnh có sẵn của hub; link phải do chính bạn đưa.
+- Tắt máy, cho máy ngủ, xoá, hoặc đóng cửa sổ khi bạn không nhắc tới: phải bấm đồng ý.
+- Nội dung thư, file, ghi chú, chi tiêu chỉ gửi cho bạn, không đưa lại cho model.
+- Câu trả lời nói "đã mở" mà chưa chạy lệnh nào thì bị trả lại để làm thật.
+
+**Cửa sổ YouTube** là Chrome (hoặc Edge) với hồ sơ riêng ở `<data dir>/player-profile`, không đụng tới trình duyệt và tài khoản của bạn. Muốn dùng Premium hay playlist thì tự đăng nhập một lần trong cửa sổ đó. `HUB_YOUTUBE_WINDOW=0` để quay lại mở tab như cũ.
 
 **Cần cài đặt thêm** (trang Cài đặt → Việc hằng ngày trong VS Code, hoặc `.env`; đừng gửi các giá trị này qua chat):
 

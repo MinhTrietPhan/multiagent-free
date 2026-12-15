@@ -158,3 +158,11 @@ def test_the_suite_cannot_touch_this_computer(event, args):
     with pytest.raises(RuntimeError, match="for real"):
         _leave_the_computer_alone(event, args)
     _leave_the_computer_alone("subprocess.Popen", ("git", ["git", "status"]))
+
+
+def test_usual_folders_open_and_others_do_not(tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop.Path, "home", lambda: tmp_path)
+    (tmp_path / "Downloads").mkdir()
+    opened = []
+    assert "Downloads" in desktop.open_folder("thư mục tải về", opened.append) and opened == [str(tmp_path / "Downloads")]
+    assert desktop.open_folder("thư mục bí mật", opened.append) is None and desktop.open_folder("word", opened.append) is None

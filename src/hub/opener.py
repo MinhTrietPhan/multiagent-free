@@ -42,12 +42,13 @@ SITES = {
     "gemini": "https://gemini.google.com", "claude": "https://claude.ai", "vnexpress": "https://vnexpress.net",
     "tuoi tre": "https://tuoitre.vn", "dan tri": "https://dantri.com.vn", "thanh nien": "https://thanhnien.vn",
 }
+BROWSERS = {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "browser", "coccoc"}
 NAMES = {"https://www.youtube.com": "YouTube", "https://www.youtubekids.com": "YouTube Kids",
          "https://mail.google.com": "Gmail", "https://chat.zalo.me": "Zalo Web"}
 
 # Longest first: "mở cho bé xem" must not stop at "mở".
 _VERB = re.compile(r"^(?:(?:hay|vui long|lam on)\s+)?(?:(?:mo|bat|phat) cho (?:be|con|em|chau)(?: xem)?|"
-                   r"cho (?:be|con|em|chau) xem|mo|bat|phat|open|play)(?:\s+(?:giup|gium|ho|cho)"
+                   r"cho (?:be|con|em|chau) xem|mo|bat|phat|chieu|open|play)(?:\s+(?:giup|gium|ho|cho)"
                    r"(?:\s+(?:toi|minh|tui))?)?\s+")
 _POLITE = re.compile(r"(?:\s+(?:giup|gium|ho)(?:\s+(?:toi|minh|tui))?)?(?:\s+(?:voi|di|nhe|nha|a|please))?$")
 _YOUTUBE = re.compile(r"\b(?:youtube|yt)\b")
@@ -92,6 +93,30 @@ def _display_problem() -> str:
     if sys.platform.startswith("linux") and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         return "Máy chạy hub không có màn hình (server): không mở trang được."
     return ""
+
+
+def _raise_browser(before: set[int], opener) -> str:
+    """Bring the browser in front after a page was opened in it; a note when it stays behind."""
+    from . import player, windows
+    if opener is not None or not windows.supported():
+        return ""
+    own = player.window()                                    # the YouTube window is the same program
+    window = windows.wait_new(before, lambda w: w.program in BROWSERS and (own is None or w.handle != own.handle), 5)
+    if window and windows.show(window.handle):
+        return ""
+    return "\n🔒 Máy đang khoá màn hình nên chưa nhìn thấy được." if windows.locked() else \
+        "\n⚠️ Trình duyệt chưa lên trước được, có thể đang nằm sau cửa sổ khác."
+
+
+def open_in_front(url: str, label: str, opener=None) -> str:
+    """Open a page in the default browser and bring that browser to the front."""
+    from . import windows
+    from .quick import Reply
+    before = {w.handle for w in windows.open_windows()} if opener is None else set()
+    if error := open_url(url, opener):
+        return Reply(error, ok=False)
+    note = _raise_browser(before, opener)
+    return Reply(f"🌐 Đã mở {label} trên máy tính.{note}", ok=not note)
 
 
 def open_url(url: str, opener=None) -> str:
@@ -250,11 +275,14 @@ def list_youtube(query: str, key: str = "", opener=None, fetch=_search_page) -> 
     return _show_list(query, videos)
 
 
-def _play(video: Video, opener=None, more: bool = False) -> str:
+def _play(video: Video, opener=None, more: bool = False, full: bool | None = None) -> str:
+    from . import playing
     from .quick import Reply
-    if error := open_url(video.url, opener):
-        return error
     extra = " · ".join(x for x in (video.channel, video.length) if x)
+    if opener is None and playing.ready():                  # the hub's own window: same window every time, in front
+        return playing.safe(playing.open_video, video.url, full=not playing.calm(video.title) if full is None else full, more=more, extra=extra)
+    if error := open_url(video.url, opener):
+        return Reply(error, ok=False)
     return Reply(f"▶️ Đang phát trên máy tính: «{video.title}»" + (f" ({extra})" if extra else "") + f"\n{video.url}",
                  buttons=[[("📋 Chọn video khác", "/youtube khác")]] if more else [])
 
@@ -303,15 +331,20 @@ def chat_key(ctx) -> str:
     return f"{ctx.interface}:{ctx.chat_id or ctx.thread}" if ctx is not None else ""
 
 
-def play_youtube(query: str, *, kids: bool = False, opener=None, fetch=_search_page, key: str = "") -> str:
+def play_youtube(query: str, *, kids: bool = False, opener=None, fetch=_search_page, key: str = "", full: bool | None = None) -> str:
+    from . import playing
     query = " ".join((query or "").split())
     if problem := _display_problem():
         return problem
+    own_window = opener is None and playing.ready()
     if not query:
-        error = open_url("https://www.youtube.com", opener)
-        return error or "🌐 Đã mở YouTube trên máy tính."
+        if own_window:                                      # already open: show it, do not lose what is playing
+            return playing.safe(playing.act, "full" if full else "show") if playing.is_open() else playing.safe(playing.open_youtube)
+        return open_in_front("https://www.youtube.com", "YouTube", opener)
     if kids and kids_mode():
         url = "https://www.youtubekids.com/search?q=" + urllib.parse.quote_plus(query)
+        if own_window:
+            return playing.safe(playing.open_youtube, url, query)
         error = open_url(url, opener)
         return error or f"🧸 Đã mở YouTube Kids, tìm «{query}» (chọn video trên màn hình)."
     try:
@@ -325,7 +358,9 @@ def play_youtube(query: str, *, kids: bool = False, opener=None, fetch=_search_p
         error = open_url(url, opener)
         return error or f"🔎 Đã mở trang tìm «{query}» trên YouTube ({why}: chọn video trên màn hình)."
     _remember(key, query, videos)
-    return _play(videos[0], opener, more=len(videos) > 1)
+    if full is None and playing.calm(query):
+        full = False
+    return _play(videos[0], opener, more=len(videos) > 1, full=full)
 
 
 def open_command(arg: str, opener=None, fetch=_search_page) -> str:
@@ -342,8 +377,8 @@ def open_command(arg: str, opener=None, fetch=_search_page) -> str:
                                                                  and folded.split()[-1] in {"youtube", "yt"}))
         return play_youtube(query, kids=bool(_KIDS.search(folded)), opener=opener, fetch=fetch)
     url, label = resolve(target)
-    error = open_url(url, opener)
-    return error or f"🌐 Đã mở {label} trên máy tính.\n{url}"
+    reply = open_in_front(url, label, opener)
+    return reply.with_text(f"{reply}\n{url}") if "🌐" in reply else reply
 
 
 def youtube_command(arg: str, opener=None, fetch=_search_page, key: str = "") -> str:
@@ -402,7 +437,7 @@ _MEDIA_NOUN = re.compile(r"\b(?:youtube|yt|video|clip|bai|nhac|phim|tap)\b")
 _CONTROL = [
     ("prev", re.compile(r"\b(?:(?:video|bai|clip|tap|phim) truoc(?: do)?|quay (?:lai|ve) (?:video|bai|clip|tap)|"
                         r"previous|prev)\b")),
-    ("next", re.compile(r"\b(?:(?:video|bai|clip|tap|phim)? ?(?:tiep theo|ke tiep|ke|khac)|next|skip|bo qua|"
+    ("next", re.compile(r"\b(?:(?:video|bai|clip|tap|phim)? ?(?:tiep theo|ke tiep|khac)|(?:video|bai|clip|tap|phim) ke|next|skip|bo qua|"
                         r"chuyen (?:sang |qua )?(?:video|bai|clip|tap)|chuyen (?:tiep|di|bai)|qua (?:video|bai|clip|tap))\b")),
     ("volume_up", re.compile(r"\b(?:tang (?:am luong|tieng|volume)|(?:mo|bat|vang) to(?: len| hon)?|(?:to|lon) (?:tieng )?(?:len|hon)|"
                              r"lon (?:len|hon)|volume up)\b")),
@@ -448,11 +483,50 @@ def parse_control(text: str) -> tuple[str, int] | None:
     return None
 
 
-def control_reply(text: str, press=None) -> str | None:
-    found = parse_control(text)
+_RESUME = re.compile(r"\b(?:tiep tuc|(?:phat|xem|chay) (?:tiep|lai)|resume)\b|^(?:phat|play|chay)\b")
+
+
+def _go_on(text: str, key: str) -> bool:
+    """"tiếp tục" alone means the paused video, right after the video was the subject; else it is for an agent."""
+    from . import activity, player, playing
+    if not re.fullmatch(r"tiep tuc(?: (?:di|nhe|nao))?", fold(" ".join((text or "").split())).strip(" .!")) or not playing.is_open():
+        return False
+    now, last = player.state(), activity.last_at(key)
+    return bool(now and now.video and now.paused and time.time() - last < 600)
+
+
+def control_reply(text: str, press=None, key: str = "") -> str | None:
+    found = parse_control(text) or (("play_pause", 1) if press is None and _go_on(text, key) else None)
     if found is None:
         return None
     action, times = found
+    if action == "play_pause":                               # in our window "dừng" never starts a video that was paused
+        action = "play" if _RESUME.search(fold(text)) else "pause"
+    return media(action, times, press=press, key=key)
+
+
+def _next_of_list(key: str) -> str | None:
+    """"video tiếp theo": the next one of this chat's list while one of them is on the screen."""
+    from . import player, playing
+    _query, videos = _recall(key)
+    if not videos or not playing.is_open():
+        return None
+    now = player.state()
+    at = next((n for n, v in enumerate(videos) if now and v.id == now.video_id), None)
+    return _play(videos[at + 1], more=True, full=now.fullscreen) if at is not None and at + 1 < len(videos) else None
+
+
+def media(action: str, times: int = 1, press=None, key: str = "") -> str:
+    """Control what plays: exactly, in the hub's own window; with the keyboard's media keys when it plays elsewhere."""
+    from . import playing
+    if press is None and action == "next" and (done := playing.safe(_next_of_list, key)):
+        return done
+    if press is None and (done := playing.safe(playing.act, action, times)):
+        return done
+    action = {"pause": "play_pause", "play": "play_pause", "toggle": "play_pause"}.get(action, action)
+    if action in playing.WINDOW_ACTIONS:
+        from .quick import Reply
+        return Reply("Chưa có video nào đang mở trong cửa sổ YouTube của tôi. Nhắn «mở youtube …» hoặc «tìm video …» trước.", ok=False)
     error = (press or press_media)(action, times)
     return error or MEDIA_DONE[action]
 
@@ -494,34 +568,54 @@ def parse_natural(text: str) -> tuple[str, str] | None:
     return None
 
 
+_NOT_WORDS = re.compile(r"(?:(?:len|ra) )?(?:(?:cho|giup|ho) (?:toi|minh|tui) )?(?:(?:xem|coi) )?")
+_NO_QUERY = {"", "lai", "video", "clip", "phim", "lai video", "video lai", "len", "ra", "no"}
+
+
 def natural_reply(text: str, opener=None, fetch=_search_page, press=None, key: str = "") -> str | None:
     """Control the video that plays ("video tiếp theo", "tạm dừng"), or open a site / play a video."""
     # The reply when the hub should just open/play/control something (0 requests); None means "not for us".
     if not enabled():
         return None
+    from . import playing
+    asked, on_screen = playing.strip_screen_words(" ".join((text or "").split()))       # "… rồi chiếu lên màn hình"
+    if opener is None and playing.ready() and (window := playing.action_of(text)):
+        rest = parse_natural(asked)                          # "mở youtube Doraemon full màn hình" still names a video
+        if not (window in {"full", "show"} and rest and rest[0] == "youtube" and fold(rest[1]) not in _NO_QUERY) \
+                and (done := playing.safe(playing.act, window, seconds=playing.seconds_in(text))):
+            return done
+    if on_screen:
+        text = asked
     clauses = split_clauses(text)
     opens = [(c, parse_natural(c)) for c in clauses]
     target = next(((c, found) for c, found in opens if found), None)
     if target is None:
-        return control_reply(text, press)
+        return control_reply(text, press, key)
     # "mở video X và tắt video hiện tại": stop what plays first, so two videos never play over each other.
     replies = []
     for clause, found in opens:
         if found:
             continue
         control = parse_control(clause)
-        if control and control[0] not in {"next", "prev"}:
+        if control and press is None and playing.is_open():
+            if control[0] != "play_pause":                   # the new video takes the place of the one that plays
+                replies.append(media(*control))
+        elif control and control[0] not in {"next", "prev"}:
             error = (press or press_media)(*control)
             replies.append(error or ("⏸ Đã tạm dừng video đang phát." if control[0] == "play_pause"
                                      else MEDIA_DONE[control[0]]))
     clause, (kind, value) = target
+    if kind == "youtube" and (said := _NOT_WORDS.match(fold(value) + " ")):       # "mở youtube lên cho tôi xem"
+        value = " ".join(value.split(" ")[len(said.group(0).split()):])
+    if fold(value) in _NO_QUERY:                             # "mở youtube lên", "mở lại youtube": nothing to search for
+        value = ""
     if kind == "site":
-        error = open_url(value, opener)
-        replies.append(error or f"🌐 Đã mở {NAMES.get(value, value)} trên máy tính.")
+        replies.append(open_in_front(value, NAMES.get(value, value), opener))
     else:
-        replies.append(play_youtube(value, kids=bool(_KIDS.search(fold(clause))), opener=opener, fetch=fetch, key=key))
+        replies.append(play_youtube(value, kids=bool(_KIDS.search(fold(clause))), opener=opener, fetch=fetch, key=key,
+                                    full=True if on_screen else None))
     from .quick import Reply
-    return Reply("\n".join(replies), buttons=getattr(replies[-1], "buttons", []))
+    return Reply("\n".join(replies), buttons=getattr(replies[-1], "buttons", []), ok=getattr(replies[-1], "ok", True))
 
 
 _JOIN = {"va", "roi", "xong", "sau", "and", "then"}

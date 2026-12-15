@@ -27,7 +27,7 @@ from ...model_router import TRACKER
 from ...registry import AGENTS
 from ...tools.builtin import register_builtin_tools
 from ...tools.mcp import has_mcp_servers, load_mcp_tools
-from ... import background, cancel, quick
+from ... import act, background, cancel, quick
 from ...checkpoint import compact_thread, delete_thread, drop_pending, has_state, pending_interrupt
 from ...memory.store import recall_report
 from ...progress import listening
@@ -352,7 +352,8 @@ class TelegramHub:
         if forced and not body:
             return f"Thêm nội dung sau /{forced}. Ví dụ: /{forced} ..."
 
-        with self._invoke_lock, listening(on_progress), cancel.turn(text):
+        ctx = self.quick_context(user_id, chat_id, "schedule" if scheduled else "telegram")
+        with self._invoke_lock, listening(on_progress), cancel.turn(text), act.acting(ctx):
             if new_turn:        # run_image already began the turn (its vision call is counted too)
                 TRACKER.begin_turn()
             try:
@@ -380,9 +381,12 @@ class TelegramHub:
                     return f"{prompt}\n\nTrả lời tin nhắn này để tiếp tục."
 
                 self._pending_questions.pop(key, None)
-                reply = clean_agent_output(str(result["messages"][-1].content))
+                made = act.unpack(result["messages"][-1])
+                reply = clean_agent_output(str(made))
+                if isinstance(made, quick.Reply):
+                    reply = made.with_text(reply)
                 agent = result.get("handoff") or result.get("next") or forced
-                self.store.save_turn(thread_id, original_question, reply, agent)
+                self.store.save_turn(thread_id, original_question, str(reply), agent)
                 record_turn(original_question, agent, "telegram")
                 compact_thread(getattr(self.app, "checkpointer", None), thread_id)
                 if session_key is None:          # not for /schedule runs: nobody typed that message just now

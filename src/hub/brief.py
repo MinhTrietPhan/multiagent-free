@@ -104,7 +104,7 @@ def weather_command(arg: str, _ctx, get=_get, days: int = 3) -> str:
 
 
 _WEATHER = re.compile(
-    r"(?:(?:xem|cho (?:toi|minh) (?:xem|biet)) )?(?:du bao )?thoi tiet(?: (?:hom nay|ngay mai|mai|bay gio))?(?: (?:o|tai) (?P<at>[a-z .]{2,30}?))?"
+    r"(?:(?:xem|cho (?:toi|minh) (?:xem|biet)) )?(?:du bao )?thoi tiet(?: (?:hom nay|ngay mai|mai|bay gio))?(?: (?:(?:o|tai) )?(?P<at>(?!(?:the|ra|nhu|la|co|hom|ngay|mai|bay|xau|dep|cua|trong|tuan)\b)[a-z .]{2,30}?))?"
     r"(?: (?:hom nay|ngay mai|mai|bay gio))?(?: (?:the nao|ra sao|nhu the nao))?"
     r"|(?:hom nay|ngay mai|mai|chieu nay|toi nay)(?: troi)? co (?:mua|nang)(?: khong| ko)?(?: (?:o|tai) (?P<at2>[a-z .]{2,30}))?")
 
@@ -115,6 +115,8 @@ def natural_weather(text: str, ctx, get=_get) -> str | None:
     if not found:
         return None
     at = found["at"] or found["at2"] or ""
+    if at and not re.search(r" (?:o|tai) ", folded) and (len(at.split()) > 3 or re.search(r"\b(?:gi|khong|anh huong|khi|va)\b", at)):
+        return None                                   # "thời tiết đà lạt", not a question about the weather
     if not at and not settings()["place"]:
         return None                                   # no place known: the agents may still help
     return weather_command(at, ctx, get)

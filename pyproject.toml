@@ -11,6 +11,7 @@ dependencies = [
   "python-dotenv",
   "pydantic>=2",
   "python-dateutil>=2.8",             # repeating events of /calendar
+  "websockets>=13",                   # talks to the YouTube window (hub.player)
 ]
 
 [project.optional-dependencies]

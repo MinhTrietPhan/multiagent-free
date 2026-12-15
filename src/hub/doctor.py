@@ -252,6 +252,12 @@ def check_daily() -> list[tuple[str, str]]:
     from . import calendar_feed, mailbox
     rows = [(OK, "/mail: đã đặt (chỉ đọc)") if mailbox.configured() else (SKIP, "/mail: chưa đặt HUB_MAIL_USER, HUB_MAIL_PASSWORD"),
             (OK, "/calendar: đã đặt (chỉ đọc)") if calendar_feed.configured() else (SKIP, "/calendar: chưa đặt HUB_CALENDAR_ICS")]
+    from . import player
+    if not player.enabled():
+        rows.append((SKIP, "YouTube: mở tab trong trình duyệt mặc định (HUB_YOUTUBE_WINDOW=0)"))
+    else:
+        rows.append((OK, "YouTube: phát trong cửa sổ riêng") if player.available() else
+                    (WARN, "YouTube: không thấy Chrome hoặc Edge, sẽ mở tab trong trình duyệt mặc định"))
     command = os.getenv("HUB_VIDEO_COMMAND", "").strip()
     if not command:
         return [*rows, (SKIP, "/video: chưa nối công cụ (HUB_VIDEO_COMMAND)")]

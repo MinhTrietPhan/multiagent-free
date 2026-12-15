@@ -18,7 +18,7 @@ from typing import Callable
 from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 
-from ... import cancel, progress, quick
+from ... import act, cancel, progress, quick
 from ...checkpoint import compact_thread, delete_thread, drop_pending, pending_interrupt
 from ...questions import APPROVAL, CHOICE, cancel_answer, choice_options, classify, looks_like_answer
 
@@ -343,7 +343,7 @@ class HubSession:
             self._approved.add(thread)
         try:
             with progress.listening(lambda t: emit({"type": "progress", "text": t})), \
-                    cancel.turn(self._asked.get(thread, ("", None))[0]):
+                    cancel.turn(self._asked.get(thread, ("", None))[0]), act.acting(self._quick_context(chat_id, None)):
                 result = self.app.invoke(payload, config)
         except cancel.Stopped:
             self._approved.discard(thread)
@@ -362,7 +362,7 @@ class HubSession:
         last = result["messages"][-1]
         agent = result.get("handoff") or result.get("next") or getattr(last, "name", None)
         asked, forced = self._asked.pop(thread, ("(câu hỏi trước khi khởi động lại)", None))
-        reply = str(last.content)
+        reply = with_files(act.unpack(last))
         self.store.save_turn(thread, asked, reply, agent or forced)
         from ...usage import record_turn
         record_turn(asked, agent or forced, "vscode")

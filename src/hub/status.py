@@ -1,0 +1,149 @@
+"""How the computer is doing, read by code (0 requests): load, memory, battery, disks, open windows, one named program.
+
+    /status · "máy còn bao nhiêu pin" · "tình trạng máy"
+    /status capcut · "máy tính đang chạy capcut để render, bạn thấy không"
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from . import windows
+from .schedules import fold
+
+
+def _windows_numbers() -> dict:
+    import ctypes
+    from ctypes import wintypes
+
+    class Memory(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("load", wintypes.DWORD),
+                    *[(n, ctypes.c_ulonglong) for n in ("total", "free", "page_total", "page_free", "virtual", "virtual_free", "extended")]]
+
+    class Power(ctypes.Structure):
+        _fields_ = [("ac", ctypes.c_byte), ("flag", ctypes.c_byte), ("percent", ctypes.c_ubyte), ("saver", ctypes.c_byte),
+                    ("seconds", wintypes.DWORD), ("full", wintypes.DWORD)]
+    kernel32 = ctypes.WinDLL("kernel32")
+    memory, power = Memory(), Power()
+    memory.size = ctypes.sizeof(memory)
+    kernel32.GlobalMemoryStatusEx(ctypes.byref(memory))
+    kernel32.GetSystemPowerStatus(ctypes.byref(power))
+
+    def times():
+        parts = [wintypes.FILETIME() for _ in range(3)]
+        kernel32.GetSystemTimes(*map(ctypes.byref, parts))
+        return [(p.dwHighDateTime << 32) + p.dwLowDateTime for p in parts]
+    first = times()
+    time.sleep(0.6)
+    idle, kernel, user = (b - a for a, b in zip(first, times()))
+    busy = kernel + user
+    return {"cpu": round(100 * (busy - idle) / busy) if busy else 0, "ram": memory.load, "ram_total": memory.total / 2**30,
+            "battery": power.percent if power.percent <= 100 and not power.flag & 128 else None, "charging": power.ac == 1}
+
+
+def numbers() -> dict:
+    if os.name == "nt":
+        return _windows_numbers()
+    load = os.getloadavg()[0] / (os.cpu_count() or 1) * 100
+    return {"cpu": min(100, round(load))}
+
+
+def disks() -> list[str]:
+    roots = [f"{c}:\\" for c in "CDEFGH" if os.path.exists(f"{c}:\\")] if os.name == "nt" else [str(Path.home())]
+    out = []
+    for root in roots:
+        try:
+            space = shutil.disk_usage(root)
+        except OSError:
+            continue
+        out.append(f"{root.rstrip(chr(92))} còn {space.free / 2**30:.0f}/{space.total / 2**30:.0f} GB")
+    return out
+
+
+def processes(run=subprocess.run) -> list[str]:
+    """Names of the programs that run, without ".exe"."""
+    argv = ["tasklist", "/fo", "csv", "/nh"] if os.name == "nt" else ["ps", "-A", "-o", "comm="]
+    extra = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    try:
+        text = run(argv, capture_output=True, timeout=15, stdin=subprocess.DEVNULL, **extra).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        return []
+    names = re.findall(r'(?m)^"([^"]+)"', text) if os.name == "nt" else [Path(line.strip()).name for line in text.splitlines()]
+    return sorted({re.sub(r"\.exe$", "", n, flags=re.IGNORECASE) for n in names if n.strip()})
+
+
+def _matches(name: str, text: str) -> bool:
+    words, text = [w for w in re.split(r"[^a-z0-9]+", fold(name)) if w], fold(text)
+    joined = re.sub(r"[^a-z0-9]", "", text)
+    return bool(words) and (all(w in text for w in words) or "".join(words) in joined)
+
+
+def _load_line(n: dict) -> str:
+    parts = [f"CPU {n['cpu']}%"] + ([f"RAM {n['ram']}% của {n['ram_total']:.0f} GB"] if "ram" in n else [])
+    if n.get("battery") is not None:
+        parts.append(f"pin {n['battery']}%" + (" (đang sạc)" if n["charging"] else ""))
+    return " · ".join(parts)
+
+
+def status_command(arg: str, _ctx, listing=None, running=None, measure=None) -> str:
+    from .quick import Reply
+    name = " ".join((arg or "").split())
+    shown = (listing or windows.open_windows)()
+    load = _load_line((measure or numbers)())
+    if name:
+        mine = [w for w in shown if _matches(name, f"{w.title} {w.program}")]
+        if mine:
+            where = "đang ở trên màn hình" if mine[0].handle == windows.front() else "đang thu nhỏ" if mine[0].minimized else "đang mở, nằm sau cửa sổ khác"
+            more = f" (và {len(mine) - 1} cửa sổ nữa)" if len(mine) > 1 else ""
+            return f"✅ «{name}» {where}: «{mine[0].title[:90]}»{more}.\n{load}"
+        found = [p for p in (running or processes)() if _matches(name, p)]
+        if found:
+            return f"✅ «{name}» đang chạy ở nền ({', '.join(found[:3])}), không có cửa sổ nào hiện.\n{load}"
+        return Reply(f"❌ Không thấy «{name}» đang chạy trên máy.\n{load}", ok=True)
+    lines = [f"🖥 **Máy tính** · {load}", "💾 " + " · ".join(disks())]
+    if windows.locked():
+        lines.append("🔒 Đang khoá màn hình.")
+    if shown:
+        lines += ["", "**Cửa sổ đang mở** (trên cùng trước):"]
+        lines += [f"- {w.title[:80]}" + (" _(thu nhỏ)_" if w.minimized else "") for w in shown[:10]]
+        if len(shown) > 10:
+            lines.append(f"- … và {len(shown) - 10} cửa sổ nữa")
+    elif sys.platform != "win32":
+        lines.append("(Danh sách cửa sổ mới hỗ trợ Windows.)")
+    return Reply("\n".join(lines), buttons=[[("Chụp màn hình", "/screen")]])
+
+
+_WHOLE = re.compile(r"(?:(?:xem|kiem tra|cho (?:toi|minh) (?:xem|biet)) )?(?:tinh trang|trang thai|suc khoe|thong so) (?:cua )?(?:may(?: tinh)?|laptop|pc)(?: hien tai| bay gio| the nao| sao roi)*"
+                    r"|(?:may(?: tinh)?|laptop|pc) (?:con (?:bao nhieu|may) (?:phan tram )?pin|dang (?:the nao|ra sao)|(?:co |dang )*(?:bi )?(?:nong|lag|cham|bat|mo|chay|online) khong|con (?:nhieu )?pin khong)"
+                    r"|(?:pin|o cung|o dia|ram|cpu)(?: (?:may(?: tinh)?|laptop))? (?:con (?:bao nhieu|nhieu khong|trong bao nhieu)|dang (?:bao nhieu|the nao)|bao nhieu)(?: phan tram| gb)?"
+                    r"|(?:dang|co nhung) (?:mo|chay) (?:nhung )?(?:cua so|ung dung|app|chuong trinh) (?:gi|nao)")
+_ONE = re.compile(r"^(?:(?:kiem tra|xem)(?: giup (?:toi|minh))?(?: xem)? )?(?:may(?: tinh)?|laptop|pc)(?: (?:cua )?(?:toi|minh))?(?: co)? (?:dang|con) (?:chay|mo|bat) (?P<a>[\w .+-]{2,40}?)"
+                  r"(?: (?:de|ma) [\w ]{2,40})?(?: (?:ban|cau|may))? ?(?:co )?(?:khong|chua|thay khong|co thay khong|dung khong|phai khong)$"
+                  r"|^(?P<b>[\w .+-]{2,30}?) (?:co )?(?:dang|con) (?:chay|mo|bat)(?: tren may(?: tinh)?)? khong$")
+_NOT_A_PROGRAM = re.compile(r"\b(?:test|server|localhost|code|ham|file|du an|project|video|nhac|youtube|gi|nao|bot|agent|hub|ban|quan|shop|cua hang|tiem|nha hang)\b")
+
+
+_NOW = re.compile(r"(?:(?:bay gio|gio)(?: la| dang la)? may gio(?: roi)?|may gio roi|(?:hom nay|nay) (?:la )?(?:thu may|ngay may|ngay bao nhieu|ngay nao)(?: ngay may)?)(?: (?:vay|the|nhi|a))?")
+
+
+def natural(text: str, ctx) -> str | None:
+    raw = " ".join((text or "").split())
+    folded = fold(raw).strip(" .!?,")
+    if _NOW.fullmatch(folded):
+        from datetime import datetime
+
+        from .schedules import DAY_NAMES
+        now = datetime.now()
+        return f"🕐 {now:%H:%M}, {DAY_NAMES[now.weekday()]} ngày {now:%d/%m/%Y}."
+    if len(folded) > 120:
+        return None
+    if _WHOLE.fullmatch(folded):
+        return status_command("", ctx)
+    found = _ONE.match(folded)
+    name = (found["a"] or found["b"] or "").strip() if found else ""
+    return status_command(name, ctx) if name and not _NOT_A_PROGRAM.search(name) else None

@@ -178,6 +178,9 @@ def _openable(text: str) -> bool:
     return parse_natural(text) is not None
 
 
+_SHOW = re.compile(r"\bchiếu\b|\bchieu(?= (?:len|ra|phim|video|youtube)\b)", re.IGNORECASE)        # "chiếu phim" is not "buổi chiều"
+
+
 def parse(text: str, now: datetime | None = None, mode: str = "") -> tuple[str, dict, str] | None:
     """("remind", rule, text) · ("do", rule, action) · ("open", rule, sentence), or None when the sentence is neither.
     ``mode``: "remind" / "timer" when the user typed the command, so the trigger words are not needed."""
@@ -185,6 +188,8 @@ def parse(text: str, now: datetime | None = None, mode: str = "") -> tuple[str, 
     if not raw or len(raw) > 400 or (not mode and ("?" in raw or len(raw.split()) > 40)):
         return None
     trigger = None if _NOT_REMINDER.search(raw) else _REMIND.search(raw)
+    if not trigger:
+        raw = _SHOW.sub("phát", raw)
     if trigger and mode != "timer":
         left, right = raw[:trigger.start()], raw[trigger.end():]
         found = find_time(f"{left} {right}", now)

@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 from .agents.code.undo import undo_command
-from . import cancel, quick
+from . import act, cancel, quick
 from .checkpoint import compact_thread, delete_thread, drop_pending, has_state, pending_interrupt
 from .config import MODEL_POOL
 from .doctor import run_doctor
@@ -400,12 +400,13 @@ def _chat_input(_prompt: str = "") -> str:
 
 
 def _turn(app, text: str, config: dict, ask, say, forced: str | None) -> tuple[str, str | None]:
+    """One agent turn, answering its questions with ``ask``."""
     result = invoke_with_progress(app, {'messages': [HumanMessage(text)], 'forced': forced}, config)
     while '__interrupt__' in result:
         say(result['__interrupt__'][0].value)
         result = invoke_with_progress(app, Command(resume=ask('')), config)
     last = result['messages'][-1]
-    return (last.content, result.get('next') or getattr(last, 'name', None))
+    return (act.with_paths(last), result.get('next') or getattr(last, 'name', None))
 
 
 def run_turn(app, text: str, config: dict, ask=input, say=print, forced: str | None=None) -> str:
@@ -803,9 +804,9 @@ def main():
             print("Đã bắt đầu thread mới. Lịch sử cũ vẫn được lưu trong SQLite.")
             continue
         found = quick.find(text)
+        ctx = quick.Context("cli", project=_current_project(app, config) or store.get_active_project(thread_id),
+                            store=store, thread=thread_id)
         if found or (not text.startswith("/") and pending_interrupt(app, config) is None):
-            ctx = quick.Context("cli", project=_current_project(app, config) or store.get_active_project(thread_id),
-                                store=store, thread=thread_id)
             found = found or quick.find(quick.as_command(text, ctx) or "")
             if _quick_turn(found, text, ctx):     # "mở youtube …", "nhắc tôi …": done by code, usually 0 requests
                 continue
@@ -821,23 +822,24 @@ def main():
             continue
         TRACKER.begin_turn()
         try:
-            if restore_pending:
-                history = _restore_messages(store, thread_id)
-                seed = {"messages": history + [HumanMessage(body)], "forced": forced}
-                saved_root = store.get_active_project(thread_id)
-                if saved_root and Path(saved_root).is_dir():
-                    seed["active_project_root"] = saved_root
-                result = invoke_with_progress(app, seed, config)
-                while "__interrupt__" in result:
-                    print(_paint("\nCẦN BẠN CHỌN", "yellow", _color_enabled(), bold=True))
-                    print(str(result["__interrupt__"][0].value))
-                    answer = input(input_prompt("Lựa chọn"))
-                    result = invoke_with_progress(app, Command(resume=answer), config)
-                last = result["messages"][-1]
-                reply, agent = last.content, result.get("handoff") or result.get("next") or getattr(last, "name", None)
-                restore_pending = False
-            else:
-                reply, agent = _turn(app, body, config, _chat_input, print, forced)
+            with act.acting(ctx):
+                if restore_pending:
+                    history = _restore_messages(store, thread_id)
+                    seed = {"messages": history + [HumanMessage(body)], "forced": forced}
+                    saved_root = store.get_active_project(thread_id)
+                    if saved_root and Path(saved_root).is_dir():
+                        seed["active_project_root"] = saved_root
+                    result = invoke_with_progress(app, seed, config)
+                    while "__interrupt__" in result:
+                        print(_paint("\nCẦN BẠN CHỌN", "yellow", _color_enabled(), bold=True))
+                        print(str(result["__interrupt__"][0].value))
+                        answer = input(input_prompt("Lựa chọn"))
+                        result = invoke_with_progress(app, Command(resume=answer), config)
+                    last = result["messages"][-1]
+                    reply, agent = act.with_paths(last), result.get("handoff") or result.get("next") or getattr(last, "name", None)
+                    restore_pending = False
+                else:
+                    reply, agent = _turn(app, body, config, _chat_input, print, forced)
         except cancel.Stopped:
             drop_pending(app, config)
             _print_turn_notes()

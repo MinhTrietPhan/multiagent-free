@@ -15,6 +15,8 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
+from . import activity
+
 LOGGER = logging.getLogger("agent_hub.quick")
 
 
@@ -24,14 +26,15 @@ class Reply(str):
     files: list[Path]
     buttons: list[list[tuple[str, str]]]
 
-    def __new__(cls, text: str, files=(), buttons=()):
+    def __new__(cls, text: str, files=(), buttons=(), ok: bool = True):
         self = super().__new__(cls, text)
         self.files = [Path(f) for f in files]
         self.buttons = [list(row) for row in buttons]
+        self.ok = ok                     # False: it did not work; the chat agent may try another way
         return self
 
     def with_text(self, text: str) -> "Reply":
-        return Reply(text, self.files, self.buttons)
+        return Reply(text, self.files, self.buttons, self.ok)
 
 
 @dataclass
@@ -67,7 +70,10 @@ class Quick:
     def run(self, arg: str, ctx: Context) -> str:
         if self.private and ctx.in_group:
             return "🔒 Lệnh này chỉ dùng trong chat riêng với bot, không dùng trong nhóm."
-        return _load(self.handler)(arg, ctx)
+        reply = _load(self.handler)(arg, ctx)
+        if self.name in activity.COMMANDS:
+            activity.record(ctx, f"/{self.name} {arg}", reply)
+        return reply
 
 
 COMMANDS: list[Quick] = [
@@ -76,8 +82,14 @@ COMMANDS: list[Quick] = [
     Quick("timer", "<khi nào> <tắt video | tắt máy | khoá máy…>", "Hẹn giờ tắt video, tắt máy, khoá máy",
           "reminders:timer_command"),
     Quick("screen", "", "Chụp màn hình máy tính, gửi vào đây", "desktop:screen_command", private=True),
+    Quick("look", "<câu hỏi>", "Nhìn màn hình máy tính rồi trả lời (gửi ảnh màn hình lên Gemini)", "desktop:look_command",
+          llm=True, private=True),
+    Quick("status", "[tên ứng dụng]", "Máy tính đang thế nào, mở những gì, ứng dụng nào đang chạy", "status:status_command",
+          private=True),
     Quick("app", "<tên>", "Mở ứng dụng trên máy tính: word, zalo…", "desktop:app_command"),
-    Quick("media", "next | prev | pause | mute | up | down", "Điều khiển video đang phát", "desktop:media_command"),
+    Quick("show", "<tên ứng dụng>", "Đưa cửa sổ đang mở lên trước", "window_control:show_command"),
+    Quick("close", "<tên ứng dụng> | hiện tại", "Đóng cửa sổ đang mở (như bấm nút X)", "window_control:close_command", private=True),
+    Quick("media", "pause | next | prev | full | show | close | up | down | status", "Điều khiển video đang phát (full: toàn màn hình, show: hiện lên trước)", "desktop:media_command"),
     Quick("youtube", "<từ khoá> | tìm <từ khoá>", "Phát video YouTube trên máy tính; «tìm»: hiện 5 video để chọn",
           "opener:youtube_quick"),
     Quick("find", "<tên file> [trong downloads…]", "Tìm file trên máy và gửi vào đây", "find_files:find_command",
@@ -111,15 +123,17 @@ NATURAL: list[str] = [
     "brief:natural_weather",
     "mailbox:natural",
     "calendar_feed:natural",
+    "status:natural",
     "desktop:natural_screen",
     "opener:natural_choice",
+    "window_control:natural",
     "find_files:natural",
     "ledger:natural_note",
     "ledger:natural_expense",
     "desktop:natural_app",
     "quick:natural_open",
 ]
-PRIVATE_READERS = {"desktop:natural_screen", "find_files:natural", "ledger:natural_note", "ledger:natural_expense",
+PRIVATE_READERS = {"window_control:natural", "status:natural", "desktop:natural_screen", "find_files:natural", "ledger:natural_note", "ledger:natural_expense",
                    "brief:natural", "mailbox:natural", "calendar_feed:natural"}                                      # not in a Telegram group
 
 
@@ -141,7 +155,7 @@ def find(text: str) -> tuple[Quick, str] | None:
 
 # Sentences for a command that calls a model: they become "/name …" so the interface runs it like a typed command
 # (turn lock, progress, cost line).
-REWRITES: list[str] = ["automate:as_command", "collect:as_command"]
+REWRITES: list[str] = ["desktop:as_command", "automate:as_command", "collect:as_command"]
 
 
 def as_command(text: str, ctx: Context) -> str | None:
@@ -172,6 +186,8 @@ def natural(text: str, ctx: Context) -> str | None:
             LOGGER.exception("Quick reader %s failed", path)
             continue
         if reply:
+            if path in activity.READERS:
+                activity.record(ctx, text, reply)
             return reply
     return None
 

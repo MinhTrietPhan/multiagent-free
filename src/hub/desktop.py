@@ -54,7 +54,7 @@ def screen_command(_arg: str, _ctx, grab=None) -> str:
     except Exception as exc:          # locked screen, no display, no Pillow
         return f"Không chụp được màn hình: {exc or type(exc).__name__}. (Máy đang khoá hoặc không có màn hình?)"
     return Reply(f"🖥 Màn hình lúc {datetime.now():%H:%M:%S}.", files=[path],
-                 buttons=[[("Chụp lại", "/screen"), ("⏯ Dừng/Phát", "/media pause"), ("🔒 Khoá máy", "/media lock")]])
+                 buttons=[[("Chụp lại", "/screen"), ("⏯ Dừng/Phát", "/media toggle"), ("🔒 Khoá máy", "/media lock")]])
 
 
 _SCREEN = re.compile(r"(?:(?:hay|ban) )?(?:chup|xem|gui|cho (?:toi|minh) xem)(?: (?:cho )?(?:toi|minh))?(?: (?:anh|hinh))?"
@@ -68,19 +68,50 @@ def natural_screen(text: str, ctx) -> str | None:
     return screen_command("", ctx) if _SCREEN.fullmatch(folded) or _WATCHING.fullmatch(folded) else None
 
 
-def media_command(arg: str, _ctx) -> str:
-    """/media next | prev | pause | mute | up | down | lock: the buttons under a reply."""
-    from .opener import MEDIA_DONE, press_media
+def look_command(arg: str, _ctx, grab=None, llm_factory=None) -> str:
+    """A screenshot and one vision request: "màn hình đang báo lỗi gì"."""
+    from .images import answer_images, images_enabled, load_image
+    from .quick import Reply
     if not pc.enabled():
         return "Điều khiển máy đang tắt (HUB_PC=0 trong .env)."
-    keys = {"next": "next", "prev": "prev", "pause": "play_pause", "play": "play_pause", "mute": "mute",
-            "up": "volume_up", "down": "volume_down"}
+    if not images_enabled():
+        return Reply("Gửi ảnh cho model đang tắt (HUB_IMAGES=false), nên tôi chỉ gửi ảnh màn hình cho bạn được: /screen", ok=False)
+    try:
+        path = take_screenshot(grab)
+    except Exception as exc:
+        return Reply(f"Không chụp được màn hình: {exc or type(exc).__name__}. (Máy đang khoá hoặc không có màn hình?)", ok=False)
+    question = (arg or "").strip() or "Trên màn hình đang có gì? Nói ngắn gọn cửa sổ nào đang mở và có gì cần chú ý."
+    answer = answer_images([load_image(path)], "Đây là ảnh chụp màn hình máy tính của người dùng ngay lúc này. " + question, llm_factory)
+    return Reply(answer, files=[path])
+
+
+_LOOK = re.compile(r"^(?:(?:ban|hay|thu) )*(?:nhin|xem|doc|kiem tra|ngo)(?: (?:giup|ho|cho) (?:toi|minh))?(?: thu)?(?: vao| len)? man hinh(?: may(?: tinh)?)?(?: (?:hien tai|cua toi|giup toi|di))*"
+                   r"(?: (?:va|roi|xem|de|coi|thay|dang|co|bao|bi|the|noi|giai|tra)\b.{2,})$"
+                   r"|^(?:tren )?man hinh(?: may(?: tinh)?)?(?: (?:hien tai|cua toi))? (?:dang |co |dang co )?(?:bao |hien |ghi |viet |hien thi |co )?(?:loi )?(?:gi|the nao|cai gi)(?: vay| the| do| khong)?$"
+                   r"|^(?:ban )?(?:co )?(?:thay|nhin thay) (?:gi|nhung gi|cai gi) (?:tren|o) man hinh(?: vay| khong)?$")
+
+
+def as_command(text: str) -> str | None:
+    """"nhìn màn hình xem lỗi gì" → /look (the picture goes to the model only for such a sentence)."""
+    raw = " ".join((text or "").split())
+    folded = fold(raw).strip(" .!?,")
+    return f"/look {raw}" if len(folded) < 200 and _LOOK.match(folded) and not _SCREEN.fullmatch(folded) else None
+
+
+def media_command(arg: str, ctx) -> str:
+    """/media next | prev | pause | full | close… | lock: the buttons under a reply."""
+    from .opener import chat_key, media
+    if not pc.enabled():
+        return "Điều khiển máy đang tắt (HUB_PC=0 trong .env)."
+    keys = {"next": "next", "prev": "prev", "pause": "pause", "play": "play", "toggle": "toggle", "mute": "mute",
+            "up": "volume_up", "down": "volume_down", "full": "full", "thoat": "exit_full", "show": "show", "close": "close",
+            "tua": "forward", "lui": "back", "dau": "restart", "status": "status"}
     name = (arg or "").strip().casefold()
     if name == "lock":
         return pc.do("lock")
     if name not in keys:
-        return "Dùng: /media next | prev | pause | mute | up | down"
-    return press_media(keys[name], 3 if name in {"up", "down"} else 1) or MEDIA_DONE[keys[name]]
+        return "Dùng: /media next | prev | pause | play | mute | up | down | tua | lui | dau | full | thoat | show | close | status"
+    return media(keys[name], 3 if name in {"up", "down"} else 1, key=chat_key(ctx))
 
 
 # --------------------------------------------------------------------------- apps
@@ -162,9 +193,34 @@ def launch(app: dict, popen=subprocess.Popen) -> str:
     return ""
 
 
+FOLDERS = {"downloads": "Downloads", "download": "Downloads", "tai ve": "Downloads", "tai xuong": "Downloads", "desktop": "Desktop", "man hinh nen": "Desktop",
+           "documents": "Documents", "tai lieu": "Documents", "pictures": "Pictures", "anh": "Pictures", "hinh anh": "Pictures", "videos": "Videos",
+           "music": "Music", "nhac": "Music"}
+_FOLDER = re.compile(r"(?:thu muc|folder) (?P<name>.+)")
+
+
+def open_folder(name: str, start=None) -> str | None:
+    """One of the usual folders, or None when ``name`` is not one of them ("thư mục downloads", "file explorer")."""
+    from .quick import Reply
+    folded = fold(name).strip()
+    found = _FOLDER.fullmatch(folded)
+    if folded in {"file explorer", "explorer", "thu muc", "my computer", "this pc"}:
+        path = Path.home()
+    elif found and found["name"] in FOLDERS:
+        path = next((p for p in (Path.home() / FOLDERS[found["name"]], Path.home() / "OneDrive" / FOLDERS[found["name"]]) if p.is_dir()), Path.home())
+    else:
+        return None
+    if start is None and os.name != "nt":
+        return Reply("Mở thư mục mới hỗ trợ Windows.", ok=False)
+    (start or os.startfile)(str(path))
+    return f"📂 Đã mở thư mục {path.name} trên máy tính."
+
+
 def app_command(arg: str, _ctx, apps=None, start=launch) -> str:
     from .quick import Reply
     query = (arg or "").strip()
+    if pc.enabled() and start is launch and (folder := open_folder(query)):
+        return folder
     if not pc.enabled():
         return "Điều khiển máy đang tắt (HUB_PC=0 trong .env)."
     if not query:
@@ -178,7 +234,26 @@ def app_command(arg: str, _ctx, apps=None, start=launch) -> str:
     if len(best) > 1 and found[0][0] < 100 and len({a["name"] for a in best}) > 1 and found[0][0] < 80:
         return Reply(f"Có {len(best)} ứng dụng khớp «{query}», chọn một:",
                      buttons=[[(a["name"][:40], f"/app {a['name']}")] for a in best[:6] if len(a["name"].encode()) < 50])
-    return start(best[0]) or f"🚀 Đã mở {best[0]['name']} trên máy tính."
+    from . import windows
+    real = start is launch and windows.supported()
+    before = {w.handle for w in windows.open_windows()} if real else set()
+    if error := start(best[0]):
+        return Reply(error, ok=False)
+    name = best[0]["name"]
+    if not real:
+        return f"🚀 Đã mở {name} trên máy tính."
+    window = windows.wait_new(before, lambda w: w.handle not in before or _same_app(name, w), 12)
+    if window and windows.show(window.handle):
+        return f"🚀 Đã mở {name}, đang ở trên màn hình."
+    if window:
+        why = "máy đang khoá màn hình" if windows.locked() else "cửa sổ đang nằm sau cửa sổ khác"
+        return Reply(f"🚀 {name} đã mở nhưng {why}.", ok=False)
+    return Reply(f"Đã gọi mở {name} nhưng sau 12 giây chưa thấy cửa sổ nào hiện ra (có thể đang khởi động).", ok=False)
+
+
+def _same_app(name: str, window) -> bool:
+    words = [w for w in fold(name).split() if len(w) > 2 and not w.isdigit()]
+    return bool(words) and any(w in fold(f"{window.title} {window.program}") for w in words)
 
 
 _OPEN_APP = re.compile(r"^(?:(?:hay|vui long|lam on) )?(?:mo|bat|khoi dong|open|launch|start)"
@@ -190,6 +265,8 @@ def natural_app(text: str, ctx, apps=None, start=launch) -> str | None:
     from .opener import _NOT_OURS, _POLITE, _QUESTION, sites
     folded = _POLITE.sub("", fold(" ".join((text or "").split())).strip(" .!")).strip()
     found = _OPEN_APP.match(folded)
+    if found and "?" not in text and pc.enabled() and start is launch and (folder := open_folder(found["name"].strip())):
+        return folder
     if not found or "?" in text or len(folded) > 70 or _NOT_OURS.search(folded) or _QUESTION.search(folded):
         return None
     name = found["name"].strip()
