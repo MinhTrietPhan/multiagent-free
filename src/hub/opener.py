@@ -48,7 +48,7 @@ NAMES = {"https://www.youtube.com": "YouTube", "https://www.youtubekids.com": "Y
 
 # Longest first: "mở cho bé xem" must not stop at "mở".
 _VERB = re.compile(r"^(?:(?:hay|vui long|lam on)\s+)?(?:(?:mo|bat|phat) cho (?:be|con|em|chau)(?: xem)?|"
-                   r"cho (?:be|con|em|chau) xem|mo|bat|phat|chieu|open|play)(?:\s+(?:giup|gium|ho|cho)"
+                   r"cho (?:be|con|em|chau) xem|mo|bat|phat|chieu|vao|open|play)(?:\s+(?:giup|gium|ho|cho)"
                    r"(?:\s+(?:toi|minh|tui))?)?\s+")
 _POLITE = re.compile(r"(?:\s+(?:giup|gium|ho)(?:\s+(?:toi|minh|tui))?)?(?:\s+(?:voi|di|nhe|nha|a|please))?$")
 _YOUTUBE = re.compile(r"\b(?:youtube|yt)\b")
@@ -100,7 +100,7 @@ def _raise_browser(before: set[int], opener) -> str:
     from . import player, windows
     if opener is not None or not windows.supported():
         return ""
-    own = player.window()                                    # the YouTube window is the same program
+    own = player.window() if player.enabled() else None      # the YouTube window is the same program
     window = windows.wait_new(before, lambda w: w.program in BROWSERS and (own is None or w.handle != own.handle), 5)
     if window and windows.show(window.handle):
         return ""
@@ -279,7 +279,7 @@ def _play(video: Video, opener=None, more: bool = False, full: bool | None = Non
     from . import playing
     from .quick import Reply
     extra = " · ".join(x for x in (video.channel, video.length) if x)
-    if opener is None and playing.ready():                  # the hub's own window: same window every time, in front
+    if opener is None and playing.ready():                  # the same tab every time, in front
         return playing.safe(playing.open_video, video.url, full=not playing.calm(video.title) if full is None else full, more=more, extra=extra)
     if error := open_url(video.url, opener):
         return Reply(error, ok=False)
@@ -336,14 +336,14 @@ def play_youtube(query: str, *, kids: bool = False, opener=None, fetch=_search_p
     query = " ".join((query or "").split())
     if problem := _display_problem():
         return problem
-    own_window = opener is None and playing.ready()
+    watched = opener is None and playing.ready()
     if not query:
-        if own_window:                                      # already open: show it, do not lose what is playing
+        if watched:                                         # already open: show it, do not lose what is playing
             return playing.safe(playing.act, "full" if full else "show") if playing.is_open() else playing.safe(playing.open_youtube)
         return open_in_front("https://www.youtube.com", "YouTube", opener)
     if kids and kids_mode():
         url = "https://www.youtubekids.com/search?q=" + urllib.parse.quote_plus(query)
-        if own_window:
+        if watched:
             return playing.safe(playing.open_youtube, url, query)
         error = open_url(url, opener)
         return error or f"🧸 Đã mở YouTube Kids, tìm «{query}» (chọn video trên màn hình)."
@@ -488,10 +488,10 @@ _RESUME = re.compile(r"\b(?:tiep tuc|(?:phat|xem|chay) (?:tiep|lai)|resume)\b|^(
 
 def _go_on(text: str, key: str) -> bool:
     """"tiếp tục" alone means the paused video, right after the video was the subject; else it is for an agent."""
-    from . import activity, player, playing
+    from . import activity, playing
     if not re.fullmatch(r"tiep tuc(?: (?:di|nhe|nao))?", fold(" ".join((text or "").split())).strip(" .!")) or not playing.is_open():
         return False
-    now, last = player.state(), activity.last_at(key)
+    now, last = playing.tv().state(), activity.last_at(key)
     return bool(now and now.video and now.paused and time.time() - last < 600)
 
 
@@ -507,17 +507,17 @@ def control_reply(text: str, press=None, key: str = "") -> str | None:
 
 def _next_of_list(key: str) -> str | None:
     """"video tiếp theo": the next one of this chat's list while one of them is on the screen."""
-    from . import player, playing
+    from . import playing
     _query, videos = _recall(key)
     if not videos or not playing.is_open():
         return None
-    now = player.state()
+    now = playing.tv().state()
     at = next((n for n, v in enumerate(videos) if now and v.id == now.video_id), None)
     return _play(videos[at + 1], more=True, full=now.fullscreen) if at is not None and at + 1 < len(videos) else None
 
 
 def media(action: str, times: int = 1, press=None, key: str = "") -> str:
-    """Control what plays: exactly, in the hub's own window; with the keyboard's media keys when it plays elsewhere."""
+    """Control what plays: exactly, when YouTube is on the screen; with the keyboard's media keys when it plays elsewhere."""
     from . import playing
     if press is None and action == "next" and (done := playing.safe(_next_of_list, key)):
         return done
@@ -526,7 +526,7 @@ def media(action: str, times: int = 1, press=None, key: str = "") -> str:
     action = {"pause": "play_pause", "play": "play_pause", "toggle": "play_pause"}.get(action, action)
     if action in playing.WINDOW_ACTIONS:
         from .quick import Reply
-        return Reply("Chưa có video nào đang mở trong cửa sổ YouTube của tôi. Nhắn «mở youtube …» hoặc «tìm video …» trước.", ok=False)
+        return Reply("Chưa thấy YouTube đang mở trên màn hình. Nhắn «mở youtube …» hoặc «tìm video …» trước.", ok=False)
     error = (press or press_media)(action, times)
     return error or MEDIA_DONE[action]
 
@@ -616,6 +616,31 @@ def natural_reply(text: str, opener=None, fetch=_search_page, press=None, key: s
                                     full=True if on_screen else None))
     from .quick import Reply
     return Reply("\n".join(replies), buttons=getattr(replies[-1], "buttons", []), ok=getattr(replies[-1], "ok", True))
+
+
+_SOME_BROWSER = r"(?:(?:trinh duyet )?(?:google )?chrome|trinh duyet(?: web)?)"
+_FIRST_BROWSER = re.compile(rf"^(?:(?:hay|ban|lam on) )*(?:mo|bat|vao|khoi dong) {_SOME_BROWSER}(?: len| ra)?(?: (?:cho|giup|ho) (?:toi|minh))?(?: (?:va|roi|xong|de|sau do))*"
+                            r" (?:(?P<verb>mo|bat|vao|len|phat|xem|chieu)(?: (?:cho|giup|ho) (?:toi|minh))? |(?=(?:youtube|yt)\b|(?:tim|chon) .*\b(?:youtube|yt|video|clip)\b))")
+_IN_BROWSER = re.compile(rf" (?:bang|tren|trong|o|qua|voi|ben) {_SOME_BROWSER}(?: cua (?:toi|minh))?(?= |$)|(?<=\byoutube) chrome$")
+
+
+def without_browser(text: str) -> str:
+    """"mở chrome bật youtube", "mở youtube trên chrome" → "mở youtube": pages open in the browser anyway, and "chrome" is
+    not a word to search for. Word for word, so accents stay; a sentence about something else comes back unchanged."""
+    words = (text or "").split()
+    folded = " ".join(re.sub(r"[,;.!]+$", "", fold(w)) or "-" for w in words)
+    if len(folded.split(" ")) != len(words) or "?" in (text or ""):
+        return text
+    if re.fullmatch(r"(?:mo|bat|khoi dong) trinh duyet (?:google )?chrome(?: .{0,12})?", folded):
+        return " ".join([words[0], *words[3:]])                # the program's name is "chrome"
+    if found := _FIRST_BROWSER.match(folded):
+        skip = len(found.group(0).split())
+        words, folded = [*(["mở"] if found["verb"] else []), *words[skip:]], " ".join([*(["mo"] if found["verb"] else []), *folded.split(" ")[skip:]])
+    if re.match(r"(?:mo|vao|bat|phat|xem)\b", folded) or re.search(r"\b(?:youtube|yt|video|nhac|phim)\b", folded):
+        if found := _IN_BROWSER.search(folded):
+            first = len(folded[:found.start()].split())
+            del words[first:first + len(found.group(0).split())]
+    return " ".join(words) if len(words) < len(text.split()) and len(words) > 1 else text
 
 
 _JOIN = {"va", "roi", "xong", "sau", "and", "then"}

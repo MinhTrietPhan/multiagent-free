@@ -64,7 +64,7 @@ def render(ctx) -> str:
     lines = [f"- {time.strftime('%H:%M', time.localtime(i['at']))} người dùng: «{i['said']}» → hệ thống: {i['done']}" for i in recent(ctx)]
     try:
         if playing.is_open():
-            lines.append("- NGAY LÚC NÀY cửa sổ YouTube trên máy: " + re.sub(r"\s+", " ", playing.describe(playing.player.state())))
+            lines.append("- NGAY LÚC NÀY YouTube trên máy: " + re.sub(r"\s+", " ", playing.describe(playing.tv().state())))
     except Exception:
         pass
     return "\n".join(lines)

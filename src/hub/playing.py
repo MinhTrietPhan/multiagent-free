@@ -1,9 +1,10 @@
-"""What the YouTube window (``hub.player``) does, told in words that match what is really on the screen (0 requests).
+"""What YouTube on the screen does, told in words that match what is really on the screen (0 requests).
 
     "full màn hình" · "thoát toàn màn hình" · "đưa youtube lên màn hình" · "chưa thấy youtube đâu" · "đóng youtube"
     "tua tới" · "phát lại từ đầu" · "đang phát gì"
 
-Every reply is written from the state read back after the action, never from the wish.
+Every reply is written from the state read back after the action, never from the wish. ``tv()`` is where it plays: a tab of
+the user's Chrome (``hub.chrome``), or the hub's own window (``hub.player``) with HUB_YOUTUBE_WINDOW=1.
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import json
 import re
 import time
 
-from . import player, windows
+from . import chrome, player, windows
 from .memory.store import data_dir
 from .schedules import fold
 
@@ -28,14 +29,19 @@ def calm(words: str) -> bool:
     return bool(CALM.search(words)) and not _WATCHED.search(words)
 
 
+def tv():
+    """The module that plays: both have the same functions."""
+    return player if player.enabled() else chrome
+
+
 def ready() -> bool:
-    """The hub's own YouTube window can be used."""
+    """The hub can look at what it opens, and control it."""
     from .opener import enabled
-    return enabled() and player.available()
+    return enabled() and tv().available()
 
 
 def is_open() -> bool:
-    return ready() and player._page() is not None
+    return ready() and tv()._page() is not None
 
 
 # --------------------------------------------------------------------------- the last video, to open it again
@@ -74,13 +80,13 @@ def hidden_note(state: player.State) -> str:
         return ""
     if windows.locked():
         return "\n🔒 Máy đang khoá màn hình nên chưa nhìn thấy được; mở khoá là thấy."
-    return "\n⚠️ Cửa sổ YouTube chưa lên trước được, đang nằm sau cửa sổ khác. Nhắn «đưa youtube lên màn hình» để thử lại."
+    return "\n⚠️ YouTube chưa lên trước được, đang nằm sau cửa sổ khác. Nhắn «đưa youtube lên màn hình» để thử lại."
 
 
 def describe(state: player.State | None, extra: str = "") -> str:
     """One honest line or two about the window."""
     if state is None:
-        return "Cửa sổ YouTube đang đóng."
+        return "YouTube đang đóng."
     if state.error:
         return f"❌ YouTube không phát được video này: {state.error}"
     if not state.video:
@@ -97,7 +103,7 @@ def describe(state: player.State | None, extra: str = "") -> str:
 def open_video(url: str, full: bool = True, more: bool = False, extra: str = "") -> str:
     """Play this video in the window; the reply says what is really there afterwards."""
     from .quick import Reply
-    state = player.open_page(url, full=full)
+    state = tv().open_page(url, full=full)
     _remember(url)
     if state.error:
         return Reply(describe(state) + "\nChọn video khác giúp tôi nhé.", buttons=buttons(more)[:1] if more else [], ok=False)
@@ -109,9 +115,9 @@ def open_video(url: str, full: bool = True, more: bool = False, extra: str = "")
 
 def open_youtube(url: str = HOME, query: str = "") -> str:
     from .quick import Reply
-    state = player.open_page(url)
+    state = tv().open_page(url)
     name = f"YouTube Kids, tìm «{query}»" if query else "YouTube"
-    return Reply(f"🌐 Đã mở {name} trên màn hình máy tính.{hidden_note(state)}", ok=state.in_front or not windows.supported())
+    return Reply(f"🌐 Đã mở {name} {'trên Chrome' if tv() is chrome else 'trên màn hình máy tính'}.{hidden_note(state)}", ok=state.in_front or not windows.supported())
 
 
 _TIMES = {"gio": 3600, "tieng": 3600, "phut": 60, "giay": 1}
@@ -129,31 +135,31 @@ def act(action: str, times: int = 1, seconds: int = 0) -> str | None:
     if not ready():
         return None
     if action == "close":
-        return "✖ Đã đóng cửa sổ YouTube." if player.close() else None
+        return "✖ Đã đóng YouTube." if tv().close() else None
     if action == "status":
-        return Reply(describe(player.state()), buttons=buttons() if is_open() else [])
+        return Reply(describe(tv().state()), buttons=buttons() if is_open() else [])
     if action in {"show", "full"}:
         if not is_open():
             last = _last()
             return open_video(last) if last else open_youtube()
         full = action == "full"
-        state = player.state()
+        state = tv().state()
         if state.video and full:
-            player.fullscreen(True)
+            tv().fullscreen(True)
         else:
-            player.show()
-        state = player.state()
+            tv().show()
+        state = tv().state()
         if full and not state.video:
             return Reply(describe(state) + "\nChọn một video trước đã, ví dụ «tìm video hoạt hình».", ok=False)
         return Reply(describe(state), buttons=buttons(), ok=state.in_front or not windows.supported())
     if not is_open():
         return None
     if action == "exit_full":
-        player.fullscreen(False)
-        return Reply(describe(player.state()), buttons=buttons())
+        tv().fullscreen(False)
+        return Reply(describe(tv().state()), buttons=buttons())
     state = None
     for _ in range(max(1, min(times, 10)) if action in {"up", "down"} else 1):
-        state = player.control(action, seconds) if seconds else player.control(action)
+        state = tv().control(action, seconds) if seconds else tv().control(action)
     if state is None:
         return None
     if action in {"up", "down"}:
@@ -171,7 +177,7 @@ def safe(work, *args, **kwargs) -> str | None:
     try:
         return work(*args, **kwargs)
     except Exception as exc:
-        return Reply(f"❌ Cửa sổ YouTube không trả lời ({type(exc).__name__}: {exc}). Nhắn lại để tôi mở lại.", ok=False)
+        return Reply(f"❌ YouTube không trả lời ({type(exc).__name__}: {exc}). Nhắn lại để tôi mở lại.", ok=False)
 
 
 # --------------------------------------------------------------------------- sentences

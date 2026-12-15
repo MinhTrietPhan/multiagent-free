@@ -177,11 +177,13 @@ def natural(text: str, ctx: Context) -> str | None:
     """Reply when a plain sentence clearly asks for something code can do right away, else None."""
     if not (text or "").strip() or text.lstrip().startswith("/"):
         return None
+    from .opener import without_browser
+    asked = without_browser(text)                                 # "mở chrome bật youtube" → "mở youtube"
     for path in NATURAL:
         if ctx.in_group and path in PRIVATE_READERS:
             continue
         try:
-            reply = _load(path)(text, ctx)
+            reply = _load(path)(asked, ctx)
         except Exception:                     # a reader that breaks must not cost the user their message
             LOGGER.exception("Quick reader %s failed", path)
             continue

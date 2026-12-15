@@ -156,3 +156,57 @@ def wait_new(before: set[int], wanted, seconds: float = 6, listing=None) -> Wind
         if matches and time.monotonic() >= end - seconds / 2:
             return matches[0]
         time.sleep(0.25)
+
+
+# --------------------------------------------------------------------------- keys for one window
+_KEYS = {"ctrl": 0x11, "enter": 0x0D, "esc": 0x1B, "delete": 0x2E, "shift": 0x10, **{c: ord(c.upper()) for c in "fklnw"}}
+
+
+def covers_screen(handle: int) -> bool:
+    """The window covers its whole monitor, the taskbar too: full screen (a maximized window does not)."""
+    if not supported() or not handle:
+        return False
+    ctypes, wintypes, user32, _kernel32 = _api()
+
+    class Monitor(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("all", wintypes.RECT), ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
+    rect, monitor = wintypes.RECT(), Monitor()
+    monitor.size = ctypes.sizeof(Monitor)
+    user32.MonitorFromWindow.restype = wintypes.HANDLE
+    user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    if not user32.GetWindowRect(handle, ctypes.byref(rect)) or not user32.GetMonitorInfoW(user32.MonitorFromWindow(handle, 2), ctypes.byref(monitor)):
+        return False
+    full = monitor.all
+    return (rect.left, rect.top, rect.right, rect.bottom) == (full.left, full.top, full.right, full.bottom)
+
+
+def press(handle: int, *keys: str) -> bool:
+    """Press these keys together ("ctrl", "l"). False, and nothing is pressed, unless this window is in front right now."""
+    if not handle or front() != handle:
+        return False
+    user32, codes = _api()[2], [_KEYS[k] for k in keys]
+    for code in codes:
+        user32.keybd_event(code, 0, 0, 0)
+    for code in reversed(codes):
+        user32.keybd_event(code, 0, 2, 0)
+    time.sleep(0.05)
+    return True
+
+
+def write(handle: int, text: str) -> bool:
+    """Type text as characters, not keys, so a Vietnamese keyboard (Unikey) does not change it. Only into the window in front."""
+    if not handle or front() != handle:
+        return False
+    ctypes, wintypes, user32, _kernel32 = _api()
+
+    class Key(ctypes.Structure):
+        _fields_ = [("code", wintypes.WORD), ("scan", wintypes.WORD), ("flags", wintypes.DWORD), ("time", wintypes.DWORD), ("extra", ctypes.c_size_t)]
+
+    class Input(ctypes.Structure):
+        _fields_ = [("type", wintypes.DWORD), ("key", Key), ("_pad", ctypes.c_byte * 8)]           # as long as the mouse variant
+    events = [Input(1, Key(0, ord(c), 0x0004 | up, 0, 0)) for c in text for up in (0, 2)]             # KEYEVENTF_UNICODE, then key up
+    sent = user32.SendInput(len(events), (Input * len(events))(*events), ctypes.sizeof(Input))
+    time.sleep(0.1)
+    return sent == len(events)

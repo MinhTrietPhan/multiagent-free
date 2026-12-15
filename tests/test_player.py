@@ -63,9 +63,11 @@ class Window:
 @pytest.fixture
 def tv(monkeypatch):
     fake = Window()
+    monkeypatch.setenv("HUB_YOUTUBE_WINDOW", "1")
     monkeypatch.setattr(player, "available", lambda: True)
     monkeypatch.setattr(windows, "supported", lambda: True)
     monkeypatch.setattr(windows, "locked", lambda: False)
+    monkeypatch.setattr(opener, "_display_problem", lambda: "")       # CI runs on a server without a screen
     monkeypatch.setattr(player, "_page", fake.page)
     for name in ("state", "open_page", "show", "fullscreen", "control", "close"):
         monkeypatch.setattr(player, name, getattr(fake, name))
@@ -174,7 +176,7 @@ def test_other_sentences_are_not_about_the_window(text):
 
 def test_media_without_any_window_says_so():
     reply = opener.media("full")
-    assert "Chưa có video" in reply and not reply.ok
+    assert "Chưa thấy YouTube" in reply and not reply.ok
 
 
 # --------------------------------------------------------------------------- the module itself
@@ -190,8 +192,9 @@ def test_the_window_gets_its_own_profile_and_no_secrets(monkeypatch):
 
 def test_closed_window_is_none_and_the_switch_turns_it_off(monkeypatch):
     assert player._page() is None and player.state() is None and player.control("pause") is None and not player.close()
-    monkeypatch.setenv("HUB_YOUTUBE_WINDOW", "0")
-    assert not player.enabled()
+    assert not player.enabled()                                  # the user's own Chrome is the default
+    monkeypatch.setenv("HUB_YOUTUBE_WINDOW", "1")
+    assert player.enabled()
 
 
 def test_wait_new_prefers_the_window_that_just_opened():

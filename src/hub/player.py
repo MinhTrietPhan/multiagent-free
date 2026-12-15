@@ -1,4 +1,4 @@
-"""One YouTube window of the hub: the next video plays in the same window, in front, full screen (0 requests).
+"""Optional (HUB_YOUTUBE_WINDOW=1): YouTube in a window of the hub, apart from the user's Chrome (0 requests).
 
 Opening a link in the default browser adds a tab each time, behind other windows, and nobody can ask that tab anything.
 So the hub starts Chrome (or Edge) once as a window of its own, with a profile of its own (``<data dir>/player-profile``),
@@ -6,7 +6,8 @@ and talks to it through the browser's DevTools port, which Chrome opens on 127.0
 on the screen: which video, playing or not, how far, full screen or not, in front or hidden.
 
 The user's own browser, its tabs and logins are never touched. To sign in to YouTube (Premium, own playlists) the user
-does it by hand once in this window. HUB_YOUTUBE_WINDOW=0: back to tabs in the default browser.
+does it by hand once in this window. Off by default: it looks like a strange app, and people mean their own Chrome
+(``hub.chrome``).
 """
 from __future__ import annotations
 
@@ -55,7 +56,7 @@ class State:
 
 # --------------------------------------------------------------------------- the browser
 def enabled() -> bool:
-    return os.getenv("HUB_YOUTUBE_WINDOW", "1").strip().lower() not in {"0", "false", "no", "off"}
+    return os.getenv("HUB_YOUTUBE_WINDOW", "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def browser_path() -> str:

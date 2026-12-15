@@ -43,7 +43,7 @@ CAPABILITIES = """\
 - Review thay đổi chưa commit: `/review`. Hỏi tài liệu PDF/DOCX/TXT: `/doc <file> | <câu hỏi>` hoặc đính kèm file.
 - Ảnh (ảnh chụp lỗi, sơ đồ): VS Code dán Ctrl+V, CLI `/paste`, Telegram gửi ảnh.
 - Tạo PROJECT_CONTEXT.md cho dự án: `/context`.
-- Phát YouTube trong một cửa sổ riêng của Agent Hub (Chrome/Edge với hồ sơ riêng, không phải app YouTube, không phải trình duyệt mặc định), tự lên trước và toàn màn hình: nói "mở youtube …", "tìm video …" (hiện 5 video để chọn),
+- Phát YouTube trong Chrome của người dùng (một tab, video sau dùng lại tab đó), tự lên trước và toàn màn hình: nói "mở youtube …", "tìm video …" (hiện 5 video để chọn),
   "toàn màn hình", "video tiếp theo", "đưa youtube lên màn hình", "đóng youtube" (không tốn request).
 - Biết máy đang thế nào: `/status` (CPU, RAM, pin, cửa sổ đang mở, ứng dụng nào đang chạy); nhìn màn hình rồi trả lời: `/look màn hình báo lỗi gì` (1 request).
 - Cửa sổ trên máy: "đưa zalo lên màn hình", "đóng chrome", "tắt cái đang mở trên màn hình" (`/show`, `/close`), mở ứng dụng `/app`.

@@ -13,7 +13,7 @@ def names(monkeypatch):
     shown = [Window(1, "Zalo", 1, "zalo"), Window(2, "Tin - Google Chrome", 2, "chrome")]
     for name, value in {"supported": True, "locked": False, "front": 1, "open_windows": shown}.items():
         monkeypatch.setattr(windows, name, lambda value=value: value)
-    monkeypatch.setattr("hub.player.available", lambda: True)
+    monkeypatch.setattr("hub.chrome.available", lambda: True)
     monkeypatch.setattr("hub.desktop.installed_apps", lambda **_k: APPS)
     monkeypatch.setenv("HUB_PLACE", "Hà Nội")
 
@@ -42,7 +42,10 @@ def where(text):
     ("mo youtube hoat hinh roi chieu len man hinh", "youtube hoat hinh"),
     ("mở youtube chiếu phim doraemon", "youtube"),
     ("phát nhạc không lời", "youtube nhạc không lời"),
-    ("mở chrome", "app"), ("mở zalo", "app"), ("mở facebook", "site"),
+    ("mở chrome bật youtube", "youtube"), ("mở chrome rồi mở youtube", "youtube"), ("Mở chrome, vào youtube", "youtube"), ("mở youtube trên chrome", "youtube"),
+    ("bật chrome lên rồi bật youtube bài hẹn lần sau", "youtube bài hẹn lần sau"), ("mở phim dragon ball trên chrome", "youtube phim dragon ball"),
+    ("mở chrome mở facebook", "site"), ("đóng youtube trên chrome", "window close"), ("vào youtube", "youtube"),
+    ("mở chrome", "app"), ("mở trình duyệt chrome", "app"), ("mở zalo", "app"), ("mở facebook", "site"),
     ("mở file explorer", "folder"), ("mở thư mục downloads", "folder"),
     ("tắt chrome", "close chrome"), ("tắt trình duyệt hiện tại", "close"), ("tắt cái đang mở trên màn hình", "close hiện tại"),
     ("tua tới 2 phút", "window forward"), ("full màn hình", "window full"),

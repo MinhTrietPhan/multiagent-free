@@ -31,10 +31,10 @@ MAX_PER_ROUND, MAX_ROUNDS = 5, 3
 READ = "read"                        # its reply may be given to the model
 # command → (how the model is told to use it, READ or "")
 ACTIONS: dict[str, tuple[str, str]] = {
-    "youtube": ("<từ khoá>: tìm và phát video phù hợp nhất trong cửa sổ YouTube trên màn hình, tự toàn màn hình. "
-                "/youtube tìm <từ khoá>: đưa 5 video cho người dùng chọn. /youtube (trống): hiện cửa sổ YouTube lên trước", READ),
+    "youtube": ("<từ khoá>: tìm và phát video phù hợp nhất trong Chrome của người dùng, tự lên trước và toàn màn hình. "
+                "/youtube tìm <từ khoá>: đưa 5 video cho người dùng chọn. /youtube (trống): hiện YouTube lên trước", READ),
     "media": ("pause | play | next | prev | mute | up | down | tua | lui | dau | full | thoat | show | close | status: điều khiển video đang "
-              "phát; full = toàn màn hình, show = đưa cửa sổ YouTube lên trước, status = đang phát gì", READ),
+              "phát; full = toàn màn hình, show = đưa YouTube lên trước, status = đang phát gì", READ),
     "open": ("<tên trang hoặc link người dùng đưa>: mở trang trong trình duyệt và đưa lên trước", ""),
     "app": ("<tên ứng dụng> | thư mục downloads: mở ứng dụng (hoặc thư mục quen thuộc) trên máy và đưa lên trước", ""),
     "show": ("<tên ứng dụng>: đưa cửa sổ đang mở của ứng dụng lên trước", READ),
