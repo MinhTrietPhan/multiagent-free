@@ -79,6 +79,9 @@ _LOCAL_URL = re.compile(r"(?<![\w.])(?:https?://)?(?:localhost|127\.0\.0\.1|\[::
                         re.IGNORECASE)
 _BROWSE_WORDS = ("chụp màn hình", "chụp trang", "screenshot", "console", "giao diện", "bản mobile", "trên điện thoại",
                  "responsive", "bấm thử", "click thử", "mở thử", "trình duyệt", "browser")
+# Work to do on a page (not reading it): with a link, or "trên trang / trên web …"
+_WEB_WORK = re.compile(r"\b(?:điền|nhập)\b[^.?!]{0,40}\b(?:form|biểu mẫu|đơn|khảo sát|thông tin)\b|\bđăng ký\b|\bđặt (?:lịch|bàn|chỗ|vé|phòng)\b"
+                       r"|\b(?:nộp|gửi) (?:form|đơn|biểu mẫu)\b")
 _DATA_FILE = re.compile(r"[\w\-]\.(?:csv|tsv|xlsx|xlsm)\b", re.IGNORECASE)
 _DATA_WORDS = ("phân tích", "thống kê", "tổng", "trung bình", "đếm", "bao nhiêu", "biểu đồ", "top ", "cao nhất",
                "thấp nhất", "nhiều nhất", "ít nhất", "theo tháng", "theo năm", "theo ngày", "theo quý", "tổng quan",
@@ -208,6 +211,9 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None)
         return "code"                   # "config max_context_chars 60000": the Code Agent's own settings
     if "run" in names and _is_command_line(user_words(request)):
         return "run"                    # "pytest -x", "npm run build", "pip install -e .": run it (0 requests)
+    if "web" in names and _URL.search(text) and _WEB_WORK.search(text) and not _CODE_FILE.search(text) \
+            and not re.search(r"^\s*(?:tóm tắt|đọc|giải thích|dịch)\b|\b(?:cách|hướng dẫn|tìm hiểu|là gì)\b|\?", text):
+        return "web"                    # "điền form https://… giúp tôi": asks before it sends anything
     if "browse" in names and (_LOCAL_URL.search(text) and not _CODE_FILE.search(text) and not _has(text, _CODE_VERBS)
                               or _URL.search(text) and _has(text, _BROWSE_WORDS)):
         return "browse"                 # "kiểm tra localhost:5173", "chụp màn hình https://…" (0 requests)

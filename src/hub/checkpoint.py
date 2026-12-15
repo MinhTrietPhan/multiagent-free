@@ -92,6 +92,16 @@ def pending_interrupt(app, config: dict) -> str | None:
     return None
 
 
+def drop_pending(app, config: dict) -> None:
+    """Forget a question that is still waiting on this thread (a turn stopped half way must not ask it again)."""
+    if pending_interrupt(app, config) is None:
+        return
+    try:
+        app.update_state(config, None, as_node="__end__")       # LangGraph: clears the waiting tasks, keeps the messages
+    except Exception as exc:
+        logger.debug("could not drop the waiting question: %s", exc)
+
+
 def compact_thread(saver, thread_id: str) -> int:
     """Keep only the newest checkpoint per namespace (+ its writes) for one thread. Returns rows deleted."""
     conn = getattr(saver, "conn", None)

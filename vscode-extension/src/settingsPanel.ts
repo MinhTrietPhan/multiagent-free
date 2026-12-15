@@ -1,6 +1,7 @@
 import { randomBytes } from "crypto";
 import * as vscode from "vscode";
 import { Backend } from "./backend";
+import { mirrorTelegramAutostart } from "./telegramSetting";
 
 /** "Agent Hub · Cài đặt": an editor tab that reads and edits the hub's settings through the backend. */
 export class SettingsPanel implements vscode.Disposable {
@@ -41,6 +42,8 @@ export class SettingsPanel implements vscode.Disposable {
       switch (msg.type) {
         case "load": {
           const data = await this.call("settings.get");
+          const telegram = data.telegram as { autostart?: boolean } | undefined;
+          if (telegram) void mirrorTelegramAutostart(!!telegram.autostart);
           const config = vscode.workspace.getConfiguration("agentHub");
           this.post({
             type: "data", reqId, data,
@@ -56,6 +59,8 @@ export class SettingsPanel implements vscode.Disposable {
           const method = String(msg.method);
           const result = await this.call(method, (msg.params as object) ?? {});
           this.post({ type: "result", reqId, result });
+          const telegram = (result as { telegram?: { autostart?: boolean } }).telegram;
+          if (method === "settings.telegram" && telegram) void mirrorTelegramAutostart(!!telegram.autostart);
           if (method === "settings.saveEnv" && (result as { restart?: boolean }).restart) {
             this.backend.restart();         // models/keys/privacy are read when the backend starts
           }

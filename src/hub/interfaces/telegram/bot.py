@@ -27,7 +27,8 @@ from ...model_router import TRACKER
 from ...registry import AGENTS
 from ...tools.builtin import register_builtin_tools
 from ...tools.mcp import has_mcp_servers, load_mcp_tools
-from ...checkpoint import compact_thread, delete_thread, has_state, pending_interrupt
+from ... import background, cancel, quick
+from ...checkpoint import compact_thread, delete_thread, drop_pending, has_state, pending_interrupt
 from ...memory.store import recall_report
 from ...progress import listening
 from ...agents.code.undo import undo_command
@@ -36,7 +37,7 @@ from ...documents import DocumentError, answer_document, check_name, extract_tex
 from ...images import (PRIVACY_NOTE, ImageError, answer_images, describe_images, images_enabled, is_image_path,
                        load_image, max_image_bytes, with_image_text)
 from ...privacy import is_secret_name
-from ... import voice
+from ... import speak, voice
 from ...review import run_review
 from .buttons import buttons_for, decode, encode, question_token
 from .status import run_with_status
@@ -281,10 +282,12 @@ class TelegramHub:
                       history: tuple[str, str] | None = None) -> str:
         """Run non-graph LLM work (documents, review, doctor ping) under the same lock and progress
         channel as graph turns; optionally save it to the chat history as ``(question, agent)``."""
-        with self._invoke_lock, listening(on_progress):
+        with self._invoke_lock, listening(on_progress), cancel.turn(history[0] if history else ""):
             TRACKER.begin_turn()
             try:
                 reply = work()
+            except cancel.Stopped:
+                return cancel.stopped_text()
             except Exception as exc:
                 LOGGER.exception("Agent Hub Telegram command failed")
                 return f"Agent Hub gặp lỗi: {type(exc).__name__}: {exc}"
@@ -292,8 +295,28 @@ class TelegramHub:
                 thread_id = self.sessions.get_thread(self._chat_key(user_id, chat_id))
                 self.store.save_turn(thread_id, history[0], reply, history[1])
                 record_turn(history[0], history[1], "telegram", source="command")
-            summary = TRACKER.turn_summary()
-            return f"{reply}\n\n{summary}" if summary else reply
+            return _with_cost(reply)
+
+    def quick_context(self, user_id: int, chat_id: int, interface: str = "telegram") -> quick.Context:
+        key = self._chat_key(user_id, chat_id)
+        return quick.Context(interface, chat_id, user_id, self.active_project(user_id, chat_id), self.store,
+                             self.sessions.get_thread(key))
+
+    def run_quick(self, user_id: int, chat_id: int, text: str, on_progress=None, interface: str = "telegram") -> str:
+        """A quick command (hub.quick). Those that may call a model take the turn lock like an agent turn."""
+        found = quick.find(text)
+        if found is None:
+            return "Không nhận diện được lệnh. Dùng /help để xem lệnh hỗ trợ."
+        command, arg = found
+        ctx = self.quick_context(user_id, chat_id, interface)
+        if command.uses_llm(arg):
+            return self.run_exclusive(user_id, chat_id, lambda: command.run(arg, ctx), on_progress,
+                                      history=(text.strip(), command.name))
+        try:
+            return command.run(arg, ctx)
+        except Exception as exc:
+            LOGGER.exception("Quick command /%s failed", command.name)
+            return f"/{command.name} gặp lỗi: {type(exc).__name__}: {exc}"
 
     def run_scheduled(self, user_id: int, chat_id: int, text: str) -> str:
         """Run a /schedule command in its own thread so it never answers a pending chat question."""
@@ -310,14 +333,26 @@ class TelegramHub:
         config = {"configurable": {"thread_id": thread_id}}
         forced, body = parse_agent_message(text, self.agent_names)
         if text.strip().startswith("/") and forced is None:
+            if quick.find(text):
+                return self.run_quick(user_id, chat_id, text, on_progress,
+                                      "telegram" if session_key is None else "schedule")
             return "Không nhận diện được agent. Dùng /help để xem lệnh hỗ trợ."
+        scheduled = session_key is not None and not allow_resume
+        if forced is None and (scheduled or session_key is None and allow_resume and key not in self._pending_questions
+                               and pending_interrupt(self.app, config) is None):
+            ctx = self.quick_context(user_id, chat_id, "schedule" if scheduled else "telegram")
+            if command := quick.as_command(text, ctx):        # "lấy 20 quán … ra excel" = /collect …
+                return self.run_quick(user_id, chat_id, command, on_progress, ctx.interface)
+            done = quick.natural(text, ctx)
+            if done:
+                return done
         if forced and not body:
             from ...registry import default_request
             body = default_request(forced)
         if forced and not body:
             return f"Thêm nội dung sau /{forced}. Ví dụ: /{forced} ..."
 
-        with self._invoke_lock, listening(on_progress):
+        with self._invoke_lock, listening(on_progress), cancel.turn(text):
             if new_turn:        # run_image already began the turn (its vision call is counted too)
                 TRACKER.begin_turn()
             try:
@@ -353,8 +388,11 @@ class TelegramHub:
                 if session_key is None:          # not for /schedule runs: nobody typed that message just now
                     self._offer_memory(key, original_question,
                                        result.get("active_project_root") or self.store.get_active_project(thread_id))
-                summary = TRACKER.turn_summary()
-                return f"{reply}\n\n{summary}" if summary else reply
+                return _with_cost(reply)
+            except cancel.Stopped:
+                self._pending_questions.pop(key, None)
+                drop_pending(self.app, config)         # stopped half way: the old question must not come back
+                return cancel.stopped_text()
             except Exception as exc:
                 LOGGER.exception("Agent Hub Telegram turn failed")
                 return f"Agent Hub gặp lỗi: {type(exc).__name__}: {exc}"
@@ -379,10 +417,12 @@ class TelegramHub:
         if forced is None:
             return self.run_exclusive(user_id, chat_id, lambda: answer_images(images, caption), on_progress,
                                       history=(f"[ảnh {label}] {caption or 'ảnh này có gì?'}", "vision"))
-        with self._invoke_lock, listening(on_progress):
+        with self._invoke_lock, listening(on_progress), cancel.turn(f"đọc ảnh {label}"):
             TRACKER.begin_turn()
             try:
                 description = describe_images(images, body)
+            except cancel.Stopped:
+                return cancel.stopped_text()
             except Exception as exc:
                 LOGGER.exception("Reading an image for an agent failed")
                 return f"Không đọc được nội dung ảnh: {type(exc).__name__}: {exc}"
@@ -394,10 +434,12 @@ class TelegramHub:
                   transcriber=None) -> str:
         """Voice message: speech -> text (local Whisper or one Gemini request), then a normal message.
         The transcript is shown first so a mishearing is visible; it also answers a waiting question ("có")."""
-        with self._invoke_lock, listening(on_progress):
+        with self._invoke_lock, listening(on_progress), cancel.turn("tin nhắn thoại"):
             TRACKER.begin_turn()
             try:
                 text, engine = (transcriber or voice.transcribe)(path, mime)
+            except cancel.Stopped:
+                return cancel.stopped_text()
             except voice.VoiceError as exc:
                 return f"🎤 {exc}"
             except Exception as exc:
@@ -407,7 +449,17 @@ class TelegramHub:
                 path.unlink(missing_ok=True)          # the audio is not kept once it is text
         reply = self.run_message(user_id, chat_id, text, on_progress=on_progress, new_turn=False)
         note = f"\n\n_{voice.PRIVACY_NOTE}_" if engine == "gemini" else ""
-        return f"🎤 «{text}»\n\n{reply}{note}"
+        shown = f"🎤 «{text}»\n\n{reply}{note}"
+        return reply.with_text(shown) if isinstance(reply, quick.Reply) else shown
+
+
+def _with_cost(reply: str) -> str:
+    """The reply plus the "N request · model" line, keeping the files and buttons of a quick Reply."""
+    summary = TRACKER.turn_summary()
+    if not summary:
+        return reply
+    text = f"{reply}\n\n{summary}"
+    return reply.with_text(text) if isinstance(reply, quick.Reply) else text
 
 
 def _allowed_user_id() -> int:
@@ -462,16 +514,18 @@ def document_answer(path: Path, question: str, name: str | None = None) -> str:
         return f"Không đọc được tài liệu: {exc}"
 
 
-async def _send_to_chat(bot, chat_id: int, text: str) -> None:
-    """Like ``_send_text`` but without a message to reply to (scheduled runs)."""
-    for chunk in split_telegram_text(clean_agent_output(text)):
+async def _send_to_chat(bot, chat_id: int, text: str, reply_markup=None) -> None:
+    """Like ``_send_text`` but without a message to reply to (scheduled runs, reminders)."""
+    chunks = split_telegram_text(clean_agent_output(text))
+    for index, chunk in enumerate(chunks):
+        extra = {"reply_markup": reply_markup} if reply_markup is not None and index == len(chunks) - 1 else {}
         try:
             await bot.send_message(chat_id=chat_id, text=render_telegram_html(chunk),
-                                   parse_mode="HTML", disable_web_page_preview=True)
+                                   parse_mode="HTML", disable_web_page_preview=True, **extra)
         except Exception as exc:
             if exc.__class__.__name__ not in {"BadRequest", "TelegramError"}:
                 raise
-            await bot.send_message(chat_id=chat_id, text=chunk, disable_web_page_preview=True)
+            await bot.send_message(chat_id=chat_id, text=chunk, disable_web_page_preview=True, **extra)
 
 
 async def run_due_schedules(hub, schedules: ScheduleStore, bot, allowed_user_id: int, now=None) -> int:
@@ -529,7 +583,18 @@ def attachments_in(text: str) -> list[Path]:
 
 
 async def _send_attachments(message, text: str) -> None:
-    for path in attachments_in(text):
+    await _send_files(message, attachments_in(text))
+
+
+async def _send_files(message, paths) -> None:
+    for path in paths:
+        if speak.is_speech(path):
+            try:
+                with path.open("rb") as handle:
+                    await message.reply_voice(voice=handle)
+                continue
+            except Exception as exc:          # voice messages can be blocked by the user's privacy setting
+                LOGGER.info("Sending a voice message failed (%s); sending the file", exc)
         if path.suffix.lower() in {".png", ".jpg", ".jpeg"} and path.stat().st_size < 9_000_000:
             try:
                 with path.open("rb") as handle:
@@ -544,15 +609,24 @@ async def _send_attachments(message, text: str) -> None:
             LOGGER.warning("Could not send attachment %s: %s", path.name, exc)
 
 
+_STOP_WORDS = {"stop", "dừng", "dừng lại", "dung", "dung lai", "huỷ", "hủy", "huy", "thôi", "thoi", "ngưng"}
+
+
+def is_stop_word(text: str) -> bool:
+    """A bare "dừng" while an agent works means /stop; with nothing running it stays the media key."""
+    return cancel.active() and " ".join((text or "").casefold().split()).strip(" .!") in _STOP_WORDS
+
+
 def is_hint_update(update) -> bool:
+    """Messages about the running turn, which must not wait behind it: /hint, /stop, a bare "dừng"."""
     message = getattr(update, "effective_message", None)
     text = (getattr(message, "text", None) or "").lstrip()
-    return text.casefold().startswith("/hint")
+    return text.casefold().startswith(("/hint", "/stop")) or is_stop_word(text)
 
 
 def hint_first_processor():
-    """Updates are handled one at a time, in order, as before; only `/hint …` skips the queue, so a hint reaches the
-    Code Agent while it is still working on the previous message."""
+    """Updates are handled one at a time, in order, as before; only `/hint …` and `/stop` skip the queue, so they reach
+    the agent while it is still working on the previous message."""
     from telegram.ext import BaseUpdateProcessor
 
     class HintFirst(BaseUpdateProcessor):
@@ -576,6 +650,46 @@ def hint_first_processor():
     return HintFirst()
 
 
+# The menu Telegram shows when you type "/" (setMyCommands), most used first.
+MENU = [
+    ("youtube", "Phát video YouTube trên máy tính; «tìm …» để chọn video"),
+    ("open", "Mở trang trên máy tính: youtube, gmail, link…"),
+    ("research", "Tra web có nguồn"),
+    ("chat", "Trò chuyện, hỏi Agent Hub làm được gì"),
+    ("qa", "Hỏi về source code của dự án"),
+    ("code", "Sửa hoặc tạo code trong dự án"),
+    ("run", "Chạy test, build, lệnh trong dự án"),
+    ("git", "Trạng thái, diff, commit, pull request"),
+    ("search", "Tìm hàm, chuỗi trong code"),
+    ("data", "Phân tích file CSV / Excel / JSON"),
+    ("browse", "Xem một trang web: lỗi, nội dung, ảnh chụp"),
+    ("web", "Làm việc trên web: điền form, đặt lịch (hỏi trước khi gửi)"),
+    ("context", "Tạo PROJECT_CONTEXT.md cho dự án"),
+    ("doc", "Hỏi tài liệu PDF / DOCX / TXT"),
+    ("review", "Review thay đổi chưa commit hoặc một PR"),
+    ("undo", "Hoàn tác một lần sửa code"),
+    ("schedule", "Lịch chạy: 8h mỗi sáng, mỗi thứ 2…"),
+    ("model", "Đổi model ngay trong chat"),
+    ("compress", "Nén hội thoại dài"),
+    ("recall", "Tìm trong hội thoại cũ"),
+    ("reset", "Bắt đầu hội thoại mới"),
+    ("usage", "Lượng request đã dùng"),
+    ("privacy", "Những gì đã gửi lên model"),
+    ("doctor", "Kiểm tra cấu hình"),
+    ("agents", "Danh sách agent"),
+    ("help", "Hướng dẫn"),
+]
+
+
+def menu_commands(agent_names) -> list[tuple[str, str]]:
+    """MENU, keeping only agents that exist here; commands never offered when their handler is missing."""
+    known = set(agent_names)
+    agents = {"research", "chat", "qa", "code", "run", "git", "search", "data", "browse", "web", "context"}
+    listed = {name for name, _text in MENU}
+    extra = [(c.name, c.description) for c in quick.COMMANDS if c.name not in listed]
+    return [(name, text) for name, text in [*MENU[:2], *extra, *MENU[2:]] if name not in agents or name in known]
+
+
 def main() -> None:
     """Console entry point: `hub-telegram`."""
     load_dotenv()
@@ -583,6 +697,9 @@ def main() -> None:
     if not token:
         raise SystemExit("Thiếu HUB_TELEGRAM_BOT_TOKEN trong file .env.")
     allowed_user_id = _allowed_user_id()
+    # One bot per data dir: a second one polling the same token gets 409 Conflict from Telegram.
+    from .service import hold_bot_lock
+    _instance_lock = hold_bot_lock()  # noqa: F841 (held until the process exits)
 
     try:
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -603,6 +720,9 @@ def main() -> None:
         level=os.getenv("HUB_TELEGRAM_LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+
+    from .service import quiet_logs
+    quiet_logs(token)
 
     # Match CLI startup: register built-in tools and optional MCP tools once.
     tool_registry = register_builtin_tools()
@@ -649,12 +769,15 @@ def main() -> None:
                       "/schedule <khi nào> <lệnh> · list · del <id> — lịch bằng lời: 8h, mỗi thứ 2 9h, mỗi 2 tiếng…",
                       "/model [agent] [số | tên | reset] — đổi model ngay trong chat (Gemini, groq:, openrouter:, ollama:, openai:…)",
                       "/compress [ai] [giữ N] — nén các lượt cũ của hội thoại dài thành 1 bản tóm tắt",
+                      "/open <trang | link> — mở trang trên máy tính ở nhà "
+                      "(hoặc nói: \"mở youtube hoạt hình cho bé\")",
                       "/research deep <câu hỏi> — research sâu (tối đa 6 lần gọi LLM)",
                       "/git [diff | branch <tên> | commit | commit push | push | pr | merge] — git có bước duyệt",
                       "/code plan <yêu cầu> — việc lớn: lập kế hoạch, duyệt một lần, làm từng bước · /code tiếp",
                       "/run [test | build | install | <lệnh>] — chạy lệnh trong project (không gọi LLM)",
                       "/data <file> | <câu hỏi> — phân tích CSV/Excel; gửi file .xlsx/.csv vào đây cũng được",
                       "/browse <url> [mobile] [| câu hỏi] — mở trang, báo lỗi, gửi ảnh chụp",
+                      "/web <việc> — bấm nút, điền form trên web giúp bạn; hỏi trước khi gửi · /web lưu <tên> · /web chạy <tên>",
                       "Gửi link (https://…) — tóm tắt trang đó (1 lần gọi LLM)",
                       "Gửi file PDF/DOCX/TXT/MD/code — caption là câu hỏi (1 lần gọi LLM)",
                       "Gửi tin nhắn thoại — chuyển thành chữ rồi xử lý như tin nhắn thường",
@@ -665,7 +788,7 @@ def main() -> None:
                       "/review pr <số> [gửi] — review PR GitHub; gửi = đăng góp ý lên PR",
                       "/undo · /undo list · /undo yes <id> — hoàn tác lần sửa code",
                       "/doctor [ping] — kiểm tra cài đặt (không in giá trị key)",
-                      "/reset — tạo thread mới", "/help — trợ giúp"])
+                      "/reset — tạo thread mới", "/help — trợ giúp", "", "Việc hằng ngày:", *quick.help_lines()])
         await _send_text(update.effective_message, "\n".join(lines))
 
     async def agents_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -685,6 +808,12 @@ def main() -> None:
         user, chat = update.effective_user, update.effective_chat
         text = await asyncio.to_thread(hub.compress, user.id, chat.id, " ".join(context.args or []))
         await _send_text(update.effective_message, text)
+
+    async def open_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await authorized(update) or update.effective_message is None:
+            return
+        from ...opener import open_command
+        await _send_text(update.effective_message, await asyncio.to_thread(open_command, " ".join(context.args or [])))
 
     async def model_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None:
@@ -725,8 +854,38 @@ def main() -> None:
             except Exception:
                 LOGGER.exception("Scheduled run failed")
 
+    async def background_loop(app) -> None:
+        """Reminders, timers, watched pages…: not behind the turn lock, an agent at work must not delay them."""
+        while True:
+            await asyncio.sleep(background.TICK)
+            try:
+                for event in await asyncio.to_thread(background.collect):
+                    await deliver_event(app.bot, event)
+            except Exception:
+                LOGGER.exception("Background delivery failed")
+
+    async def deliver_event(bot, event) -> None:
+        chat_id = event.chat_id or allowed_user_id
+        rows = getattr(event.text, "buttons", None)
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=f"q|{command}")
+                                        for label, command in row] for row in rows]) if rows else None
+        await _send_to_chat(bot, chat_id, event.text, markup)
+        for path in getattr(event.text, "files", []):
+            with Path(path).open("rb") as handle:
+                await bot.send_document(chat_id=chat_id, document=handle, filename=Path(path).name)
+        await asyncio.to_thread(inbox_for(schedules).add_text, event.title, background._plain(event.text))
+
     async def start_scheduler(app) -> None:
+        from telegram import BotCommand
+
+        from .service import mark_ready
+        mark_ready(getattr(app.bot, "username", "") or "")        # Telegram accepted the token
+        try:          # the "/" menu in Telegram; a failure here must not stop the bot
+            await app.bot.set_my_commands([BotCommand(name, text) for name, text in menu_commands(hub.agent_names)])
+        except Exception:
+            LOGGER.warning("Could not set the Telegram command menu", exc_info=True)
         app.create_task(scheduler_loop(app))
+        app.create_task(background_loop(app))
 
     async def reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None:
@@ -755,9 +914,33 @@ def main() -> None:
                 markup = question_markup(question)
         except Exception:
             LOGGER.exception("Could not build answer buttons")
+        await send_reply(update, reply, markup)
+        await send_memory_offer(update)
+
+    async def send_reply(update: Update, reply: str, markup=None) -> None:
+        """Text, then screenshots/charts named in it and the files of a quick Reply."""
+        buttons = getattr(reply, "buttons", None)
+        if markup is None and buttons:
+            markup = InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=f"q|{command}")
+                                            for label, command in row] for row in buttons])
         await _send_text(update.effective_message, reply, markup)
         await _send_attachments(update.effective_message, reply)
-        await send_memory_offer(update)
+        await _send_files(update.effective_message, getattr(reply, "files", []))
+        await send_spoken(update, reply)
+
+    async def send_spoken(update: Update, reply: str) -> None:
+        """/voice: the answer read aloud after its text; a failure only goes to the log."""
+        message, chat = update.effective_message, update.effective_chat
+        from_voice = update.callback_query is None and bool(getattr(message, "voice", None))
+        if any(speak.is_speech(p) for p in getattr(reply, "files", [])) or not speak.wanted(chat.id, from_voice):
+            return
+        text = reply.split("\n\n", 1)[-1] if from_voice and reply.startswith("🎤 «") else reply      # not the transcript
+        try:
+            path = await asyncio.to_thread(speak.make, text)
+        except speak.SpeakError as exc:
+            LOGGER.info("No spoken reply: %s", exc)
+            return
+        await _send_files(message, [path])
 
     async def send_memory_offer(update: Update) -> None:
         """The agent's suggestion of something to remember: saved only when the user taps Lưu."""
@@ -787,6 +970,14 @@ def main() -> None:
             except Exception:
                 await query.message.reply_text(text)
             return
+        if (query.data or "").startswith("q|"):                   # a button of a quick command: runs that command
+            await query.answer()
+            try:
+                await query.edit_message_reply_markup(reply_markup=None)
+            except Exception:
+                pass
+            await run_quick_update(update, (query.data or "")[2:])
+            return
         parsed = decode(query.data or "")
         question = await asyncio.to_thread(hub.waiting_question, user.id, chat.id)
         stale = parsed is None or question is None or question_token(question) != parsed[0]
@@ -801,6 +992,19 @@ def main() -> None:
         await answer_with_status(update, lambda progress: hub.run_message(user.id, chat.id, answer,
                                                                           on_progress=progress))
 
+    async def run_quick_update(update: Update, text: str) -> None:
+        user, chat = update.effective_user, update.effective_chat
+        found = quick.find(text)
+        if found and found[0].uses_llm(found[1]):
+            await answer_with_status(update, lambda progress: hub.run_quick(user.id, chat.id, text, progress))
+            return
+        await send_reply(update, await asyncio.to_thread(hub.run_quick, user.id, chat.id, text))
+
+    async def quick_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await authorized(update) or update.effective_message is None:
+            return
+        await run_quick_update(update, update.effective_message.text or "")
+
     async def agent_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None:
             return
@@ -814,6 +1018,9 @@ def main() -> None:
             return
         text = update.effective_message.text or ""
         user, chat = update.effective_user, update.effective_chat
+        if is_stop_word(text):
+            await _send_text(update.effective_message, cancel.stop_reply())
+            return
         await answer_with_status(
             update, lambda progress: hub.run_message(user.id, chat.id, text, on_progress=progress))
 
@@ -1004,6 +1211,7 @@ def main() -> None:
     application.add_handler(CommandHandler("schedule", schedule_command))
     application.add_handler(CommandHandler("model", model_command))
     application.add_handler(CommandHandler("compress", compress_command))
+    application.add_handler(CommandHandler("open", open_cmd))
     application.add_handler(CommandHandler("help", help_command))
     application.add_handler(CommandHandler("agents", agents_command))
     application.add_handler(CommandHandler("reset", reset_command))
@@ -1017,6 +1225,7 @@ def main() -> None:
     application.add_handler(CommandHandler("doc", doc_cmd))
     for name in agent_names:
         application.add_handler(CommandHandler(name, agent_command))
+    application.add_handler(CommandHandler([c.name for c in quick.COMMANDS], quick_command))
     application.add_handler(CallbackQueryHandler(button_pressed))
     application.add_handler(MessageHandler(filters.PHOTO, photo_message))
     application.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, voice_message))
@@ -1024,7 +1233,15 @@ def main() -> None:
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_message))
 
     LOGGER.info("Starting private Agent Hub Telegram bot; allowed user_id=%s", allowed_user_id)
-    application.run_polling(allowed_updates=Update.ALL_TYPES)
+    from telegram.error import InvalidToken
+
+    from .service import BAD_TOKEN
+    try:
+        application.run_polling(allowed_updates=Update.ALL_TYPES)
+    except InvalidToken:
+        LOGGER.error("Telegram từ chối HUB_TELEGRAM_BOT_TOKEN (sai hoặc đã bị thu hồi). Lấy token mới ở @BotFather, "
+                     "sửa trong .env (Cài đặt > Telegram) rồi chạy lại.")
+        raise SystemExit(BAD_TOKEN) from None
 
 
 if __name__ == "__main__":

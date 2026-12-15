@@ -12,7 +12,8 @@ class Skill:
 
 class SkillRegistry:
     def __init__(self, roots=None):
-        defaults = [Path.cwd() / "skills", Path.home() / ".agent-hub" / "skills"]
+        from ..memory.store import data_dir
+        defaults = dict.fromkeys([Path.cwd() / "skills", Path.home() / ".agent-hub" / "skills", data_dir() / "skills"])
         self.roots = [Path(p).expanduser() for p in (roots or defaults)]
 
     def load_all(self) -> list[Skill]:

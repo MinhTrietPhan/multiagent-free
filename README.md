@@ -1,6 +1,6 @@
 # Agent Hub
 
-Agent Hub là nền tảng multi-agent chạy local bằng Python và LangGraph, mặc định dùng Gemini (thêm được Groq, OpenRouter hoặc Ollama chạy trên máy). Giao diện gồm CLI, Telegram Bot (nhận cả tin nhắn thoại), extension VS Code và MCP server. Dự án có 10 agent, cùng Supervisor, Orchestrator, memory, skills, tool registry và MCP bridge.
+Agent Hub là nền tảng multi-agent chạy local bằng Python và LangGraph, mặc định dùng Gemini (thêm được Groq, OpenRouter hoặc Ollama chạy trên máy). Giao diện gồm CLI, Telegram Bot (nhận cả tin nhắn thoại), extension VS Code và MCP server. Dự án có 11 agent, cùng Supervisor, Orchestrator, memory, skills, tool registry và MCP bridge.
 
 | Agent | Chức năng | Request |
 |---|---|---|
@@ -14,8 +14,11 @@ Agent Hub là nền tảng multi-agent chạy local bằng Python và LangGraph,
 | `run` | Chạy test, build, cài thư viện, chạy chương trình và cho xem output; cài đặt/lệnh lạ hỏi trước | 0 |
 | `data` | Phân tích CSV/TSV/JSON/Excel: tổng quan cột, tổng/trung bình/đếm theo nhóm, lọc, top, biểu đồ | 0 (câu có điều kiện: 1) |
 | `browse` | Mở trang web hoặc web app ở localhost: lỗi console, request hỏng, ảnh chụp, khổ điện thoại, bấm thử | 0 (có câu hỏi: 1) |
+| `web` | Làm việc trên web: bấm nút, chọn mục, điền form; hỏi trước khi gửi, không nhập mật khẩu hay thanh toán | 1 mỗi lượt đọc trang, ≤12 |
 
 Thêm: `/review` (thay đổi chưa commit hoặc `/review pr <số>` trên GitHub), `/doc` (PDF/DOCX/ảnh), `/undo`, `/doctor`, `/usage`, `/privacy`, `/allow` (thư mục agent được làm việc), `/schedule` (lịch bằng câu tự nhiên, kết quả về Telegram và VS Code).
+
+[Việc hằng ngày](#việc-hằng-ngày), đa số 0 request: nhắc việc, hẹn giờ, chụp màn hình, tìm và gửi file, chi tiêu, ghi chú, bản tin sáng, theo dõi trang web, gom dữ liệu ra Excel, đọc thư và lịch, giọng nói, kế hoạch nhiều bước.
 
 Cài đặt từ đầu (clone, Python, `.env`, extension VS Code): xem [Cài đặt](#cài-đặt); dùng nhanh: [Bắt đầu sử dụng](#bắt-đầu-sử-dụng).
 
@@ -26,7 +29,7 @@ Dự án được tối ưu cho **Gemini API miễn phí**: ít request, ít tok
 ```text
 CLI / Telegram Bot / VS Code
   -> Supervisor (luật từ khoá bằng Python trước; LLM chỉ khi câu mơ hồ, có kèm lịch sử gần đây)
-      -> Chat / QA / Search / Context / Research / Code / Git / Run / Data / Browse
+      -> Chat / QA / Search / Context / Research / Code / Git / Run / Data / Browse / Web
       -> Orchestrator (chỉ phối hợp các agent parallel-safe)
 
 Mọi request LLM -> LLM Gateway (model_router.py)
@@ -282,10 +285,11 @@ hub update            # cập nhật
 3. `pyproject.toml` đổi → `pip install -e ".[extras]"` với đúng các extra lúc cài (lưu trong `.hub-install.json`;
    cài tay thì mặc định `research,telegram,docs,images`). Không đổi thì bỏ qua pip.
 4. `vscode-extension/` đổi và có npm → build lại extension; có lệnh `code` thì cài lại luôn.
+5. Bot Telegram đang chạy nền (`hub telegram start`) → tự khởi động lại để dùng bản mới.
 
 Cài tay không có `hub` trong PATH thì chạy `python -m hub.cli update` trong môi trường đã cài. Sau khi cập nhật:
 **Developer: Reload Window** trong VS Code (nếu extension đổi). Chỉ sửa phần Python: chạy lệnh **Agent Hub: Khởi động lại backend**
-là đủ, không cần build lại extension. Bot Telegram chạy riêng: tắt (Ctrl+C) rồi chạy lại `hub-telegram`.
+là đủ, không cần build lại extension. Bot Telegram mở tay trong terminal: tắt (Ctrl+C) rồi chạy lại `hub-telegram`.
 
 ### Lỗi thường gặp
 
@@ -427,7 +431,7 @@ hub
 /help
 ```
 
-Các lệnh `/chat`, `/qa`, `/search`, `/context`, `/research`, `/code`, `/git`, `/run`, `/data`, `/browse` gọi agent trực tiếp, không qua bước định tuyến. Câu không có prefix được Python định tuyến theo từ khoá (tắt bằng `HUB_KEYWORD_ROUTER=false`). Câu mơ hồ vào thẳng Chat, không tốn request điều phối:
+Các lệnh `/chat`, `/qa`, `/search`, `/context`, `/research`, `/code`, `/git`, `/run`, `/data`, `/browse`, `/web` gọi agent trực tiếp, không qua bước định tuyến. Câu không có prefix được Python định tuyến theo từ khoá (tắt bằng `HUB_KEYWORD_ROUTER=false`). Câu mơ hồ vào thẳng Chat, không tốn request điều phối:
 - Chat trả lời được (trò chuyện, kiến thức chung, code mẫu) thì trả lời luôn: tổng **1 request**.
 - Cần đọc/sửa dự án hoặc tra web: Chat chỉ trả về khối `handoff`, hub chuyển nguyên tin nhắn cho QA/Code/Research. Tổng 2 request, nhưng người quyết định đã thấy lịch sử hội thoại. Mỗi lượt chuyển tối đa một lần.
 - Gõ `/chat` thì Chat không chuyển việc.
@@ -446,6 +450,15 @@ Các lệnh khác trong CLI:
   Log chỉ nằm trên máy (`usage.sqlite3`), tắt bằng `HUB_TURN_LOG=false`.
 - `/privacy`: những gì đã gửi lên Gemini gần đây.
 - `/recall <từ khoá>`: tìm trong hội thoại cũ bằng SQLite FTS5, không dấu, không gọi LLM.
+- `/open <tên trang | link | từ khoá>` và `/youtube <từ khoá>`: mở trang hoặc **tìm rồi phát luôn** video YouTube
+  trên máy đang chạy hub, bằng code (0 request) ([opener.py](src/hub/opener.py)). Nói tự nhiên cũng được:
+  "mở youtube hoạt hình cho bé", "cho bé xem phim hoạt hình", "bật nhạc thư giãn", "mở gmail giúp tôi".
+  Muốn tự chọn: nói "tìm video hoạt hình" (hoặc `/youtube tìm hoạt hình`), hub gửi 5 video kèm kênh và thời lượng; bấm nút
+  trong Telegram hoặc nhắn "chọn 2" để phát. Phát nhầm thì bấm **Chọn video khác**.
+  Câu nói về file, code, lỗi hay localhost vẫn đi tới agent như cũ. Qua Telegram (cả tin nhắn thoại) thì trang mở trên
+  máy tính ở nhà, hợp với bot chạy nền. Tên có sẵn: youtube, gmail, zalo, facebook, drive, maps, shopee, vnexpress…;
+  thêm tên riêng bằng `HUB_OPEN_SITES`. Hub chỉ mở/phát, không thao tác tiếp trong trình duyệt. `HUB_YOUTUBE_KIDS=1`:
+  yêu cầu cho bé mở YouTube Kids thay vì phát video đầu tiên. `HUB_OPEN=0` để tắt (máy chủ không màn hình).
 - `/compress [ai] [giữ N]`: nén hội thoại dài. Các lượt cũ gộp thành **một bản tóm tắt** (câu hỏi, file, số liệu, việc còn dở),
   `N` lượt mới nhất giữ nguyên (mặc định `HUB_COMPRESS_KEEP=4`). Mặc định tóm tắt bằng code (0 request); `/compress ai`
   để model viết (1 request, lỗi thì quay về bản bằng code). Mọi agent đọc bản tóm tắt ở đầu lịch sử, nên các lượt cũ
@@ -496,12 +509,37 @@ conda activate agent-hub
 hub-telegram
 ```
 
-`HUB_TELEGRAM_ALLOWED_USER_ID` là bắt buộc: thiếu thì bot không chạy, và mọi tài khoản khác đều bị từ chối. Giữ terminal mở khi dùng bot, dừng bằng `Ctrl+C`.
+`HUB_TELEGRAM_ALLOWED_USER_ID` là bắt buộc: thiếu thì bot không chạy, và mọi tài khoản khác đều bị từ chối. Chạy kiểu này thì giữ terminal mở, dừng bằng `Ctrl+C`.
 
-Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <từ khoá>`, `/compress`, `/model`, `/review`, `/undo`, `/doctor`, `/doc` và một lệnh cho mỗi agent (`/qa`, `/search`, `/context`, `/research`, `/code`, `/git`, `/run`, `/data`, `/browse`).
+### Chạy nền, tự bật khi mở máy
+
+Không muốn giữ terminal? Cho bot chạy nền ([service.py](src/hub/interfaces/telegram/service.py)). Bot chạy ẩn, không
+cần mở terminal hay VS Code, bị lỗi thì tự chạy lại (chờ 5 giây, 10 giây… tối đa 5 phút):
+
+```powershell
+hub telegram start            # bật chạy nền; báo ✅ khi Telegram đã nhận token
+hub telegram status           # đang chạy không, tên bot, có tự bật khi đăng nhập không
+hub telegram stop             # dừng · hub telegram restart sau khi đổi .env
+hub telegram log              # 40 dòng log cuối (log ở <HUB_DATA_DIR>/logs/telegram.log)
+hub telegram autostart on     # tự bật mỗi khi đăng nhập máy · autostart off để thôi
+```
+
+Hoặc trong VS Code: **Agent Hub: Cài đặt → Telegram → Chạy nền**, có công tắc **Tự bật khi mở máy** và các nút
+Bật / Dừng / Khởi động lại / Xem log.
+
+- Tự bật khi đăng nhập chỉ áp dụng cho tài khoản của bạn, không cần quyền admin. Windows: khoá `Run` của người dùng
+  (thấy và tắt được trong Task Manager → Startup apps, tên `AgentHubTelegram`). Linux: systemd user unit (không có
+  systemd thì `~/.config/autostart`). macOS: LaunchAgent.
+- Mỗi lúc chỉ chạy một bot: hai bot cùng token sẽ tranh tin nhắn (Telegram báo 409 Conflict). Mở `hub-telegram`
+  trong terminal khi bot đang chạy nền thì nó báo đã có bot và thoát.
+- Khi rảnh bot tốn khoảng 100 MB RAM, CPU gần như 0, và không tốn request Gemini khi không có tin nhắn.
+- Log không chứa token. Token sai hoặc đã bị thu hồi thì bot dừng hẳn và log ghi cách sửa, không chạy lại mãi.
+- `hub update` tự khởi động lại bot đang chạy nền.
+
+Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <từ khoá>`, `/compress`, `/model`, `/open`, `/youtube`, `/review`, `/undo`, `/doctor`, `/doc` và một lệnh cho mỗi agent (`/qa`, `/search`, `/context`, `/research`, `/code`, `/git`, `/run`, `/data`, `/browse`).
 
 - **Tin nhắn trạng thái:** ngay khi bạn gửi, bot trả lời `⏳ Đang xử lý… · 0s` rồi sửa tin nhắn đó theo từng bước (`⏳ Đọc trang 2/4 · 9s`), đồng thời giữ trạng thái "đang nhập…". Có câu trả lời thì tin nhắn trạng thái được xoá.
-- **Gửi link:** tin nhắn có `https://…` được tóm tắt theo trang đó, hoặc trả lời câu hỏi kèm theo link (1 request).
+- **Gửi link:** tin nhắn có `https://…` được tóm tắt theo trang đó, hoặc trả lời câu hỏi kèm theo link (1 request). Link YouTube, GitHub, X, Reddit, Stack Overflow, bài báo PubMed/PMC được đọc qua dữ liệu công khai của trang (xem [Research Agent](#research-agent)).
 - **Gửi ảnh:** gửi ảnh thường (photo) hoặc gửi ảnh dạng file (giữ nguyên chất lượng). Caption là câu hỏi; không có caption thì bot mô tả ảnh (1 request). Caption `/code …`, `/qa …`, `/research …`: Gemini chép nội dung ảnh thành chữ rồi agent đó xử lý (+1 request), ví dụ chụp traceback rồi caption `/code sửa lỗi này`. Hỏi tiếp bằng `/doc <câu hỏi>`. Chữ trong ảnh không được che; tắt bằng `HUB_IMAGES=false`.
 - **Gửi file:** PDF, DOCX hoặc file văn bản/code (cần extra `docs` cho PDF/DOCX). Caption là câu hỏi; không có caption thì bot tóm tắt. Hỏi tiếp bằng `/doc <câu hỏi>`, xoá file đã tải bằng `/doc clear`. File `.xlsx`/`.csv` đi vào [Data Agent](#data-agent).
 - **Tin nhắn thoại:** nói thay vì gõ. Bot chuyển giọng nói thành chữ, hiện lại `🎤 «…»` để bạn thấy nó nghe đúng không, rồi xử lý như tin nhắn gõ (kể cả trả lời "có" cho câu hỏi đang chờ). File âm thanh bị xoá ngay sau khi chuyển.
@@ -979,7 +1017,20 @@ Research chạy như một người tra cứu: **lập kế hoạch → tìm →
 - **Fetch**: chỉ HTTP(S), chặn localhost/IP nội bộ, giới hạn redirect, timeout, 2 MB/trang.
   - Trafilatura trích nội dung **giữ bảng** (markdown). **PDF** đọc bằng pypdf (≤15 MB, 60 trang). Lưu tới 150 link ra của mỗi trang để bước đọc chọn mở tiếp.
   - Playwright là fallback cho trang render JS và cho link Google News (chờ chuyển hướng tới bài gốc).
-  - Trang chống bot (CAPTCHA) bị bỏ qua và domain bị ghi nhớ trong lượt đó. Trang thật có nhúng reCAPTCHA cho form bình luận vẫn đọc được. Wikipedia được tải bằng User-Agent bot trung thực.
+  - **Trang khó đọc bằng HTML được đọc qua dữ liệu công khai của chính trang đó** ([collectors/sites.py](src/hub/agents/research/collectors/sites.py), 0 request, không cần key):
+
+    | Trang | Đọc được gì |
+    |---|---|
+    | YouTube (`watch`, `youtu.be`, `shorts`) | Tiêu đề, kênh, độ dài, ngày đăng, lượt xem, **mô tả đầy đủ**; phụ đề nếu YouTube cho tải (ưu tiên phụ đề do người viết, tiếng Việt rồi tiếng Anh) |
+    | GitHub | Repo (mô tả, sao, ngôn ngữ, README), issue/PR kèm bình luận, file (`blob/…`) |
+    | X / Twitter | Nội dung bài đăng, tác giả, ngày (qua oEmbed; trả lời cần đăng nhập) |
+    | Reddit | Bài và bình luận nổi bật (qua `.json`); Reddit chặn nhiều mạng khi chưa đăng nhập, khi đó hub báo rõ |
+    | Stack Overflow | Câu hỏi và các câu trả lời tốt nhất (qua API) |
+    | Bài báo PubMed Central, PubMed, Europe PMC | Tiêu đề, tác giả, tạp chí, năm, tóm tắt; **toàn văn** nếu bài mở (open access), bỏ phần tài liệu tham khảo. Đọc qua API của Europe PMC vì trang PMC trả 403 cho chương trình. API này hay chậm (~20 giây cho toàn văn); khi nó treo, hub thử lại một lần, nếu vẫn không được thì dùng tóm tắt và không lưu cache bản thiếu đó |
+
+    Nhiều video YouTube **không cho tải phụ đề** khi chưa đăng nhập: YouTube đòi một mã chống bot mà hub không lách. Khi đó Gemini tóm tắt dựa trên tiêu đề và mô tả, và câu trả lời nói rõ điều đó.
+  - **Trang chống bot (CAPTCHA)**: chỉ coi là tường chặn khi trang ít chữ và có dấu hiệu rõ ("Verify you are human", Cloudflare…) hoặc chữ "captcha" ở tiêu đề/nội dung hiển thị. Trang chỉ nhúng script reCAPTCHA (YouTube, cửa hàng, form bình luận) vẫn đọc được. Trang nghi là tường chặn được mở thử một lần bằng Playwright (nếu đã cài): vẫn là tường chặn thì bỏ qua và ghi nhớ domain trong lượt đó. **Hub không giải hay vượt CAPTCHA.** Wikipedia được tải bằng User-Agent bot trung thực.
+  - Đọc link lỗi thì hub báo bằng một câu tiếng Việt kèm cách xử lý (vd "trang bắt xác minh chống bot… copy nội dung rồi dán vào đây", "giới hạn truy cập, thử lại sau vài phút"), không còn mã lỗi tiếng Anh.
   - Tối đa 30k ký tự/trang (`HUB_RESEARCH_CONTENT_CHARS`).
 - **Bước đọc** (Gemini, 1 request/vòng; câu hỏi thường ≤2 vòng, kiểm chứng 1, tin tức 0; `deep`: 4/3/2):
   - Đọc các trang mới (câu mở đầu + câu khớp từ khoá + dòng bảng) và **ghi chú sự kiện kèm số trang**.
@@ -1100,10 +1151,61 @@ HUB_RESEARCH_DEBUG=false
 | `/browse localhost:3000 mobile bấm "Giỏ hàng"` | 0: xem ở khổ điện thoại 390px, bấm thử theo chữ trên nút/link |
 | `/browse | vì sao trang trắng?` · `/browse example.com | trang này bán gì` | 1: Gemini đọc chữ trên trang và danh sách lỗi; câu hỏi về giao diện ("bố cục", "bị vỡ", "layout") gửi kèm ảnh chụp |
 
-- **Chỉ xem, không làm thay bạn:** không gõ, không điền form, không tải file. Bấm thử chỉ được trên localhost, `127.0.0.1`, `*.localhost`, `*.test`; trang công khai chỉ được xem.
+- **Chỉ xem, không làm thay bạn:** không gõ, không điền form, không tải file (muốn agent thao tác thì dùng [`/web`](#web-agent)). Bấm thử chỉ được trên localhost, `127.0.0.1`, `*.localhost`, `*.test`; trang công khai chỉ được xem.
 - Trang công khai đi qua cùng bộ chặn địa chỉ nội bộ như Research Agent; mọi request từ trang đó tới địa chỉ nội bộ đều bị chặn.
 - Trang được nhớ trong cuộc trò chuyện: sau khi sửa code, chỉ cần `/browse` để mở lại. Ảnh chụp lưu ở `<data dir>/browser` (giữ 30 ảnh gần nhất).
 - Server chưa chạy thì agent báo và gợi ý chạy, vd `/run npm run dev`.
+
+## Việc hằng ngày
+
+Các lệnh dưới đây chạy bằng code nên đa số **không tốn request**. Dùng được ở Telegram, VS Code và CLI; hầu hết nói tự nhiên cũng được (ví dụ trong ngoặc kép). Trong nhóm Telegram, các lệnh đọc dữ liệu riêng (file, màn hình, thư, lịch, chi tiêu, ghi chú…) bị từ chối.
+
+| Lệnh | Làm gì | Request |
+|---|---|---|
+| `/stop` | Dừng việc đang chạy, kể cả lúc đang chờ model hoặc chạy lệnh | 0 |
+| `/remind` · "30 phút nữa nhắc tôi cho bé uống sữa" | Nhắc một lần hoặc lặp lại; tin nhắc có nút Xong / nhắc lại sau | 0 |
+| `/timer` · "45 phút nữa tắt video" | Hẹn giờ tắt video, tắt tiếng, khoá máy, cho máy ngủ, tắt máy (chừa 60 giây để huỷ) | 0 |
+| `/screen` · `/app` · `/media` | Chụp màn hình gửi về, mở ứng dụng, điều khiển video đang phát | 0 |
+| `/find` · "gửi tôi file hợp đồng trong Downloads" | Tìm file theo tên rồi gửi (tối đa 49 MB; không bao giờ gửi `.env`, khoá, kho mật khẩu) | 0 |
+| `/chi` · "cà phê 35k" | Ghi chi tiêu, xem tổng theo nhóm, xuất Excel | 0 |
+| `/note` · "ghi chú: …" | Ghi chú nhanh, tìm lại không cần dấu | 0 |
+| `/brief` · "bản tin sáng" · `/weather` | Thời tiết, việc hôm nay, tin tức, chi tiêu hôm qua. Hằng ngày: `/schedule mỗi sáng 7h /brief` | 0 (`ai`: 1) |
+| `/watch <link> [khi giá dưới 5tr]` | Theo dõi trang web, báo khi có nội dung mới, giá giảm hoặc xuất hiện một cụm từ (ít nhất 15 phút một lần) | 0 (`tóm tắt`: 1 khi trang đổi) |
+| `/collect 20 quán cà phê ở quận 1` | Gom danh sách ra Excel. Địa điểm lấy từ OpenStreetMap; việc khác thì tìm web, **dòng nào trang nguồn không có thì bỏ** | địa điểm 0, web 1–3 |
+| `/mail` · "có thư mới không" | Đọc thư chưa đọc qua IMAP, không gửi, không đánh dấu đã đọc | 0 (`ai`: 1) |
+| `/calendar` · "hôm nay tôi có lịch gì" | Xem lịch qua link iCal bí mật, không sửa được lịch | 0 |
+| `/say` · `/voice on\|auto\|off` | Đọc thành tiếng; trả lời bằng tin nhắn thoại trong Telegram | 0 |
+| `/auto <việc nhiều bước>` | Lập kế hoạch, bạn duyệt rồi máy tự làm từng bước | 1 + số bước `ai` |
+| `/skill` | Skill của bạn: chạy, lưu từ cuộc trò chuyện, xem, xoá | kế hoạch đã lưu: 0 để lập lại |
+| `/video <chủ đề>` | Gọi công cụ làm video **của bạn** ở nền, xong gửi file về | 0 |
+
+Nhắc việc, hẹn giờ, theo dõi trang và `/video` chỉ báo về khi bot Telegram đang chạy hoặc khung chat VS Code đang mở (xem [chạy nền](#chạy-nền-tự-bật-khi-mở-máy)). Các lệnh điều khiển máy tắt bằng `HUB_PC=0`.
+
+**Cần cài đặt thêm** (trang Cài đặt → Việc hằng ngày trong VS Code, hoặc `.env`; đừng gửi các giá trị này qua chat):
+
+- **`/mail`:** `HUB_MAIL_USER` và `HUB_MAIL_PASSWORD` là *mật khẩu ứng dụng* ([Gmail](https://myaccount.google.com/apppasswords)), không phải mật khẩu đăng nhập.
+- **`/calendar`:** `HUB_CALENDAR_ICS`, lấy ở Google Calendar → cài đặt của lịch → "Địa chỉ bí mật ở định dạng iCal".
+- **`/say`, `/voice`:** `pip install -e ".[speech]"`. Chữ cần đọc được gửi tới dịch vụ giọng nói của Microsoft (đã che khoá, email, số điện thoại). `/voice` mặc định tắt; `HUB_TTS=off` để tắt hẳn.
+- **`/video`:** Agent Hub không tự dựng video. Trong `.env`, bọc cả lệnh trong nháy đơn:
+
+  ```dotenv
+  HUB_VIDEO_COMMAND='"D:\tools\python.exe" "D:\tools\make_video.py" --topic "{input}" --out "{output}"'
+  ```
+
+  `{input}` luôn là đúng một tham số, không chạy qua shell. Công cụ không nhận được các khoá của hub.
+
+**`/auto` và `/skill`.** Kế hoạch là một danh sách bước, không phải chương trình: chỉ chạy được các bước có sẵn (đọc trang, tìm web, model xử lý chữ, gom Excel, thời tiết, lịch, ghi chú, lưu file, nhắc việc, theo dõi, mở trang, đọc thành tiếng). Không có bước nào gửi tin, đọc thư, lấy file hay tắt máy. Nội dung trang web chỉ được chảy vào chữ, không bao giờ thành link hay lệnh, nên một trang web không đổi được kế hoạch. Chạy xong bấm **Lưu thành skill**; lần sau `/skill <tên>`, hoặc tự chạy: `/schedule mỗi sáng 8h /skill <tên>`. Skill lưu ở `<data dir>/skills/<tên>/SKILL.md`.
+
+## Web Agent
+
+`/web <việc>` làm việc trên trang web thay bạn: bấm nút, chọn mục, điền form. Ví dụ: `/web vào https://… đăng ký học thử cho bé An, số điện thoại …`. Cần `pip install -e ".[research-browser]"` rồi `playwright install chromium`.
+
+- Mỗi request gồm nhiều thao tác (điền cả form một lần); một việc dùng tối đa `HUB_WEB_STEPS` request (mặc định 12).
+- **Hỏi trước khi gửi:** gửi form, đăng bài, xoá, đồng ý điều khoản đều hiện rõ những gì sắp gửi và chờ bạn duyệt. Ô nào model tự điền mà bạn không nói tới thì được đánh dấu.
+- **Không bao giờ làm:** nhập mật khẩu, mã OTP, số thẻ; thanh toán, đặt hàng; vượt CAPTCHA. Gặp những thứ này, agent dừng và để bạn làm trong cửa sổ trình duyệt rồi đi tiếp.
+- Các quy tắc trên là code ([policy.py](src/hub/agents/web/policy.py)), chữ trên trang web không thay đổi được.
+- `/web lưu <tên>` giữ lại việc vừa xong; `/web chạy <tên>` làm lại mà **không tốn request** khi trang chưa đổi, vẫn hỏi trước khi gửi. Đổi thông tin: `/web chạy <tên> | tên bé là Bình`.
+- Trình duyệt dùng hồ sơ riêng ở `<data dir>/web-profile`, không đụng tới Chrome của bạn. Xoá bằng `/web xoá đăng nhập`.
 
 ## QA / Search / Code: chọn project
 
@@ -1177,7 +1279,7 @@ HUB_PROJECT_SCAN_DEPTH=4
 - **Checkpoint:** `SqliteSaver` trong `<HUB_DATA_DIR>/checkpoints.sqlite3` (`HUB_CHECKPOINT=sqlite|memory`). Mỗi thread chỉ giữ checkpoint mới nhất sau mỗi lượt; `/reset` xoá checkpoint của thread cũ, lịch sử đọc được vẫn nằm trong MemoryStore.
 - **Progress:** `hub.progress.report()` từ agent và `detail()` từ gateway; CLI hiện spinner, Telegram sửa tin nhắn trạng thái.
 - **MemoryStore:** SQLite conversation history có chỉ mục FTS5 (không dấu; dùng LIKE nếu SQLite không có FTS5), cùng user/project Markdown memory.
-- **SkillRegistry:** nạp `SKILL.md`.
+- **SkillRegistry:** nạp `SKILL.md` từ `./skills`, `~/.agent-hub/skills` và `<data dir>/skills` (skill lưu bằng `/skill`).
 - **ToolRegistry:** shared tools; tool có side effect yêu cầu xác nhận.
 - **MCP:** client tùy chọn (`<HUB_DATA_DIR>/mcp.json`, sửa ở trang Cài đặt của VS Code; vẫn đọc `HUB_MCP_SERVERS`) và server `hub-mcp` (xem [MCP server](#mcp-server-dùng-agent-hub-từ-claude-code-claude-desktop-cursor)).
 

@@ -10,6 +10,7 @@ dependencies = [
   "langchain-google-genai",
   "python-dotenv",
   "pydantic>=2",
+  "python-dateutil>=2.8",             # repeating events of /calendar
 ]
 
 [project.optional-dependencies]
@@ -22,6 +23,7 @@ telegram = ["python-telegram-bot>=21,<23"]
 docs = ["pypdf>=4", "python-docx>=1.1"]   # /doc and Telegram file questions (PDF, DOCX)
 images = ["pillow>=10"]                    # /paste (clipboard screenshots), downscaling big images
 voice = ["faster-whisper>=1.0"]           # Telegram voice messages transcribed on this machine (0 requests)
+speech = ["edge-tts>=7"]                  # /say, /voice: answers read aloud (the text goes to Microsoft's voice service)
 
 [project.scripts]
 hub = "hub.cli:main"                                # chat with the multi-agent hub

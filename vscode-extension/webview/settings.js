@@ -17,6 +17,7 @@ const SECTIONS = [
   ["research", "Research"],
   ["media", "Ảnh & tài liệu"],
   ["telegram", "Telegram"],
+  ["daily", "Việc hằng ngày"],
   ["reports", "Lượng dùng & kiểm tra"],
 ];
 const CODE_LABELS = {
@@ -139,13 +140,69 @@ function render() {
   app.replaceChildren(nav, body);
 }
 
+// ---------------------------------------------------------------- telegram in the background
+function telegramService(main) {
+  const t = data.telegram || {};
+  const box = h("div", { class: "tg-service" });
+  const log = h("pre", { class: "report hidden" });
+  const apply = (result) => {
+    if (result.telegram) data.telegram = result.telegram;
+    if (result.message) toast(result.message.split("\n")[0], /^(❌|⚠️|Chưa)/.test(result.message) ? "err" : "ok");
+    const fresh = h("div", {});
+    telegramService(fresh);
+    box.replaceWith(...fresh.childNodes);
+  };
+  const act = (btn, action, params = {}) => busy(btn, async () => apply(await call("settings.telegram", { action, ...params })));
+
+  box.append(h("h2", {}, "Chạy nền"));
+  box.append(h("p", { class: "muted" },
+    "Bot chạy ẩn như một chương trình riêng: không cần mở terminal hay VS Code, bị lỗi thì tự chạy lại. " +
+    "Khoảng 100 MB RAM khi rảnh, không tốn request Gemini khi không có tin nhắn."));
+  if (t.error) box.append(h("p", { class: "muted" }, "Không đọc được trạng thái: " + t.error));
+  const state = t.background ? `Đang chạy nền${t.pid ? ` · pid ${t.pid}` : ""}${t.since ? ` · từ ${t.since}` : ""}`
+    : t.running ? "Đang chạy trong terminal (hub-telegram)" : "Không chạy";
+  const startBtn = button("Bật bot", () => act(startBtn, "start"), "primary");
+  const stopBtn = button("Dừng bot", () => act(stopBtn, "stop"));
+  const restartBtn = button("Khởi động lại", () => act(restartBtn, "restart"));
+  box.append(row("Trạng thái", t.restarts ? `Đã tự chạy lại ${t.restarts} lần sau lỗi` : "",
+    h("span", {}, status(t.running, state, state)),
+    h("div", { class: "actions inline" }, t.running ? (t.background ? stopBtn : null) : startBtn, t.background ? restartBtn : null)));
+
+  const toggle = h("input", { type: "checkbox", disabled: !t.supported });
+  toggle.checked = !!t.autostart;
+  toggle.onchange = () => busy(toggle, async () => {
+    try {
+      apply(await call("settings.telegram", { action: "autostart", on: toggle.checked }));
+    } catch (err) {
+      toggle.checked = !toggle.checked;
+      throw err;
+    }
+  });
+  box.append(row("Tự bật khi mở máy",
+    t.supported ? "Bot tự chạy nền mỗi khi bạn đăng nhập (chỉ tài khoản của bạn, không cần quyền admin). " +
+      (t.autostart_where ? "Đăng ký ở: " + t.autostart_where : "") : "Chưa hỗ trợ trên hệ điều hành này",
+    h("label", { class: "switch" }, toggle, h("span", {}, t.autostart ? "Bật" : "Tắt"))));
+
+  const logBtn = button("Xem log", () => busy(logBtn, async () => {
+    const r = await call("settings.telegram", { action: "log", lines: 80 });
+    log.textContent = r.text || "(chưa có log)";
+    log.classList.remove("hidden");
+  }), "link");
+  box.append(row("Log", "Lần chạy trước giữ ở telegram.log.1", t.log ? pathLine(t.log, ["open", "copy"]) : h("span", {}), logBtn));
+  box.append(log);
+  box.append(h("p", { class: "muted" },
+    "Sau khi đổi token hay user id bên dưới: bấm Khởi động lại. Dòng lệnh: hub telegram start | stop | status | autostart on/off."));
+  main.append(box);
+}
+
 // ---------------------------------------------------------------- sections
 function overview(main) {
   const o = data.overview;
   main.append(h("h1", {}, "Tổng quan"));
   main.append(h("div", { class: "cards" },
     h("div", { class: "card" }, h("div", { class: "k" }, "Gemini API key"), status(o.api_key, "Đã đặt", "Chưa đặt")),
-    h("div", { class: "card" }, h("div", { class: "k" }, "Telegram bot"), status(o.telegram, "Đã cấu hình", "Chưa cấu hình")),
+    h("div", { class: "card" }, h("div", { class: "k" }, "Telegram bot"), status(o.telegram, "Đã cấu hình", "Chưa cấu hình"),
+      o.telegram ? status(data.telegram?.running, data.telegram?.background ? "Đang chạy nền" : "Đang chạy", "Không chạy") : null),
     h("div", { class: "card" }, h("div", { class: "k" }, "MCP server đã kết nối"),
       h("span", { class: "pill" }, String(Object.values(data.mcp.servers).filter((s) => s.enabled).length))),
     h("div", { class: "card" }, h("div", { class: "k" }, "Python"), h("span", { class: "pill" }, o.python_version))));
@@ -205,10 +262,7 @@ function inputFor(field, onChange) {
 function envSection(main, section) {
   const title = data.env_sections[section] || section;
   main.append(h("h1", {}, title));
-  if (section === "telegram") {
-    main.append(h("p", { class: "muted" },
-      "Bot Telegram là chương trình riêng: sau khi đổi token hay user id, khởi động lại bot (hub-telegram)."));
-  }
+  if (section === "telegram") telegramService(main);
   const fields = data.env.filter((f) => f.section === section);
   const changes = {};
   for (const field of fields) {

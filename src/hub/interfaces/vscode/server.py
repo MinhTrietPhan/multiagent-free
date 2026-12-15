@@ -3,6 +3,7 @@
 Request:  {"id": 1, "method": "send", "params": {"chat": "<id>", "text": ..., "root": ..., "file": ..., "selection": {...}}}
           methods: send (+ attachments: [paths]) · answer {chat, text} · pending · history · reset · commands · ping
                    · memory {id, accept} (a "memory_offer" event: save it or drop it)
+                   · stop: end the running turn at its next safe point (hub.cancel)
                    · schedules.inbox {chat}: results of /schedule jobs not shown yet
           Due /schedule jobs also run here (on the request worker, between requests) while VS Code is open.
 Events:   {"id": 1, "type": "progress" | "question" | "reply" | "error" | "result", ...} then {"id": 1, "type": "done"}
@@ -95,6 +96,9 @@ class Server:
             elif method == "hint":
                 from ...agents.code.hints import add_hint
                 emit({"type": "result", "text": add_hint(str(params.get("text") or ""))})
+            elif method == "stop":
+                from ...cancel import active, stop_reply
+                emit({"type": "result", "stopping": active(), "text": stop_reply()})
             elif method == "schedules.inbox":
                 emit({"type": "result", "items": self.session.schedule_inbox(chat)})
             elif method == "memory":
@@ -135,12 +139,22 @@ class Server:
                 self._tick_queued.set()
                 self._jobs.put(TICK)
 
+    def _background(self, stop: threading.Event) -> None:
+        """Reminders, timers, watched pages…: on a thread of their own, never behind a busy agent."""
+        from ... import background
+        while not stop.wait(background.TICK):
+            try:
+                background.deliver(background.collect())
+            except Exception as exc:
+                print(f"background tick failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+
     def serve(self, lines) -> None:
         worker = threading.Thread(target=self._worker, daemon=True)
         worker.start()
         stop = threading.Event()
         if os.getenv("HUB_VSCODE_SCHEDULES", "1").strip().lower() not in {"0", "false", "no", "off"}:
             threading.Thread(target=self._ticker, args=(stop,), daemon=True).start()
+            threading.Thread(target=self._background, args=(stop,), daemon=True).start()
         side: list[threading.Thread] = []
         self.write({"type": "ready", "version": PROTOCOL_VERSION})
         for line in lines:
@@ -155,7 +169,7 @@ class Server:
                 self.write({"type": "error", "message": f"JSON không hợp lệ: {exc}"})
                 continue
             method = str(request.get("method") or "")
-            if method.startswith("settings.") or method in {"hint", "memory", "schedules.inbox"}:
+            if method.startswith("settings.") or method in {"hint", "stop", "memory", "schedules.inbox"}:
                 # The settings page must answer while an agent is busy on the worker thread.
                 thread = threading.Thread(target=self.handle, args=(request,), daemon=True)
                 thread.start()

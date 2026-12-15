@@ -82,9 +82,25 @@ ENV_FIELDS: list[tuple[str, str, str, str, str]] = [
     ("HUB_DOC_MAX_MB", "Dung lượng tài liệu tối đa (MB)", "int", "media", ""),
     ("HUB_TELEGRAM_BOT_TOKEN", "Telegram bot token", "secret", "telegram", "Từ @BotFather"),
     ("HUB_TELEGRAM_ALLOWED_USER_ID", "Telegram user id được dùng bot", "text", "telegram", "Chỉ tài khoản này dùng được bot"),
+    ("HUB_OPEN", "Cho phép mở trang web / YouTube trên máy này", "bool", "daily", "/open, /youtube"),
+    ("HUB_YOUTUBE_KIDS", "Yêu cầu cho bé mở YouTube Kids", "bool", "daily", "Thay vì phát video đầu tiên tìm được"),
+    ("HUB_PC", "Cho phép điều khiển máy này", "bool", "daily", "/timer, /screen, /app, /media, /find"),
+    ("HUB_FILE_ROOTS", "Thư mục thêm cho /find", "list", "daily", "Cách nhau bằng dấu chấm phẩy; mặc định: Desktop, Documents, Downloads…"),
+    ("HUB_MAIL_USER", "Email để /mail đọc", "text", "daily", "Chỉ đọc thư, không gửi, không đánh dấu đã đọc"),
+    ("HUB_MAIL_PASSWORD", "Mật khẩu ứng dụng của email", "secret", "daily",
+     "Gmail: myaccount.google.com/apppasswords. Không dùng mật khẩu đăng nhập"),
+    ("HUB_MAIL_HOST", "Máy chủ IMAP", "text", "daily", "Trống = tự đoán theo địa chỉ email"),
+    ("HUB_CALENDAR_ICS", "Link lịch iCal bí mật", "secret", "daily",
+     "Google Calendar → Cài đặt lịch → Địa chỉ bí mật ở định dạng iCal"),
+    ("HUB_TTS", "Giọng đọc", "select:edge|off", "daily", "edge: gửi chữ cần đọc tới dịch vụ giọng nói của Microsoft"),
+    ("HUB_TTS_VOICE", "Tên giọng đọc", "text", "daily", "Trống = vi-VN-HoaiMyNeural; giọng nam: vi-VN-NamMinhNeural"),
+    ("HUB_WEB_STEPS", "Số request tối đa một việc của /web", "int", "daily", "Mặc định 12"),
+    ("HUB_VIDEO_COMMAND", "Lệnh chạy công cụ làm video", "text", "daily",
+     'Vd "D:\\tools\\python.exe" "D:\\tools\\make_video.py" --topic "{input}" --out "{output}"'),
+    ("HUB_VIDEO_OUTPUT", "Thư mục công cụ lưu video", "list", "daily", "Chỉ cần khi lệnh trên không có {output}"),
 ]
 ENV_SECTIONS = {"model": "Model & API", "workspace": "Workspace", "privacy": "Quyền riêng tư", "research": "Research",
-                "media": "Ảnh & tài liệu", "telegram": "Telegram"}
+                "media": "Ảnh & tài liệu", "telegram": "Telegram", "daily": "Việc hằng ngày"}
 _ENV_KEYS = {f[0]: f for f in ENV_FIELDS}
 _LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 
@@ -397,9 +413,44 @@ def report(name: str) -> str:
     raise ValueError(f"Không có báo cáo {name}")
 
 
+def telegram_state() -> dict:
+    """Background bot + start-at-login, for Cài đặt > Telegram."""
+    from dataclasses import asdict as as_dict
+
+    from .interfaces.telegram import service
+    try:
+        return {**as_dict(service.status()), "error": ""}
+    except Exception as exc:                 # the settings page must open even if this check fails
+        return {"running": False, "background": False, "autostart": False, "supported": False,
+                "error": f"{type(exc).__name__}: {exc}"}
+
+
+def telegram_action(action: str, params: dict) -> dict:
+    from .interfaces.telegram import service
+    if action == "autostart":
+        on = bool(params.get("on"))
+        message = service.set_autostart(on)
+        if on and service.autostart_enabled() and not service.status().running:
+            message += "\n" + service.start()
+    elif action == "start":
+        message = service.start()
+    elif action == "stop":
+        message = service.stop()
+    elif action == "restart":
+        message = service.restart()
+    elif action == "state":
+        return {"telegram": telegram_state()}
+    elif action == "log":
+        return {"text": service._tail(service.log_path(), int(params.get("lines") or 60)),
+                "telegram": telegram_state()}
+    else:
+        raise ValueError(f"Không có thao tác {action}")
+    return {"message": message, "telegram": telegram_state()}
+
+
 def get_all() -> dict:
     return {"overview": overview(), "env": env_fields(), "env_sections": ENV_SECTIONS, "code": code_settings(),
-            "mcp": mcp_state()}
+            "mcp": mcp_state(), "telegram": telegram_state()}
 
 
 def handle(method: str, params: dict) -> dict:
@@ -423,6 +474,8 @@ def handle(method: str, params: dict) -> dict:
         return {"test": test, "mcp": mcp_state()}
     if method == "settings.mcpImport":
         return {"mcp": import_mcp(str(params.get("source") or ""))}
+    if method == "settings.telegram":
+        return telegram_action(str(params.get("action") or ""), params)
     if method == "settings.forgetProject":
         return {"overview": {**overview(), **remove_created_project(str(params.get("path") or ""))}}
     raise ValueError(f"Không có lệnh {method}")

@@ -23,6 +23,7 @@ type WebviewMessage = {
   accept?: boolean;
 };
 
+const STOP_GRACE_MS = 8_000;                // a stopped turn ends by itself; after this the backend is restarted
 const INBOX_POLL_MS = 20_000;               // how often the panel asks for /schedule results
 
 /** The chat panel: webview UI on one side, `hub-serve` on the other. */
@@ -30,6 +31,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
   static readonly id = "agentHub.chat";
   private view: vscode.WebviewView | undefined;
   private busy = false;
+  private runId = 0;                                        // which run a late "kill it" timer belongs to
   private question: QuestionEvent | undefined;
   private lastRoot?: string;               // project of the last approval: resolves file links in replies
   private inboxTimer: ReturnType<typeof setInterval> | undefined;
@@ -80,7 +82,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
     }
     for (const item of items) {
       this.post({ type: "reply", agent: "⏰ lịch", text: `**${item.title}**\n\n${item.text}`, cost: "", models: [] });
-      void vscode.window.showInformationMessage(`Agent Hub: ${item.title} đã chạy xong.`, "Xem")
+      void vscode.window.showInformationMessage(`Agent Hub: ${item.title} — ${item.text.replace(/[*`_]/g, "").split("\n")[0].slice(0, 120)}`, "Xem")
         .then((choice) => { if (choice) void vscode.commands.executeCommand(`${ChatView.id}.focus`); });
     }
   }
@@ -104,8 +106,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
       case "openSettings":
         return this.openSettings();
       case "cancel":
-        if (this.busy) this.backend.stop();
-        return;
+        return this.cancel();
       case "hint":
         return msg.text ? this.hint(msg.text) : undefined;
       case "pickFiles":
@@ -177,7 +178,22 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
   }
 
   /** A hint for the agent that is working now: it skips the queue and is read before the agent's next step. */
+  /** Stop the running turn at its next safe point; only a backend that does not answer is killed. */
+  private async cancel(): Promise<void> {
+    if (!this.busy) return;
+    const run = this.runId;
+    setTimeout(() => {
+      if (this.busy && this.runId === run) this.backend.stop();
+    }, STOP_GRACE_MS);
+    try {
+      await this.backend.call("stop", {});
+    } catch {
+      if (this.busy && this.runId === run) this.backend.stop();
+    }
+  }
+
   private async hint(text: string): Promise<void> {
+    if (/^\/?(stop|dừng|dừng lại|huỷ|hủy)$/i.test(text.trim())) return this.cancel();
     try {
       const result = await this.backend.call("hint", { text });
       this.post({ type: "hintSent", hint: text, text: String((result as { text?: string }).text ?? "") });
@@ -207,6 +223,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 
   private async run(method: string, params: object): Promise<void> {
     this.busy = true;
+    this.runId += 1;
     this.post({ type: "busy", value: true });
     try {
       await this.backend.request(method, params, (event) => this.onEvent(event));

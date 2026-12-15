@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from ... import cancel
 from ...project_files import iter_project_files
 from ...privacy import has_placeholder, redact_text
 from ...progress import report as progress
@@ -819,6 +820,7 @@ def apply_changes(root: Path, changes: list[dict], backup_root: Path, note: str 
         for change, target in targets:
             _atomic_write(target, change["new_text"].replace("\n", change["newline"]).encode("utf-8"))
             written.append((change, target))
+        cancel.note_change()
     except Exception as exc:  # roll back everything written so far
         for change, target in written:
             try:

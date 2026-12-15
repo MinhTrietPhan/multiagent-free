@@ -18,6 +18,7 @@ COMMANDS: list[dict] = [
     {"name": "remember", "usage": "<ghi chú>", "description": "Lưu ghi chú vào memory của project đang làm"},
     {"name": "memory", "usage": "[add <ghi chú>]", "description": "Xem / thêm user memory (mọi project)"},
     {"name": "recall", "usage": "<từ khoá>", "description": "Tìm trong lịch sử trò chuyện"},
+    {"name": "open", "usage": "<trang | link | từ khoá>", "description": "Mở trang trên máy này (0 request)"},
     {"name": "compress", "usage": "[ai] [giữ N]", "description": "Nén các lượt cũ của hội thoại dài thành 1 bản tóm tắt (0 request; ai: 1)"},
     {"name": "model", "usage": "[agent] [số | tên | reset]", "description": "Đổi model ngay trong chat (cả endpoint kiểu OpenAI)"},
     {"name": "models", "usage": "", "description": "Model pool và model sẽ gọi tiếp"},
@@ -34,7 +35,7 @@ SERVER_COMMANDS = {c["name"] for c in COMMANDS if not c.get("client")}
 AGENT_USAGE = {"research": "[deep] <câu hỏi>", "code": "<yêu cầu sửa code>", "context": "[đường dẫn]",
                "git": "[status | diff | branch <tên> | commit [\"msg\"] | commit push | push | pr | merge [nhánh]]",
                "run": "[test | build | install | <lệnh>]", "data": "<file csv/xlsx/json> [| câu hỏi]",
-               "browse": "<url> [mobile] [bấm \"nút\"] [| câu hỏi]"}
+               "browse": "<url> [mobile] [bấm \"nút\"] [| câu hỏi]", "web": "<việc cần làm trên trang web>"}
 USES_LLM = {"review", "doc", "doctor"}
 
 
@@ -45,6 +46,8 @@ def command_list() -> list[dict]:
               "description": a.description.split(":")[0].strip()} for a in AGENTS]
     items += [{"name": c["name"], "usage": c["usage"], "description": c["description"], "kind": "command",
                **({"client": True} if c.get("client") else {})} for c in COMMANDS]
+    from ...quick import COMMANDS as QUICK
+    items += [{"name": c.name, "usage": c.usage, "description": c.description, "kind": "command"} for c in QUICK]
     return items
 
 
@@ -84,6 +87,9 @@ def run_command(name: str, arg: str, project: str | None, store, thread: str) ->
             store.append_user_memory(arg[4:].strip())
             return "Đã lưu ghi chú vào user memory (mọi project)."
         return store.read_user_memory() or "User memory đang trống. Dùng `/memory add <ghi chú>`."
+    if name == "open":
+        from ...opener import open_command
+        return open_command(arg)
     if name == "model":
         from ...model_choice import model_command
         return model_command(arg)

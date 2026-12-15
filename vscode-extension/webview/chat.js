@@ -266,6 +266,15 @@ function questionMessage(q) {
     [["1", "map"], ["2", "balanced"], ["3", "full"]].forEach(([n, label]) => row.appendChild(button(`${n} · ${label}`, () => answer(n))));
   } else if (q.kind === "agent_question") {
     row.appendChild(button("Dừng (giữ phần đã làm)", () => answer("dừng")));
+  } else if (q.kind === "web") {
+    row.appendChild(button("✓ Đồng ý", () => answer("y"), "primary"));
+    row.appendChild(button("✕ Không", () => answer("n")));
+  } else if (q.kind === "web_hand") {
+    row.appendChild(button("🖥 Mở cửa sổ", () => answer("mở")));
+    row.appendChild(button("✓ Xong", () => answer("xong"), "primary"));
+    row.appendChild(button("Dừng", () => answer("dừng")));
+  } else if (q.kind === "web_ask") {
+    row.appendChild(button("Dừng", () => answer("dừng")));
   } else if (q.kind === "plan") {
     row.appendChild(button("▶ Làm theo kế hoạch", () => answer("y"), "primary"));
     row.appendChild(button("✕ Huỷ", () => answer("n")));

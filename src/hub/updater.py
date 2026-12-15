@@ -90,7 +90,7 @@ def _vsix(root: Path) -> Path | None:
 
 
 def update(root: Path | None = None, *, check_only: bool = False, run=_run, which=shutil.which, say=print,
-           python: str | None = None, exe_launch: bool | None = None) -> int:
+           python: str | None = None, exe_launch: bool | None = None, restart_bot=None) -> int:
     """Exit code: 0 up to date or updated, 1 something needs the user."""
     root = root or repo_root()
     if root is None:
@@ -194,8 +194,11 @@ def update(root: Path | None = None, *, check_only: bool = False, run=_run, whic
             else:
                 say(f"✅ Đã build {vsix.name}. Cài trong VS Code: Extensions → … → Install from VSIX.")
 
-    say("Xong. Mở lại `hub`; VS Code: lệnh \"Agent Hub: Khởi động lại backend\"; Telegram: tắt rồi chạy lại "
-        "`hub-telegram`.")
+    if restart_bot is None:
+        from .interfaces.telegram.service import restart_if_running as restart_bot
+    restart_bot(say=say)                       # a bot running in the background (hub telegram start) reloads
+    say("Xong. Mở lại `hub`; VS Code: lệnh \"Agent Hub: Khởi động lại backend\"; bot Telegram chạy tay: tắt rồi "
+        "chạy lại `hub-telegram` (bot chạy nền đã tự khởi động lại).")
     return 1 if problems else 0
 
 

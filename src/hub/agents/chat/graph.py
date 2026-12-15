@@ -50,6 +50,8 @@ HANDOFF_AGENTS = {
             "đồ; request = `<đường dẫn file> | <câu hỏi>` (bỏ đường dẫn nếu đang hỏi tiếp file vừa phân tích)",
     "browse": "mở trang web / web app ở localhost trong trình duyệt ẩn: lỗi console, request hỏng, ảnh chụp, bản "
               "điện thoại, bấm thử; request = `<url> [mobile] [bấm \"nút\"] | <câu hỏi>`",
+    "web": "làm việc nhiều bước trên một trang web: bấm, tìm, điền form, đăng ký, đặt lịch (người dùng duyệt trước khi gửi); "
+           "không đăng nhập hộ, không mua hàng; request = việc cần làm kèm link và mọi thông tin người dùng đã đưa",
 }
 _YES = {"y", "yes", "có", "co", "ok", "đồng ý", "dong y", "cho phép", "cho phep", "1"}
 _ALWAYS = {"a", "always", "luôn", "luon", "luôn cho phép", "luon cho phep", "2"}

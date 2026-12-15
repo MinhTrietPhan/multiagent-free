@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 
-from ...questions import (APPROVAL, AGENT_QUESTION, CHOICE, COMMAND, FOLDER, PLAN, TOOL, DIFF_PAGE as _DIFF_PAGE, FILE_LINE as _FILE_LINE,
+from ...questions import (APPROVAL, AGENT_QUESTION, CHOICE, COMMAND, FOLDER, PLAN, TOOL, WEB, WEB_ASK, WEB_HAND, DIFF_PAGE as _DIFF_PAGE, FILE_LINE as _FILE_LINE,
                           MENU, choice_options, classify)
 
 PREFIX = "a"                 # callback_data = "a|<token>|<answer>" (Telegram limit: 64 bytes)
@@ -61,6 +61,12 @@ def buttons_for(question: str) -> list[list[tuple[str, str]]]:
         return [[("▶ Cho phép", "y"), ("✓ Luôn cho phép", "a")], [("Bỏ qua", "n")]]
     if kind == AGENT_QUESTION:                   # free-text answer; only "stop" is a button
         return [[("⏹ Dừng (giữ phần đã làm)", "dừng")]]
+    if kind == WEB:                                              # web agent: send this form?
+        return [[("✅ Đồng ý", "y"), ("❌ Không", "n")]]
+    if kind == WEB_HAND:                                         # web agent: a step only the user does
+        return [[("🖥 Mở cửa sổ", "mở"), ("✅ Xong", "xong")], [("⏹ Dừng", "dừng")]]
+    if kind == WEB_ASK:
+        return [[("⏹ Dừng", "dừng")]]
     if kind == MENU:                                             # context agent menu
         return [[("1 · map", "1"), ("2 · balanced", "2"), ("3 · full", "3")]]
     if kind == CHOICE:                                           # numbered choice (e.g. which project)

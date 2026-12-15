@@ -221,11 +221,14 @@ def check_tools() -> list[tuple[str, str]]:
     rows.append((OK, "GitHub CLI (gh): có") if shutil.which("gh") else
                 (SKIP, "GitHub CLI (gh): chưa cài → cần cho /git pr, /review pr (cli.github.com, rồi `gh auth login`)"))
     if not _has_module("playwright"):
-        rows.append((SKIP, "/browse: chưa cài Playwright → pip install -e \".[research-browser]\" && playwright install chromium"))
+        rows.append((SKIP, "/browse, /web: chưa cài Playwright → pip install -e \".[research-browser]\" && playwright install chromium"))
     elif not _chromium_installed():
-        rows.append((WARN, "/browse: đã có Playwright nhưng thiếu Chromium → chạy `playwright install chromium`"))
+        rows.append((WARN, "/browse, /web: đã có Playwright nhưng thiếu Chromium → chạy `playwright install chromium`"))
     else:
-        rows.append((OK, "/browse: Playwright + Chromium sẵn sàng"))
+        rows.append((OK, "/browse, /web: Playwright + Chromium sẵn sàng"))
+    from . import speak
+    rows.append((OK, "/say, /voice: edge-tts sẵn sàng (chữ cần đọc gửi tới Microsoft)") if speak.available() else
+                (SKIP, "/say, /voice: tắt hoặc chưa cài → pip install -e \".[speech]\""))
     engine = voice.mode()
     rows.append({"off": (SKIP, "Tin nhắn thoại: tắt (HUB_VOICE=off)"),
                  "local": (OK, f"Tin nhắn thoại: Whisper trên máy ({os.getenv('HUB_WHISPER_MODEL', 'small')}), 0 request")
@@ -244,10 +247,27 @@ def check_tools() -> list[tuple[str, str]]:
     return rows
 
 
+def check_daily() -> list[tuple[str, str]]:
+    """Optional connections of the everyday commands; never shows an address or a key."""
+    from . import calendar_feed, mailbox
+    rows = [(OK, "/mail: đã đặt (chỉ đọc)") if mailbox.configured() else (SKIP, "/mail: chưa đặt HUB_MAIL_USER, HUB_MAIL_PASSWORD"),
+            (OK, "/calendar: đã đặt (chỉ đọc)") if calendar_feed.configured() else (SKIP, "/calendar: chưa đặt HUB_CALENDAR_ICS")]
+    command = os.getenv("HUB_VIDEO_COMMAND", "").strip()
+    if not command:
+        return [*rows, (SKIP, "/video: chưa nối công cụ (HUB_VIDEO_COMMAND)")]
+    import shutil
+    from .video import build_argv
+    try:
+        program = build_argv(command, "", Path("x"))[0]
+    except (ValueError, IndexError):
+        return [*rows, (FAIL, "HUB_VIDEO_COMMAND sai cú pháp (dấu nháy không đóng?)")]
+    return [*rows, (OK, "/video: đã nối công cụ") if shutil.which(program) else (FAIL, f"/video: không tìm thấy chương trình {program}")]
+
+
 SECTIONS = (
     ("Model", check_model), ("Thư viện", check_packages), ("Công cụ", check_tools), ("Lưu trữ", check_storage),
     ("Workspace", check_workspace), ("Bảo mật", check_privacy), ("Bí mật trong git", check_env_files),
-    ("Telegram", check_telegram),
+    ("Telegram", check_telegram), ("Việc hằng ngày", check_daily),
 )
 
 

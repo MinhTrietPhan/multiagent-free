@@ -96,7 +96,12 @@
           "default": "",
           "markdownDescription": "Thư mục chứa file `.env` của agent-hub (API key, cấu hình). Bỏ trống = thư mục workspace đầu tiên."
         },
-        "agentHub.extraWorkspaceRoots": {
+        "agentHub.telegramAutostart": {
+        "type": "boolean",
+        "default": false,
+        "markdownDescription": "Tự bật bot Telegram chạy nền mỗi khi đăng nhập máy (bật lên là chạy luôn). Bot chạy ẩn, không cần mở VS Code hay terminal. Chỉ cho tài khoản của bạn, không cần quyền admin. Chi tiết và log: **Agent Hub: Cài đặt → Telegram**."
+      },
+      "agentHub.extraWorkspaceRoots": {
           "type": "array",
           "items": {
             "type": "string"

@@ -43,6 +43,12 @@ CAPABILITIES = """\
 - Review thay đổi chưa commit: `/review`. Hỏi tài liệu PDF/DOCX/TXT: `/doc <file> | <câu hỏi>` hoặc đính kèm file.
 - Ảnh (ảnh chụp lỗi, sơ đồ): VS Code dán Ctrl+V, CLI `/paste`, Telegram gửi ảnh.
 - Tạo PROJECT_CONTEXT.md cho dự án: `/context`.
+- Mở trang / phát YouTube trên máy tính: `/open youtube`, `/youtube hoạt hình cho bé` hoặc nói "mở youtube …" (không tốn request).
+- Làm việc trên web (điền form, bấm nút, chọn mục): `/web <việc>` — hỏi trước khi gửi; không nhập mật khẩu, không thanh toán, không vượt CAPTCHA.
+- Việc hằng ngày, gõ lệnh hoặc nói tự nhiên, đa số không tốn request: `/remind 30 phút nữa …`, `/timer` (tắt video, khoá, tắt máy),
+  `/screen`, `/app`, `/media`, `/find` (tìm và gửi file), `/chi` (chi tiêu), `/note`, `/brief`, `/weather`, `/watch` (theo dõi trang web),
+  `/mail` và `/calendar` (chỉ đọc), `/say` và `/voice` (đọc thành tiếng), `/stop`.
+- Gom dữ liệu web ra Excel: `/collect 20 quán cà phê ở quận 1`. Nhiều bước một lần: `/auto <việc>`; lưu cách làm: `/skill`. `/video <chủ đề>`: gọi công cụ video riêng của người dùng.
 - Tiện ích: `/model` (đổi model), `/compress` (nén hội thoại dài), `/models`, `/usage`, `/privacy`, `/doctor`, `/memory`, `/remember`, `/recall`, `/help`.
 - Chạy ở CLI (`hub`), Telegram bot và VS Code (khung chat, diff gốc, gõ `/` để xem lệnh, `@` để đính kèm file).
 - Mọi request Gemini đi qua gateway: che key/mật khẩu/email, giới hạn tốc độ, ghi nhật ký gửi đi."""

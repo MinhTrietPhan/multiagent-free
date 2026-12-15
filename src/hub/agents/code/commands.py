@@ -39,6 +39,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from ... import cancel
 from .checks import NPM_PLACEHOLDER, npm_scripts, package_json
 from .security import is_allowed_command
 
@@ -67,7 +68,7 @@ BLOCKED_PROGRAMS = {
     "attrib", "setx", "certutil", "bitsadmin", "mshta", "rundll32", "regsvr32", "wmic", "cscript", "wscript",
     "eval", "exec", "xargs", "env", "start", "explorer", "open", "xdg-open", "osascript",
 }
-_SECRET_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
+_SECRET_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|CALENDAR_ICS", re.IGNORECASE)
 # Programs that should keep running until closed: exiting by themselves within the smoke window is a failure.
 _GUI = ("pygame", "tkinter", "turtle", "PyQt5", "PyQt6", "PySide2", "PySide6", "kivy", "arcade", "pyglet", "ursina",
         "panda3d", "wx")
@@ -416,6 +417,20 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         pass
 
 
+def _wait(proc: subprocess.Popen, timeout: float) -> int:
+    """proc.wait(timeout) that also ends on /stop."""
+    if not cancel.active():
+        return proc.wait(timeout=timeout)
+    end = time.monotonic() + timeout
+    while True:
+        try:
+            return proc.wait(timeout=max(0.01, min(cancel.POLL, end - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= end:
+                raise
+            cancel.check()
+
+
 def run_process(argv: list[str], cwd: Path, timeout: int, env: dict[str, str]) -> tuple[int | None, str, float]:
     """(returncode or None on timeout, output tail, seconds). Output goes through a temp file, not a pipe."""
     flags = {}
@@ -428,7 +443,10 @@ def run_process(argv: list[str], cwd: Path, timeout: int, env: dict[str, str]) -
         proc = subprocess.Popen(argv, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                 env=env, **flags)
         try:
-            code: int | None = proc.wait(timeout=timeout)
+            code: int | None = _wait(proc, timeout)
+        except cancel.Stopped:
+            _kill_tree(proc)
+            raise
         except subprocess.TimeoutExpired:
             _kill_tree(proc)
             try:

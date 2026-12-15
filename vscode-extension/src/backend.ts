@@ -118,6 +118,11 @@ export class Backend implements vscode.Disposable {
     this.kill("Đã dừng. Phần agent đã làm xong trước đó (nếu có) vẫn được giữ.");
   }
 
+  /** True while the Python backend process is up (nothing is started by asking). */
+  get running(): boolean {
+    return this.proc !== undefined;
+  }
+
   restart(): void {
     this.kill("Backend đang khởi động lại, gửi lại tin nhắn.");
   }

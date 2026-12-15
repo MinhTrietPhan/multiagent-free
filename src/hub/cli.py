@@ -16,7 +16,8 @@ import threading
 import time
 from pathlib import Path
 from .agents.code.undo import undo_command
-from .checkpoint import compact_thread, delete_thread, has_state, pending_interrupt
+from . import cancel, quick
+from .checkpoint import compact_thread, delete_thread, drop_pending, has_state, pending_interrupt
 from .config import MODEL_POOL
 from .doctor import run_doctor
 from .documents import ask_file
@@ -174,8 +175,18 @@ class Spinner:
 def call_with_progress(fn, *args, spinner: Spinner | None = None, **kwargs):
     """Run ``fn`` with the "đang trả lời" line; it is cleared before the caller prints anything."""
     spinner = spinner or Spinner()
-    with listening(spinner.update), spinner:
+    with listening(spinner.update), spinner, cancel.turn():
+        if threading.current_thread() is threading.main_thread():
+            return cancel.interruptible(fn, *args, **kwargs)      # Ctrl+C stops this turn, not the program
         return fn(*args, **kwargs)
+
+
+def _text_or_stopped(fn, *args, **kwargs) -> str:
+    """call_with_progress for a command that returns text; Ctrl+C gives the "stopped" line."""
+    try:
+        return call_with_progress(fn, *args, **kwargs)
+    except cancel.Stopped:
+        return cancel.stopped_text()
 
 
 def invoke_with_progress(app, payload, config, spinner: Spinner | None = None):
@@ -416,6 +427,8 @@ def help_text() -> str:
               '/code plan <yêu cầu> -> việc lớn: lập kế hoạch nhiều bước (1 request), duyệt một lần, làm từng bước trên nhánh hub/… · /code tiếp · /code plan [huỷ | bỏ qua].',
               '/run [test | build | install | <lệnh>] -> chạy lệnh trong project và xem output (0 request); cài đặt/lệnh lạ hỏi trước, shell/xoá file bị chặn.',
               '/browse <url> [mobile] [bấm "nút"] [| câu hỏi] -> mở trang/web app localhost: lỗi console, request hỏng, ảnh chụp (0 request; có câu hỏi: 1).',
+              '/web <việc cần làm trên web> -> bấm nút, chọn mục, điền form giúp bạn; hỏi trước khi gửi, không nhập mật khẩu hay vượt CAPTCHA '
+              '(mỗi lượt đọc trang: 1 request) · /web lưu <tên> · /web chạy <tên>.',
               '/data <file csv/xlsx/json> [| câu hỏi] -> tổng quan cột, tổng/TB/đếm theo nhóm, top, biểu đồ SVG (thường 0 request; câu có điều kiện: 1 request, Gemini chỉ thấy tên cột).',
               '/undo · /undo list · /undo <id> · /undo yes <id> -> xem/hoàn tác lần sửa code của /code (0 request).',
               '/doctor [ping] -> kiểm tra cài đặt; ping gọi thử Gemini 1 request (không in giá trị key).',
@@ -424,7 +437,11 @@ def help_text() -> str:
               'Chạy khi bot Telegram hoặc khung chat VS Code đang mở; kết quả gửi về cả hai.',
               '/model [agent] [số | tên | reset] -> đổi model ngay (vd /model groq:llama-3.3-70b-versatile, /model code gemini-2.5-flash).',
               '/compress [ai] [giữ N] -> nén các lượt cũ của hội thoại dài thành 1 bản tóm tắt (0 request; ai: 1 request).',
-              'Lệnh: /compress · /model · /models · /usage · /privacy · /allow · /doctor · /agents · /skills · /tools · /tool <name> <JSON> · /history · '
+              '/open <trang | link> -> mở trang trên máy này (0 request). '
+              'Nói tự nhiên cũng được: "mở youtube hoạt hình cho bé", "mở gmail".',
+              'Ctrl+C khi agent đang chạy -> dừng lượt đó, không thoát chương trình.',
+              *['/' + line[1:].replace(' — ', ' -> ', 1) for line in quick.help_lines() if not line.startswith('/stop')],
+              'Lệnh: /open · /youtube · /compress · /model · /models · /usage · /privacy · /allow · /doctor · /agents · /skills · /tools · /tool <name> <JSON> · /history · '
               '/recall <từ khoá> · /memory · /remember · /review · /undo · /doc · /schedule · /reset · /help · exit']
     return '\n'.join(lines)
 
@@ -508,6 +525,10 @@ def _resume_pending_at_start(app, config: dict, store: MemoryStore, thread_id: s
             print(_paint("\nCẦN BẠN CHỌN", "yellow", color, bold=True))
             print(str(result["__interrupt__"][0].value))
             result = invoke_with_progress(app, Command(resume=input(input_prompt("Lựa chọn"))), config)
+    except cancel.Stopped:
+        drop_pending(app, config)
+        print(cancel.stopped_text())
+        return
     except Exception as exc:
         _print_turn_notes()
         print(_paint(f"\nLỖI · {type(exc).__name__}: {exc}", "red", color, bold=True))
@@ -519,6 +540,35 @@ def _resume_pending_at_start(app, config: dict, store: MemoryStore, thread_id: s
     store.save_turn(thread_id, f"(trả lời yêu cầu đang chờ) {answer}", last.content, agent)
     record_turn(answer, agent, "cli")
     compact_thread(app.checkpointer, thread_id)
+
+
+def _quick_turn(found, text: str, ctx: quick.Context) -> bool:
+    """Run a quick command, or a plain sentence one of them understands; False = not for them."""
+    if found is None:
+        reply = quick.natural(text, ctx)
+        if not reply:
+            return False
+    else:
+        command, arg = found
+        if command.uses_llm(arg):
+            TRACKER.begin_turn()
+        try:
+            reply = call_with_progress(command.run, arg, ctx)
+        except cancel.Stopped:
+            print(cancel.stopped_text())
+            return True
+        except Exception as exc:
+            print(_paint(f"\nLỖI · /{command.name}: {type(exc).__name__}: {exc}", "red", _color_enabled(), bold=True))
+            return True
+        if command.uses_llm(arg):
+            _print_turn_notes()
+            ctx.store.save_turn(ctx.thread, text, str(reply), command.name)
+            record_turn(text, command.name, "cli", source="command")
+    print(_terminal_markdown(str(reply), _color_enabled()))
+    for path in getattr(reply, "files", []):
+        if str(path) not in reply:
+            print(f"  📎 {path}")
+    return True
 
 
 def offer_memory(body: str, store: MemoryStore, root: str | None, ask=input, say=print) -> None:
@@ -542,6 +592,9 @@ def main():
     if sys.argv[1:2] == ["update"]:       # `hub update [--check]`: no hub, no LLM, just git/pip/npm
         from .updater import main as update_main
         raise SystemExit(update_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["telegram"]:     # `hub telegram start|stop|status|autostart on|off`: the bot in the background
+        from .interfaces.telegram.service import main as telegram_main
+        raise SystemExit(telegram_main(sys.argv[2:]))
     app = build_hub()
     names = [a.name for a in AGENTS]
     store = MemoryStore()
@@ -589,6 +642,9 @@ def main():
                     continue
                 print(_paint("  ↳ Đã đọc nội dung ảnh, chuyển cho agent", "dim", _color_enabled()))
                 text = routed
+        except cancel.Stopped:
+            print(cancel.stopped_text())
+            continue
         except ImageError as exc:
             print(_paint(f"Ảnh: {exc}", "yellow", _color_enabled()))
             continue
@@ -668,10 +724,15 @@ def main():
             else:
                 print(store.read_user_memory() or "User memory đang trống. Dùng /memory add <ghi chú> để lưu thủ công.")
             continue
+        if cmd == "/open":
+            from .opener import open_command
+            arg = text[len(cmd):].strip()
+            print(_text_or_stopped(open_command, arg))
+            continue
         if cmd == "/compress":
             from .compress import compress_thread
             TRACKER.begin_turn()
-            print(call_with_progress(compress_thread, app, config, text[len("/compress"):].strip()))
+            print(_text_or_stopped(compress_thread, app, config, text[len("/compress"):].strip()))
             continue
         if cmd == "/model":
             from .model_choice import model_command
@@ -700,7 +761,7 @@ def main():
         if cmd == "/doctor":
             if "ping" in text.lower().split()[1:]:
                 TRACKER.begin_turn()
-                report_text = call_with_progress(run_doctor, ping=True)
+                report_text = _text_or_stopped(run_doctor, ping=True)
                 _print_turn_notes()
             else:
                 report_text = run_doctor()
@@ -722,6 +783,9 @@ def main():
             TRACKER.begin_turn()
             try:
                 reply = call_with_progress(work)
+            except cancel.Stopped:
+                print(cancel.stopped_text())
+                continue
             except Exception as exc:
                 _print_turn_notes()
                 print(_paint(f"\nLỖI · {type(exc).__name__}: {exc}", "red", _color_enabled(), bold=True))
@@ -738,6 +802,13 @@ def main():
             restore_pending = True
             print("Đã bắt đầu thread mới. Lịch sử cũ vẫn được lưu trong SQLite.")
             continue
+        found = quick.find(text)
+        if found or (not text.startswith("/") and pending_interrupt(app, config) is None):
+            ctx = quick.Context("cli", project=_current_project(app, config) or store.get_active_project(thread_id),
+                                store=store, thread=thread_id)
+            found = found or quick.find(quick.as_command(text, ctx) or "")
+            if _quick_turn(found, text, ctx):     # "mở youtube …", "nhắc tôi …": done by code, usually 0 requests
+                continue
         forced, body = parse_route(text, names)
         if text.startswith("/") and forced is None:
             print(f'Không có lệnh/agent "{cmd}". Gõ /help.')
@@ -767,6 +838,11 @@ def main():
                 restore_pending = False
             else:
                 reply, agent = _turn(app, body, config, _chat_input, print, forced)
+        except cancel.Stopped:
+            drop_pending(app, config)
+            _print_turn_notes()
+            print(cancel.stopped_text())
+            continue
         except RuntimeError as e:
             _print_turn_notes()
             print(_paint(f"\nLỖI · {e}", "red", _color_enabled(), bold=True))

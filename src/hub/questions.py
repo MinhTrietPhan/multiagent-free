@@ -13,6 +13,9 @@ COMMAND = "command"          # the Code Agent asks to run commands (pip install,
 TOOL = "tool"                # the Chat agent asks to call an MCP tool (y / a = always / n)
 FOLDER = "folder"            # a request names a folder not yet allowed: y / n (remembered)
 PLAN = "plan"                # the Code Agent shows a plan: y / n, or typed changes (free text)
+WEB = "web"                  # the Web Agent wants to send something: y / n, or typed changes
+WEB_HAND = "web_hand"        # the Web Agent needs the user to do a step (sign in, CAPTCHA, pay): mở / xong / dừng
+WEB_ASK = "web_ask"          # the Web Agent needs an information: free text
 MAX_OPTIONS = 8
 FILE_LINE = re.compile(r"^\s+[+~] \S", re.MULTILINE)
 DIFF_PAGE = re.compile(r"Diff file (\d+)/(\d+)")
@@ -29,6 +32,12 @@ def classify(question: str) -> str:
         return FOLDER
     if text.startswith("📋 KẾ HOẠCH"):
         return PLAN
+    if text.startswith("🌐 Web Agent xin phép"):
+        return WEB
+    if text.startswith("🌐 Web Agent cần bạn làm bước này"):
+        return WEB_HAND
+    if text.startswith("🌐 Web Agent hỏi bạn"):
+        return WEB_ASK
     if "y = áp dụng" in text:
         return APPROVAL
     if text.startswith("CODE AGENT hỏi bạn"):
@@ -45,7 +54,8 @@ def choice_options(question: str) -> list[tuple[int, str]]:
     return [(int(n), label) for n, label in OPTION.findall(question or "") if int(n) > 0][:MAX_OPTIONS]
 
 
-_CANCEL_ANSWER = {APPROVAL: "n", COMMAND: "n", TOOL: "n", FOLDER: "n", CHOICE: "0", MENU: "0"}
+_CANCEL_ANSWER = {APPROVAL: "n", COMMAND: "n", TOOL: "n", FOLDER: "n", CHOICE: "0", MENU: "0", WEB: "n", WEB_HAND: "dừng",
+                  WEB_ASK: "dừng"}
 _SHORT_NO = {"n", "no", "không", "khong", "huỷ", "hủy", "huy", "thôi", "cancel", "từ chối", "bỏ qua", "0"}
 
 
@@ -62,6 +72,8 @@ def looks_like_answer(kind: str, text: str) -> bool:
     first = value.split()[0]
     if first.startswith("/") and "/" not in first[1:]:       # "/code ...", "/qa ...": a new request
         return False
+    if kind in {WEB, WEB_HAND, WEB_ASK}:                     # corrections and answers in the user's own words
+        return True
     if kind == CHOICE and (re.match(r"^[A-Za-z]:[\\/]|^~|^\.|^/", value) is not None):     # a folder path
         return True
     limit = {APPROVAL: 3, COMMAND: 3, TOOL: 3, FOLDER: 3, CHOICE: 5, MENU: 3}[kind]

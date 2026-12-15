@@ -7,7 +7,7 @@ combined text, e.g. ``"Tóm tắt kết quả… · chờ Gemini (gemini-2.5-fla
 
 One process-wide listener is enough and works from worker threads (research fetches run in a
 ThreadPool): the CLI has one user, and the Telegram bot already runs one graph invocation at a
-time. Reporting never raises and costs nothing when nobody listens. The text is only shown to
+time. Reporting never raises (except ``cancel.Stopped`` after /stop) and costs nothing when nobody listens. The text is only shown to
 the user, never sent to an LLM.
 """
 from __future__ import annotations
@@ -15,6 +15,8 @@ from __future__ import annotations
 import threading
 from contextlib import contextmanager
 from typing import Callable
+
+from . import cancel
 
 _lock = threading.Lock()
 _listener: Callable[[str], None] | None = None
@@ -39,8 +41,9 @@ def _emit() -> None:
 
 
 def report(stage: str) -> None:
-    """Announce the step that is running now (short text); clears the previous detail."""
+    """Announce the step that is running now (short text); clears the previous detail. Also a safe point for /stop."""
     global _stage, _detail
+    cancel.check()
     stage = _clean(stage, 120)
     if not stage:
         return

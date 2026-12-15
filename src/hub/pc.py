@@ -1,0 +1,126 @@
+"""Small things the hub does to this computer when its owner asks: pause what plays, lock, sleep, shut down.
+
+Windows first (the hub's usual home); Linux and macOS use the desktop's own commands when they exist. Nothing here
+takes text from a web page or a model: the action names are fixed and the arguments are ours.
+HUB_PC=0 turns all of it off.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+
+GRACE_SECONDS = 60               # a shutdown always leaves this long to cancel it
+
+ACTION_NAMES = {"pause": "tạm dừng video", "mute": "tắt tiếng", "lock": "khoá máy", "sleep": "cho máy ngủ",
+                "shutdown": "tắt máy"}
+
+
+def enabled() -> bool:
+    return os.getenv("HUB_PC", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _hidden() -> dict:
+    return {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+
+def powershell(script: str, timeout: float = 20, run=subprocess.run) -> tuple[int, str]:
+    """(exit code, output) of one of OUR scripts in Windows PowerShell; never text from the user in ``script``."""
+    argv = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8\n" + script]
+    try:
+        done = run(argv, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, **_hidden())
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, f"{type(exc).__name__}: {exc}"
+    return done.returncode, (done.stdout or b"").decode("utf-8", "replace").strip()
+
+
+# Windows knows which app plays (the same list as the media flyout): pause only what is playing. The media key is a
+# toggle, so pressing it on a paused video would start it again.
+_PAUSE = r"""
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$as = ([System.WindowsRuntimeSystemExtensions].GetMethods() | ? { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Wait-Op($op, $type) { $task = $as.MakeGenericMethod($type).Invoke($null, @($op)); $null = $task.Wait(5000); $task.Result }
+$null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime]
+$t = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]
+$m = Wait-Op ($t::RequestAsync()) $t
+$n = 0
+foreach ($s in $m.GetSessions()) {
+  if ("$($s.GetPlaybackInfo().PlaybackStatus)" -eq 'Playing') { if (Wait-Op ($s.TryPauseAsync()) ([bool])) { $n++ } }
+}
+Write-Output "paused=$n"
+"""
+
+
+def pause_media(shell=powershell, press=None) -> str:
+    """Pause whatever is playing; '' when nothing was playing is also fine (reported as text)."""
+    if os.name == "nt":
+        code, out = shell(_PAUSE)
+        if code == 0 and "paused=" in out:
+            return "⏸ Đã tạm dừng video/nhạc." if not out.rstrip().endswith("paused=0") else \
+                "⏸ Không có video/nhạc nào đang phát."
+    from .opener import press_media
+    error = (press or press_media)("play_pause", 1)
+    return error or "⏸ Đã bấm Tạm dừng/Phát."
+
+
+def _first(*commands: list[str], run=subprocess.run) -> str:
+    """Run the first command that exists; '' = done."""
+    for argv in commands:
+        if not shutil.which(argv[0]):
+            continue
+        try:
+            done = run(argv, capture_output=True, timeout=20, stdin=subprocess.DEVNULL, **_hidden())
+        except (OSError, subprocess.SubprocessError) as exc:
+            return f"{type(exc).__name__}: {exc}"
+        if done.returncode == 0:
+            return ""
+        return (done.stderr or done.stdout or b"").decode("utf-8", "replace").strip()[:200] or f"mã lỗi {done.returncode}"
+    return "máy này không có lệnh phù hợp"
+
+
+def lock(run=subprocess.run) -> str:
+    if os.name == "nt":
+        error = _first(["rundll32.exe", "user32.dll,LockWorkStation"], run=run)
+    elif sys.platform == "darwin":
+        error = _first(["pmset", "displaysleepnow"], run=run)
+    else:
+        error = _first(["loginctl", "lock-session"], ["xdg-screensaver", "lock"], run=run)
+    return f"Không khoá được máy: {error}" if error else "🔒 Đã khoá máy."
+
+
+def sleep(run=subprocess.run) -> str:
+    if os.name == "nt":
+        error = _first(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"], run=run)
+    elif sys.platform == "darwin":
+        error = _first(["pmset", "sleepnow"], run=run)
+    else:
+        error = _first(["systemctl", "suspend"], run=run)
+    return f"Không cho máy ngủ được: {error}" if error else "😴 Đã cho máy ngủ. Bot sẽ nghỉ tới khi máy thức lại."
+
+
+def shutdown(run=subprocess.run, grace: int = GRACE_SECONDS) -> str:
+    """Shut down after a grace period (no /f: an app with unsaved work can still hold it)."""
+    if os.name == "nt":
+        error = _first(["shutdown", "/s", "/t", str(grace)], run=run)
+    else:
+        error = _first(["shutdown", "-h", "+1"], run=run)
+    return f"Không tắt được máy: {error}" if error else f"⏻ Máy sẽ tắt sau {grace} giây. Bấm Huỷ nếu đổi ý."
+
+
+def cancel_shutdown(run=subprocess.run) -> str:
+    error = _first(["shutdown", "/a"] if os.name == "nt" else ["shutdown", "-c"], run=run)
+    return "Không có lệnh tắt máy nào đang chờ." if error else "✅ Đã huỷ tắt máy."
+
+
+def mute(press=None) -> str:
+    from .opener import MEDIA_DONE, press_media
+    return (press or press_media)("mute", 1) or MEDIA_DONE["mute"]
+
+
+def do(action: str) -> str:
+    """Run one action of ACTION_NAMES."""
+    if not enabled():
+        return "Điều khiển máy đang tắt (HUB_PC=0 trong .env)."
+    return {"pause": pause_media, "mute": mute, "lock": lock, "sleep": sleep, "shutdown": shutdown}[action]()

@@ -18,8 +18,8 @@ from typing import Callable
 from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 
-from ... import progress
-from ...checkpoint import compact_thread, delete_thread, pending_interrupt
+from ... import cancel, progress, quick
+from ...checkpoint import compact_thread, delete_thread, drop_pending, pending_interrupt
 from ...questions import APPROVAL, CHOICE, cancel_answer, choice_options, classify, looks_like_answer
 
 Emit = Callable[[dict], None]
@@ -96,6 +96,12 @@ def collect_changes(app, config: dict) -> tuple[list[dict], str | None]:
     return [], None
 
 
+def with_files(reply: str) -> str:
+    """The chat runs on the same computer: files of a quick Reply are shown as their paths."""
+    files = [f for f in getattr(reply, "files", []) if str(f) not in reply]
+    return str(reply) + "".join(f"\n\n📎 `{f}`" for f in files)
+
+
 class HubSession:
     def __init__(self, app=None, store=None):
         self._app, self._store = app, store
@@ -142,6 +148,13 @@ class HubSession:
             head = text.split()[0].lower() if text else ""
             if head.startswith("/") and head[1:] in SERVER_COMMANDS:
                 return self._command(chat_id, head[1:], text[len(head):].strip(), root, emit)
+            if not files:
+                found = quick.find(quick.as_command(text, self._quick_context(chat_id, root)) or text)
+                if found:
+                    return self._quick(chat_id, found[0], found[1], text, root, emit)
+                done = quick.natural(text, self._quick_context(chat_id, root))      # "mở youtube …": code, 0 requests
+                if done:
+                    return emit({"type": "reply", "agent": "open", "text": with_files(done), "cost": "", "models": []})
             from ...cli import parse_route
             from ...registry import AGENTS
             forced, body = parse_route(text, [a.name for a in AGENTS])
@@ -158,8 +171,10 @@ class HubSession:
             names = [f.name for f in files]
             asked = (body or "") + (f" [đính kèm: {', '.join(names)}]" if names else "")
             try:
-                with progress.listening(lambda t: emit({"type": "progress", "text": t})):
+                with progress.listening(lambda t: emit({"type": "progress", "text": t})), cancel.turn(asked):
                     body, direct = self._with_attachments(body, forced, files)
+            except cancel.Stopped:
+                return emit({"type": "error", "message": cancel.stopped_text()})
             except Exception as exc:
                 return emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
             if direct is not None:
@@ -271,6 +286,29 @@ class HubSession:
         emit({"type": "dismissed", "text": "Đã bỏ qua câu hỏi trước để làm yêu cầu mới."})
         return pending_interrupt(self.app, config) is None
 
+    def _quick_context(self, chat_id: str, root: str | None) -> quick.Context:
+        thread = thread_id_for(chat_id)
+        project = self.store.get_active_project(thread) or self._workspace_root(root)
+        interface = "schedule" if chat_id.startswith("schedule-") else "vscode"
+        return quick.Context(interface, project=project, store=self.store, thread=thread)
+
+    def _quick(self, chat_id: str, command: quick.Quick, arg: str, text: str, root: str | None, emit: Emit) -> None:
+        """A quick command (hub.quick): the same one Telegram and the CLI run."""
+        from ...model_router import TRACKER
+        ctx = self._quick_context(chat_id, root)
+        if command.uses_llm(arg):
+            TRACKER.begin_turn()
+        try:
+            with progress.listening(lambda t: emit({"type": "progress", "text": t})), cancel.turn(text):
+                reply = with_files(command.run(arg, ctx))
+        except cancel.Stopped:
+            return emit({"type": "error", "message": cancel.stopped_text()})
+        except Exception as exc:
+            return emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+        if command.uses_llm(arg):
+            return self._direct_reply(chat_id, text, command.name, reply, emit)
+        emit({"type": "reply", "agent": command.name, "text": reply, "cost": "", "models": []})
+
     def _command(self, chat_id: str, name: str, arg: str, root: str | None, emit: Emit) -> None:
         from ...model_router import TRACKER
         from .commands import USES_LLM, run_command
@@ -288,8 +326,10 @@ class HubSession:
         if name in USES_LLM:
             TRACKER.begin_turn()
         try:
-            with progress.listening(lambda t: emit({"type": "progress", "text": t})):
+            with progress.listening(lambda t: emit({"type": "progress", "text": t})), cancel.turn(f"/{name} {arg}"):
                 reply = run_command(name, arg, project, self.store, thread)
+        except cancel.Stopped:
+            return emit({"type": "error", "message": cancel.stopped_text()})
         except Exception as exc:
             return emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
         if name in USES_LLM:
@@ -302,8 +342,14 @@ class HubSession:
         if isinstance(payload, Command) and self._is_yes_to_approval(config, payload.resume):
             self._approved.add(thread)
         try:
-            with progress.listening(lambda t: emit({"type": "progress", "text": t})):
+            with progress.listening(lambda t: emit({"type": "progress", "text": t})), \
+                    cancel.turn(self._asked.get(thread, ("", None))[0]):
                 result = self.app.invoke(payload, config)
+        except cancel.Stopped:
+            self._approved.discard(thread)
+            self._asked.pop(thread, None)
+            drop_pending(self.app, config)             # stopped half way: the old question must not come back
+            return emit({"type": "error", "message": cancel.stopped_text()})
         except Exception as exc:
             self._approved.discard(thread)
             return emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})

@@ -27,6 +27,7 @@ from .config import MODEL_POOL
 from .llm import get_llm_models
 from .privacy import Redactor
 from .providers import has_audio, has_images, provider_of
+from . import cancel
 from .progress import detail as progress_detail
 from .usage import (LIMITER, TTLCache, UsageLedger, cache_key, estimate_tokens, llm_cache_ttl, log_egress,
                     max_wait_seconds, seconds_until_quota_reset)
@@ -384,14 +385,14 @@ class ModelRouter:
                 continue
             if wait > 0:
                 progress_detail(f"chờ lượt RPM/TPM của {model_name} ~{wait:.0f}s")
-                time.sleep(wait)
+                cancel.sleep(wait)
             who = provider_of(model_name).capitalize() or "Gemini"
             progress_detail(f"đổi sang {model_name}, chờ {who}" if attempted else f"chờ {who} ({model_name})")
             attempted = True
             try:
                 logger.info('Trying model: %s', model_name)
                 try:
-                    result, usage = self._call(model, safe_input, structured_schema, **kwargs)
+                    result, usage = cancel.waiting(self._call, model, safe_input, structured_schema, **kwargs)
                 except Exception as error:
                     plain = self.plain.get(model_name)
                     if plain is None or plain is model or not is_thinking_config_error(error):
@@ -399,7 +400,7 @@ class ModelRouter:
                     logger.warning('Model %s rejected the thinking budget, retrying without it: %s', model_name, error)
                     self.models = [plain if m is model else m for m in self.models]     # remember for this process
                     model = plain
-                    result, usage = self._call(model, safe_input, structured_schema, **kwargs)
+                    result, usage = cancel.waiting(self._call, model, safe_input, structured_schema, **kwargs)
                 logger.info('Model succeeded: %s', model_name)
             except Exception as error:
                 if not is_retryable_error(error):

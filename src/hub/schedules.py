@@ -337,6 +337,9 @@ def _cron_fields(expr: str):
 
 def next_run(rule: dict, after: datetime) -> datetime | None:
     """First run strictly after ``after`` (minute precision); None when a one-off is over."""
+    if rule.get("kind") == "at":                       # an exact moment ("30 phút nữa"), to the second
+        at = datetime.fromisoformat(rule["at"])
+        return at if at > after else None
     after = after.replace(second=0, microsecond=0)
     kind = rule.get("kind")
     if kind == "every":
@@ -383,6 +386,9 @@ def next_run(rule: dict, after: datetime) -> datetime | None:
 
 def describe(rule: dict) -> str:
     kind = rule.get("kind")
+    if kind == "at":
+        at = datetime.fromisoformat(rule["at"])
+        return f"một lần lúc {at:%H:%M} ngày {at:%d/%m/%Y}"
     hhmm = ", ".join(f"{h:02d}:{m:02d}" for h, m in rule.get("times") or [])
     if kind == "every":
         minutes = int(rule["minutes"])
@@ -464,8 +470,9 @@ class _FileLock:
 
 
 class ScheduleStore:
-    def __init__(self, path: str | Path | None = None):
+    def __init__(self, path: str | Path | None = None, limit: int = MAX_SCHEDULES, catchup: timedelta | None = None):
         self.path = Path(path) if path else data_dir() / "schedules.json"
+        self.limit, self.catchup = limit, catchup
         self._lock = threading.Lock()
         self._file_lock = _FileLock(self.path.with_suffix(".lock"))
 
@@ -520,10 +527,10 @@ class ScheduleStore:
             raise ValueError("Thời điểm đó đã qua.")
         with self._lock, self._file_lock:
             items = self._read(now)
-            if len(items) >= MAX_SCHEDULES:
-                raise ValueError(f"Tối đa {MAX_SCHEDULES} lịch; xoá bớt bằng /schedule del <id>.")
+            if len(items) >= self.limit:
+                raise ValueError(f"Tối đa {self.limit} lịch; xoá bớt bằng /schedule del <id>.")
             item = Schedule(id=uuid.uuid4().hex[:6], command=command, chat_id=chat_id, user_id=user_id, rule=rule,
-                            next_run=first.isoformat(timespec="minutes"))
+                            next_run=first.isoformat(timespec="seconds" if first.second else "minutes"))
             items.append(item)
             self._write(items)
             return item
@@ -541,7 +548,7 @@ class ScheduleStore:
         """Claim the jobs to run now: each is moved to its next run before it is returned (a run missed by more
         than the catch-up window is skipped). ``users``: only those creators (others are left alone)."""
         now = now or datetime.now()
-        window = timedelta(minutes=catchup_minutes())
+        window = self.catchup if self.catchup is not None else timedelta(minutes=catchup_minutes())
         with self._lock, self._file_lock:
             items = self._read(now)
             ready, kept, changed = [], [], False
@@ -552,6 +559,7 @@ class ScheduleStore:
                     continue
                 changed = True
                 if now - at <= window:
+                    item.due_at = at                        # when it should have run (not stored)
                     item.last_run = now.isoformat(timespec="minutes")
                     ready.append(item)
                 following = next_run(item.rule, max(now, at))
@@ -663,6 +671,14 @@ class Inbox:
                          "title": f"⏰ {item.when} · {item.command}", "text": text})
             self._write(rows[-MAX_INBOX:])
 
+    def add_text(self, title: str, text: str, now: datetime | None = None) -> None:
+        """A message without a /schedule job behind it (reminder, watched page, finished video)."""
+        now = now or datetime.now()
+        with self._lock, self._file_lock:
+            rows = [*self._read(), {"id": uuid.uuid4().hex[:8], "schedule": "", "at": now.isoformat(timespec="seconds"),
+                                    "title": title, "text": text}]
+            self._write(rows[-MAX_INBOX:])
+
     def take(self) -> list[dict]:
         with self._lock, self._file_lock:
             rows = self._read()
@@ -686,8 +702,27 @@ def _allowed_chat() -> int:
         return 0
 
 
-def send_telegram(chat_id: int, text: str, post=None) -> bool:
-    """Send a result through the Bot API over HTTP (used when the job ran outside the Telegram bot)."""
+def send_telegram_file(chat_id: int, path, token: str) -> None:
+    """One file through the Bot API: a picture as a photo, anything else as a document (multipart by hand)."""
+    import urllib.request
+    path = Path(path)
+    photo = path.suffix.lower() in {".png", ".jpg", ".jpeg"} and path.stat().st_size < 9_000_000
+    method, field_name = ("sendPhoto", "photo") if photo else ("sendDocument", "document")
+    mark = uuid.uuid4().hex
+    name = path.name.replace('"', "_")
+    body = (f"--{mark}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n"
+            f"--{mark}\r\nContent-Disposition: form-data; name=\"{field_name}\"; filename=\"{name}\"\r\n"
+            "Content-Type: application/octet-stream\r\n\r\n").encode("utf-8") + path.read_bytes() + \
+        f"\r\n--{mark}--\r\n".encode("ascii")
+    request = urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}", data=body,
+                                     headers={"Content-Type": f"multipart/form-data; boundary={mark}"})
+    with urllib.request.urlopen(request, timeout=120) as response:
+        response.read()
+
+
+def send_telegram(chat_id: int, text: str, post=None, buttons=None, files=None, send_file=send_telegram_file) -> bool:
+    """Send a result through the Bot API over HTTP (used when the job ran outside the Telegram bot).
+    ``buttons``: rows of (label, quick command); ``files``: paths sent after the text."""
     token = os.getenv("HUB_TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = chat_id or _allowed_chat()
     if not token or not chat_id:
@@ -703,7 +738,13 @@ def send_telegram(chat_id: int, text: str, post=None) -> bool:
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     try:
         for start in range(0, max(len(text), 1), 3900):
-            post(url, {"chat_id": chat_id, "text": text[start:start + 3900], "disable_web_page_preview": True})
+            payload = {"chat_id": chat_id, "text": text[start:start + 3900], "disable_web_page_preview": True}
+            if buttons and start + 3900 >= len(text):
+                payload["reply_markup"] = {"inline_keyboard": [
+                    [{"text": label, "callback_data": f"q|{command}"} for label, command in row] for row in buttons]}
+            post(url, payload)
+        for path in files or []:
+            send_file(chat_id, path, token)
     except Exception:
         return False
     return True
