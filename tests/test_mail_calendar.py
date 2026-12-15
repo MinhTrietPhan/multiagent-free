@@ -146,16 +146,22 @@ def calendar(monkeypatch):
     return urls, download
 
 
+def here(clock: str) -> str:
+    """A Vietnamese time as this computer shows it: the calendar answers in local time, and CI runs in UTC."""
+    return datetime.fromisoformat(f"2026-12-15T{clock}+07:00").astimezone().strftime("%H:%M")
+
+
 def test_calendar_days_rules_and_changes(calendar):
     urls, download = calendar
+    nine = here("09:00")
 
     def on(day, arg="hôm nay"):
         return calendar_feed.calendar_command(arg, CTX, datetime(2026, 12, day, 7), download)
-    assert "09:00–09:30 · Họp nhóm, tuần · Phòng 2" in on(15) and "Đã huỷ" not in on(15)
+    assert f"{nine}–{here('09:30')} · Họp nhóm, tuần · Phòng 2" in on(15) and "Đã huỷ" not in on(15)
     assert "cả ngày · Sinh nhật bé với tên rất dài" in on(15, "mai") and "Sinh nhật" not in on(17)
     assert "Không có lịch" in on(17)                                       # EXDATE
-    assert "14:00–14:30 · Họp nhóm dời giờ" in on(22) and "09:00" not in on(22)
-    assert "09:00" in on(24) and "Không có lịch" in on(29)                 # UNTIL
+    assert f"{here('14:00')}–{here('14:30')} · Họp nhóm dời giờ" in on(22) and nine not in on(22)
+    assert nine in on(24) and "Không có lịch" in on(29)                 # UNTIL
     assert urls == ["https://cal.example/secret-abc/basic.ics"]            # cached
 
 
