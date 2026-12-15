@@ -29,6 +29,7 @@ _DROP_LABELS = {
 _FAILURE_LABELS = {
     "access_denied": "401/403",
     "access_challenge": "CAPTCHA",
+    "login_required": "cần đăng nhập",
     "network_error": "lỗi mạng",
     "rate_limited": "429",
     "temporary_http_error": "HTTP lỗi",

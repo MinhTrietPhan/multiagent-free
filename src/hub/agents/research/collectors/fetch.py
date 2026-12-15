@@ -20,14 +20,19 @@ MAX_PDF_BYTES = 15_000_000
 MAX_PDF_PAGES = 60
 MAX_LINKS = 150
 RETRYABLE_STATUS_CODES = {408, 425, 429, 500, 502, 503, 504}
+# Phrases only an anti-bot wall shows. A bare "captcha" is not one of them: many normal pages (YouTube, shops,
+# news sites with comment forms) load reCAPTCHA scripts, so it counts only in the title or the visible text.
 CHALLENGE_MARKERS = (
-    "captcha",
     "verify you are human",
     "checking your browser",
     "enable javascript and cookies to continue",
     "cloudflare ray id",
     "attention required! | cloudflare",
+    "just a moment...",
+    "are you a robot",
+    "unusual traffic from your computer",
 )
+_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 
 
 # Wikimedia serves an anti-bot page to clients that claim to be a browser; it welcomes honest bots.
@@ -47,6 +52,37 @@ class FetchError(RuntimeError):
         super().__init__(message)
         self.category = category
         self.status_code = status_code
+
+
+PASTE_TIP = "Bạn có thể mở trang trong trình duyệt, copy phần nội dung cần hỏi rồi dán vào đây."
+_FAILURE_TEXT = {
+    "access_challenge": "Trang {domain} bắt xác minh chống bot (CAPTCHA), nên hub không đọc được; hub không vượt "
+                        "CAPTCHA. " + PASTE_TIP,
+    "access_denied": "Trang {domain} từ chối truy cập (HTTP {status}): có thể cần đăng nhập hoặc trang chặn bot. "
+                     + PASTE_TIP,
+    "login_required": "{detail}: nội dung cần đăng nhập. " + PASTE_TIP,
+    "rate_limited": "Trang {domain} đang giới hạn số lần truy cập (HTTP 429). Thử lại sau vài phút.",
+    "not_found": "Không tìm thấy trang trên {domain} (link sai, đã bị xoá hoặc riêng tư).",
+    "network_error": "Không kết nối được tới {domain}: kiểm tra mạng hoặc link.",
+    "temporary_http_error": "Trang {domain} đang lỗi tạm thời (HTTP {status}). Thử lại sau.",
+    "http_error": "Trang {domain} trả lỗi HTTP {status}.",
+    "unsupported_content": "Link này không phải trang web hay PDF (vd ảnh, video, file nén) nên không đọc được.",
+    "size_limit": "Trang {domain} quá lớn để tải (giới hạn 2 MB, PDF 15 MB).",
+    "redirect_error": "Link {domain} chuyển hướng quá nhiều lần hoặc chuyển tới nơi không đọc được.",
+    "thin_content": "Trang {domain} gần như không có chữ đọc được (có thể chỉ hiển thị bằng JavaScript). " + PASTE_TIP,
+}
+
+
+def describe_failure(exc: Exception, url: str = "") -> str:
+    """One Vietnamese sentence a user can act on, for any error of fetch_page."""
+    host = (urlparse(url).hostname or "").lower().removeprefix("www.") or "này"
+    category = getattr(exc, "category", "")
+    template = _FAILURE_TEXT.get(category)
+    if template is None:
+        if isinstance(exc, RuntimeError) and "requests" in str(exc):
+            return str(exc)
+        return f"Không tải được trang {host}: {type(exc).__name__}: {str(exc)[:160]}"
+    return template.format(domain=host, status=getattr(exc, "status_code", None) or "?", detail=str(exc)[:160])
 
 
 def validate_public_url(url: str) -> str:
@@ -230,12 +266,15 @@ def fetch_raw(
 
 
 def _challenge_page(html: str, text: str) -> bool:
-    """An anti-bot wall has almost no text. Real articles often embed reCAPTCHA scripts for their
-    comment/login forms, so the word "captcha" in the HTML alone must not discard them."""
+    """An anti-bot wall has almost no text and says so. Real pages often embed reCAPTCHA scripts for their
+    comment/login forms, so the word "captcha" counts only where a reader sees it (title, visible text)."""
     if len(text.strip()) >= 600:
         return False
     lowered = html.lower()
-    return any(marker in lowered for marker in CHALLENGE_MARKERS)
+    if any(marker in lowered for marker in CHALLENGE_MARKERS):
+        return True
+    title = (_TITLE.search(html) or [None, ""])[1].lower()
+    return "captcha" in title or "captcha" in text.lower()
 
 
 def extract_text(html: str) -> str:
@@ -471,15 +510,43 @@ def _text_of(html_text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", html_lib.unescape(text)).strip()
 
 
+def read_known_site(url: str) -> tuple[str, str, str | None] | None:
+    """Stack Overflow, YouTube, GitHub, X, Reddit through their public data instead of their HTML shell."""
+    so = fetch_stackoverflow(url)
+    if so is not None:
+        return so
+    from .sites import read_site       # sites.py imports this module
+    return read_site(url)
+
+
+def _text_or_browser(html: str, final_url: str) -> tuple[str, str] | None:
+    """(text, url) for a page, or None when it is too thin and the browser should be tried. A page that looks
+    like an anti-bot wall gets one look in a real browser (it may only be a JS page that mentions a captcha);
+    if the browser sees the wall too, the original error stands. The browser never solves a challenge."""
+    try:
+        text = extract_text(html)
+    except FetchError as exc:
+        if exc.category != "access_challenge" or not _browser_fallback_enabled():
+            raise
+        try:
+            return _fetch_with_browser(final_url)
+        except Exception:
+            raise exc from None
+    if len(text) >= 200 or not _browser_fallback_enabled():
+        return text, final_url
+    return None
+
+
 def fetch_page(url: str) -> tuple[str, str, str | None, list[dict[str, str]]]:
     """Fetch one page: text, final URL, publication date (when published) and outgoing links.
 
     HTML pages keep their tables; PDFs are read as text; thin JS-rendered pages are rendered
-    in a headless browser when Playwright is installed. Stack Overflow questions come from its API.
+    in a headless browser when Playwright is installed. Stack Overflow, YouTube, GitHub, X and Reddit
+    are read through their public data (``read_known_site``).
     """
-    so = fetch_stackoverflow(url)
-    if so is not None:
-        return so[0], so[1], so[2], []
+    known = read_known_site(url)
+    if known is not None:
+        return known[0], known[1], known[2], []
     if is_redirect_page(url) and _browser_fallback_enabled():
         # Plain HTTP only ever gets the redirect shell for these links: go straight to the browser.
         try:
@@ -495,10 +562,11 @@ def fetch_page(url: str) -> tuple[str, str, str | None, list[dict[str, str]]]:
         return extract_pdf_text(body), final_url, None, []
     html = body.decode(encoding or "utf-8", errors="replace")
     published = extract_published(html)
-    text = extract_text(html)
     links = extract_links(html, final_url)
-    if len(text) >= 200 or not _browser_fallback_enabled():
-        return text, final_url, published, links
+    done = _text_or_browser(html, final_url)
+    if done is not None:
+        return done[0], done[1], published, links
+    text = extract_text(html)
 
     # Use a real browser only for a successful but JS-rendered/thin page.
     # If Playwright is unavailable or rendering fails, preserve the HTTP result
@@ -516,14 +584,15 @@ def fetch_page(url: str) -> tuple[str, str, str | None, list[dict[str, str]]]:
 
 def fetch_article_meta(url: str) -> tuple[str, str, str | None]:
     """Fetch one article: text, final URL and publication date (when published)."""
-    so = fetch_stackoverflow(url)
-    if so is not None:
-        return so
+    known = read_known_site(url)
+    if known is not None:
+        return known
     html, final_url = fetch_html(url)
     published = extract_published(html)
+    done = _text_or_browser(html, final_url)
+    if done is not None:
+        return done[0], done[1], published
     text = extract_text(html)
-    if len(text) >= 200 or not _browser_fallback_enabled():
-        return text, final_url, published
 
     try:
         browser_text, browser_url = _fetch_with_browser(final_url)

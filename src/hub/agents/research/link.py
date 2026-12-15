@@ -14,7 +14,8 @@ from urllib.parse import urlparse
 
 from ...model_router import get_llm
 from ...progress import report
-from .collectors.fetch import fetch_page, validate_public_url
+from .collectors.fetch import PASTE_TIP, describe_failure, fetch_page, validate_public_url
+from .collectors.sites import is_known_site
 from .controller.pipeline import CachedFetcher
 from .controller.planner import llm_enabled
 from .processors.synthesize import _text, first_sentences, key_sentences
@@ -66,20 +67,20 @@ def summarize_link(text: str, *, fetcher=None, llm_factory=None, enabled: bool |
     try:
         validator(url)
     except ValueError as exc:
-        return f"Không mở link này: {exc}. Chỉ đọc được trang công khai (không localhost/mạng nội bộ)."
+        return (f"Không mở link này: {exc}. Chỉ đọc được trang công khai; web app chạy trên máy bạn "
+                "(localhost) thì dùng /browse.")
     fetch = fetcher or CachedFetcher(fetch_page, _cache_ttl())
     report(f"Tải trang {_domain(url)}…")
     try:
         result = fetch(url)
     except Exception as exc:
-        category = getattr(exc, "category", type(exc).__name__)
-        return f"Không tải được trang ({category}): {str(exc)[:200]}"
+        return describe_failure(exc, url)
     body, final_url, published = (tuple(result) + (None,))[:3] if isinstance(result, tuple) else (result, url, None)
     body, final_url = body or "", final_url or url
     domain = _domain(final_url) or _domain(url)
-    if len(body.strip()) < MIN_TEXT_CHARS:
+    if len(body.strip()) < MIN_TEXT_CHARS and not is_known_site(url):
         return (f"Trang {domain} gần như không có nội dung chữ đọc được (có thể cần đăng nhập, "
-                "bị chặn hoặc chỉ hiển thị bằng JavaScript).")
+                f"bị chặn hoặc chỉ hiển thị bằng JavaScript). {PASTE_TIP}")
     terms = query_terms(question) or query_terms(body[:400])
     excerpt = key_sentences(body, list(terms), _link_chars())
     header = [f"## 🔗 {domain}", ""]

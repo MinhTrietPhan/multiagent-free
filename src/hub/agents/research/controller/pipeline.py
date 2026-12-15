@@ -27,6 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 
 from ..collectors.fetch import fetch_page
+from ..collectors.sites import is_temporary
 from ..collectors.search import WebSearchClient
 from ..processors.deduplicate import (
     canonical_url,
@@ -151,7 +152,7 @@ class CachedFetcher:
                 self.hits += 1
                 return hit[0], hit[1], hit[2], (hit[3] if len(hit) == 4 else [])
         text, final_url, published, links = unpack_fetch(self.fetcher(url), url)
-        if self.cache is not None and len((text or "").strip()) >= MIN_CONTENT_CHARS:
+        if self.cache is not None and len((text or "").strip()) >= MIN_CONTENT_CHARS and not is_temporary(text):
             try:
                 self.cache.set(key, [text, final_url, published, links], self.ttl)
             except Exception:
@@ -506,7 +507,7 @@ class ResearchPipeline:
             state.warnings.extend(warnings)
             if failure:
                 state.fetch_failures.append(failure)
-                if failure["category"] in {"access_denied", "access_challenge",
+                if failure["category"] in {"access_denied", "access_challenge", "login_required",
                                            "rate_limited"}:
                     state.blocked_domains.add(failure["domain"])
             state.actions.append(("FOLLOW: " if article.via else "FETCH: ") + article.title[:90])
