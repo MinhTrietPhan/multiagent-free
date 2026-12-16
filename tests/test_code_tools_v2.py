@@ -117,11 +117,23 @@ def test_shadow_copy_links_heavy_dirs_and_cleans_up(calc):
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js not installed")
-def test_trace_javascript_in_a_shadow(calc):
+def test_trace_javascript_in_a_shadow(calc, monkeypatch):
+    from hub.agents.code import commands
+    monkeypatch.setattr(commands, "SMOKE_SECONDS", 60)                           # Node can start slowly on a busy CI machine
     write(calc, "score.js", "function add(s, n) {\n  const t = s + n * 10\n  return t\n}\nconsole.log(add(1, 2))\n")
     text = trace.tool_trace(calc, "score.js", 3, "t, n", "node score.js", CodeSettings())
     assert 'Dòng 3 chạy 1 lần' in text and '#1: {"t":21,"n":2}' in text
     assert "HUB_TRACE" not in (calc / "score.js").read_text()
+
+
+@pytest.mark.parametrize("code, says", [(None, "Chưa kết luận được"), (0, "không chạy với lệnh này")])
+def test_trace_that_ran_out_of_time_does_not_blame_the_line(calc, monkeypatch, code, says):
+    from hub.agents.code import commands
+    write(calc, "score.js", "const t = 1\nconsole.log(t)\n")
+    monkeypatch.setattr(commands, "argv_for", lambda *_a: (["node", "score.js"], ""))
+    monkeypatch.setattr(commands, "run_process", lambda *_a: (code, "", 8.0))
+    text = trace.tool_trace(calc, "score.js", 2, "t", "node score.js", CodeSettings())
+    assert says in text and ("Chưa kết luận" in text) is (code is None)
 
 
 # ----------------------------------------------------------------------------- #4 repro in the project's framework

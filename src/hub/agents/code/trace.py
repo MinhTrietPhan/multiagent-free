@@ -289,6 +289,9 @@ def trace_other(root: Path, rel: str, line: int, lang: str, exprs: list[str], co
             + printed[max(FIRST_HITS, len(printed) - LAST_HITS):]
         body = f"Dòng {line} chạy {len(printed)} lần; giá trị NGAY TRƯỚC khi dòng đó chạy:\n" + "\n".join(
             f"#{i + 1}: {v}" if v != "…" else v for i, v in enumerate(kept))
+    elif code is None:                                      # stopped at the deadline: that proves nothing about the line
+        body = (f"Không có dòng nào được in, nhưng chương trình bị dừng vì hết giờ: có thể nó chưa tới dòng {line} hoặc khởi động quá chậm. "
+                "Chưa kết luận được dòng này có chạy hay không.")
     else:
         body = (f"Không có dòng nào được in: dòng {line} không chạy với lệnh này, hoặc dòng in chèn vào làm hỏng code "
                 "(xem lỗi biên dịch bên dưới: chọn dòng là một câu lệnh hoàn chỉnh).")
