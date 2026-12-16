@@ -759,7 +759,9 @@ trong container dùng xong bỏ:
 HUB_SANDBOX=docker   # off (mặc định) | docker | auto (Docker khi có, không thì chạy trên máy, không báo)
 ```
 
-- **Không có Docker** (chưa cài, hoặc Docker Desktop chưa mở) thì lệnh vẫn chạy trên máy như cũ. Với `docker`, output
+- **Docker Desktop đang đóng:** với `docker`, hub tự mở nó rồi chờ (tối đa 2 phút) trước khi chạy lệnh đầu tiên; hub không
+  tự đóng Docker. Tắt: `HUB_SANDBOX_START=0`. Chế độ `auto` không tự mở.
+- **Không có Docker** (chưa cài, hoặc mở không lên) thì lệnh vẫn chạy trên máy như cũ. Với `docker`, output
   ghi rõ `(máy chưa cài Docker: chạy trực tiếp trên máy)`. `/doctor` cho biết trạng thái.
 - Lệnh Python (`python`, `pytest`, `pip install`, `python -m venv`) chạy trong `python:3.12-slim`; Node (`node`, `npm`,
   `npx`, công cụ trong `node_modules/.bin`) trong `node:20-slim`; `go`, `cargo`, `dotnet`, `java`, `mvn`, `gradle` có image

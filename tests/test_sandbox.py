@@ -12,7 +12,10 @@ from hub.agents.code.commands import AUTO, Command, run_command
 @pytest.fixture(autouse=True)
 def fresh(monkeypatch):
     sandbox._STATUS.clear()
+    sandbox._FAILED_AT.clear()
     monkeypatch.delenv("HUB_SANDBOX", raising=False)
+    monkeypatch.delenv("HUB_SANDBOX_START", raising=False)
+    monkeypatch.setattr(sandbox, "desktop", lambda: "")            # never the developer's own Docker Desktop
     yield
     sandbox._STATUS.clear()
 
@@ -146,3 +149,59 @@ def test_in_docker_a_missing_host_venv_does_not_matter_but_the_allowlist_does(pr
     odd = Command("python -m evil", AUTO, kind="check", parts=["-m", "evil"])
     result = run_command(odd, project, 60)
     assert result["skipped"] and "allowlist" in result["output"] and not ran
+
+
+class Desktop:
+    """Docker Desktop that answers some looks after it was opened."""
+
+    def __init__(self, monkeypatch, looks=2):
+        self.opened, self.looks = [], looks
+        monkeypatch.setenv("HUB_SANDBOX", "docker")
+        monkeypatch.setattr(sandbox, "desktop", lambda: "Docker Desktop.exe")
+        monkeypatch.setattr(sandbox, "docker_status", self.status)
+        monkeypatch.setattr(sandbox, "_open_desktop", self.opened.append)
+        monkeypatch.setattr(sandbox.start_docker, "__defaults__", (None, self.opened.append))
+        monkeypatch.setattr(sandbox.time, "sleep", lambda _s: None)
+
+    def status(self):
+        if not self.opened:
+            return False, sandbox.NOT_RUNNING
+        self.looks -= 1
+        return (True, "") if self.looks < 0 else (False, sandbox.NOT_RUNNING)
+
+
+def test_closed_docker_desktop_is_opened_and_then_used(project, monkeypatch):
+    docker = Desktop(monkeypatch)
+    assert sandbox.describe_status() == ("ok", "Docker sandbox: bật, Docker đang đóng và sẽ tự mở khi /code, /run cần") and not docker.opened
+    monkeypatch.setattr(commands, "run_process", lambda argv, cwd, timeout, env: (0, "xin chao", 0.4))
+    assert run_command(smoke(), project, 60)["sandbox"] == "python:3.12-slim" and docker.opened == ["Docker Desktop.exe"]
+    run_command(smoke(), project, 60)
+    assert len(docker.opened) == 1
+
+
+def test_docker_that_does_not_come_up_is_said_and_not_waited_for_again(project, monkeypatch):
+    docker = Desktop(monkeypatch, looks=10**9)
+    monkeypatch.setattr(sandbox, "START_SECONDS", 0.05)
+    first = run_command(smoke(), project, 60, python=sys.executable)
+    assert "đã mở Docker nhưng chờ" in first["output"] and "chạy trực tiếp trên máy" in first["output"] and "sandbox" not in first
+    assert "vừa không mở lên được" in run_command(smoke(), project, 60, python=sys.executable)["output"] and len(docker.opened) == 1
+
+
+def test_docker_is_not_opened_when_not_wanted(project, monkeypatch):
+    docker = Desktop(monkeypatch)
+    monkeypatch.setenv("HUB_SANDBOX_START", "0")
+    assert "Docker chưa chạy" in run_command(smoke(), project, 60, python=sys.executable)["output"]
+    monkeypatch.delenv("HUB_SANDBOX_START")
+    monkeypatch.setenv("HUB_SANDBOX", "auto")
+    assert run_command(smoke(), project, 60, python=sys.executable)["ok"] and not docker.opened
+
+
+def test_stop_ends_the_wait_for_docker(project, monkeypatch):
+    from hub import cancel
+    Desktop(monkeypatch, looks=10**9)
+    with cancel.turn("thử"):
+        monkeypatch.setattr(sandbox.time, "sleep", lambda _s: cancel.stop())
+        with pytest.raises(cancel.Stopped):
+            run_command(smoke(), project, 60)
+    assert sandbox._START.acquire(blocking=False) is True
+    sandbox._START.release()

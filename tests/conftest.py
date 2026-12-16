@@ -34,6 +34,7 @@ sys.addaudithook(_leave_the_computer_alone)
 def _isolate_hub_env(monkeypatch, tmp_path_factory):
     monkeypatch.delenv("HUB_WORKSPACE_ROOTS", raising=False)
     monkeypatch.delenv("HUB_PROJECT_SCAN_DEPTH", raising=False)
+    monkeypatch.setenv("HUB_SANDBOX", "off")                  # the developer's Docker must not run the tests' commands
     monkeypatch.setenv("HUB_DATA_DIR", str(tmp_path_factory.mktemp("hub-data")))
 
 
