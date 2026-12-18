@@ -15,6 +15,7 @@ from pathlib import Path
 
 _FILLERS = r"(?:cho|tôi|toi|mình|minh|em|anh|bạn|giúp|giup|hộ|dùm|một|1|cái|ra|thử|nhanh|luôn|a|an|me|new|mới|simple)"
 _THINGS = (r"(?P<thing>dự\s+án|du\s+an|project|ứng\s+dụng|app|game|trò\s+chơi|website|trang\s+web|web\s*app|"
+           r"trang\s+html|web\s*page|landing\s*page|"
            r"công\s+cụ|tool|chương\s+trình|phần\s+mềm|thư\s+mục|folder)")
 _INTENT = re.compile(
     r"(?<!\w)(?:tạo|code|viết|làm|build|xây\s+dựng|xây|dựng|create|make|lập\s+trình|scaffold|khởi\s+tạo)"
@@ -132,7 +133,7 @@ def _topic(text: str, match: re.Match) -> str:
     rest = _TOPIC_STOP.split(" " + rest, maxsplit=1)[0]
     rest = _LEADING.sub("", rest.strip(" .,:;!?\"'`"))
     words = [w for w in re.findall(r"[\wÀ-ỹ.-]+", rest)][:4]
-    if thing in _KEEP_THING or thing.startswith(("trò chơi", "ứng dụng", "trang web", "công cụ", "chương trình")):
+    if thing in _KEEP_THING or thing.startswith(("trò chơi", "ứng dụng", "trang web", "trang html", "công cụ", "chương trình")):
         if not words or slugify(" ".join(words)).split("-")[0] != slugify(thing).split("-")[0]:
             words = [thing, *words][:5]
     return " ".join(words)

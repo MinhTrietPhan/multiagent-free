@@ -362,11 +362,21 @@ def resolve_project(state: dict, question: str, *, allow_interrupt: bool = True)
     Order: explicit path > 'dự án <tên>' > a project name mentioned anywhere > the project already in
     use > 'dự án này' = the folder the hub runs in > the only project > ask (with a numbered list).
     """
+    from ...projects import bound_root
+    bound = bound_root()
     explicit = _extract_explicit_path(question)
     if explicit:
+        if bound and (explicit[1] == bound or bound in explicit[1].parents):
+            return bound, "active"              # a folder inside the session's project
         return explicit[1], "path"
 
     hint = _extract_project_hint(question)
+    if bound:                                   # the session belongs to a project: a name alone never moves the work
+        projects = [p for p in discover_projects() if p != bound and bound not in p.parents]
+        others = mentioned_projects(hint, projects) if hint else []
+        if others and allow_interrupt:
+            return _choose_project([bound, *others[:5]]), "chosen"
+        return bound, "active"
     if hint:
         projects = discover_projects()
         matches = mentioned_projects(hint, projects) or _match_projects(hint, projects) or _token_match(hint, projects)

@@ -27,8 +27,9 @@ from ...model_router import TRACKER
 from ...registry import AGENTS
 from ...tools.builtin import register_builtin_tools
 from ...tools.mcp import has_mcp_servers, load_mcp_tools
-from ... import act, background, cancel, quick
+from ... import act, background, cancel, projects, quick
 from ...checkpoint import compact_thread, delete_thread, drop_pending, has_state, pending_interrupt
+from ...questions import cancel_answer, classify, looks_like_answer
 from ...memory.store import recall_report
 from ...progress import listening
 from ...agents.code.undo import undo_command
@@ -188,7 +189,9 @@ class TelegramSessionStore:
                 return thread_id
 
     def reset_thread(self, chat_key: str) -> str:
-        thread_id = f"telegram-{uuid.uuid4().hex}"
+        return self.set_thread(chat_key, f"telegram-{uuid.uuid4().hex}")
+
+    def set_thread(self, chat_key: str, thread_id: str) -> str:
         with closing(self._connect()) as db:
             with db:
                 db.execute(
@@ -211,7 +214,7 @@ class TelegramHub:
         self.store = store
         self.sessions = sessions
         self.agent_names = {agent.name for agent in AGENTS}
-        # Original question per chat while an agent waits for an answer (for the saved history).
+        # Original question per thread while an agent waits for an answer (for the saved history).
         self._pending_questions: dict[str, str] = {}
         # One graph invocation at a time avoids overlapping checkpoint writes.
         self._invoke_lock = threading.Lock()
@@ -223,10 +226,19 @@ class TelegramHub:
         return f"{user_id}:{chat_id}"
 
     def reset(self, user_id: int, chat_id: int) -> None:
+        """A new conversation; the project of the old one stays chosen."""
+        key, desk = self._chat_key(user_id, chat_id), self.desk(user_id, chat_id)
+        old, project = desk.current(), desk.project
+        self.store.keep_session(old, desk.owner, project or "")            # still listed in /sessions
+        delete_thread(getattr(self.app, "checkpointer", None), old)
+        desk.open(self.sessions.reset_thread(key), project or "")
+        self._pending_questions.pop(old, None)
+
+    def desk(self, user_id: int, chat_id: int) -> projects.Desk:
+        """The project sessions of this chat (/project, /new, /sessions)."""
         key = self._chat_key(user_id, chat_id)
-        delete_thread(getattr(self.app, "checkpointer", None), self.sessions.get_thread(key))
-        self.sessions.reset_thread(key)
-        self._pending_questions.pop(key, None)
+        return projects.Desk(f"telegram:{key}", self.store, lambda: self.sessions.get_thread(key),
+                             lambda thread: self.sessions.set_thread(key, thread), "telegram")
 
     def _restore_messages(self, thread_id: str):
         messages = []
@@ -270,8 +282,10 @@ class TelegramHub:
         return pending_interrupt(self.app, config)
 
     def active_project(self, user_id: int, chat_id: int) -> str | None:
-        """Project this chat works on (graph state first, then the saved thread state)."""
+        """Project this chat works on (the chosen one, then graph state, then the saved thread state)."""
         thread_id = self.sessions.get_thread(self._chat_key(user_id, chat_id))
+        if chosen := projects.project_of(self.store, thread_id):
+            return chosen
         try:
             root = self.app.get_state({"configurable": {"thread_id": thread_id}}).values.get("active_project_root")
         except Exception:
@@ -299,8 +313,9 @@ class TelegramHub:
 
     def quick_context(self, user_id: int, chat_id: int, interface: str = "telegram") -> quick.Context:
         key = self._chat_key(user_id, chat_id)
-        return quick.Context(interface, chat_id, user_id, self.active_project(user_id, chat_id), self.store,
-                             self.sessions.get_thread(key))
+        thread = self.sessions.get_thread(key)
+        extra = {"desk": self.desk(user_id, chat_id), "bound": projects.project_of(self.store, thread)} if interface == "telegram" else {}
+        return quick.Context(interface, chat_id, user_id, self.active_project(user_id, chat_id), self.store, thread, extra)
 
     def run_quick(self, user_id: int, chat_id: int, text: str, on_progress=None, interface: str = "telegram") -> str:
         """A quick command (hub.quick). Those that may call a model take the turn lock like an agent turn."""
@@ -313,16 +328,44 @@ class TelegramHub:
             return self.run_exclusive(user_id, chat_id, lambda: command.run(arg, ctx), on_progress,
                                       history=(text.strip(), command.name))
         try:
-            return command.run(arg, ctx)
+            reply = command.run(arg, ctx)
+            return reply if interface != "telegram" else self._still_asked(user_id, chat_id, ctx.thread, reply)
         except Exception as exc:
             LOGGER.exception("Quick command /%s failed", command.name)
             return f"/{command.name} gặp lỗi: {type(exc).__name__}: {exc}"
+
+    def _drop_if_new(self, thread_id: str, config: dict, text: str) -> None:
+        """A new request typed while a question waits ("tạo file ra desktop" under "ở đâu? 1. Desktop…"): the question
+        gets its cancel answer (no model call), and the message is handled as the new request it is."""
+        asked = pending_interrupt(self.app, config)
+        kind = classify(asked) if asked else ""
+        if not asked or looks_like_answer(kind, text, asked) or cancel_answer(kind) is None:
+            return
+        with self._invoke_lock:
+            for _ in range(4):                           # an agent asking again: cancel that too
+                try:
+                    if "__interrupt__" not in self.app.invoke(Command(resume=cancel_answer(kind)), config):
+                        break
+                except Exception:
+                    break
+            drop_pending(self.app, config)
+        self._pending_questions.pop(thread_id, None)
+
+    def _still_asked(self, user_id: int, chat_id: int, before: str, reply: str) -> str:
+        """After moving to another session whose agent was waiting for an answer: show its question again."""
+        if self.sessions.get_thread(self._chat_key(user_id, chat_id)) == before:
+            return reply
+        question = self.waiting_question(user_id, chat_id)
+        if not question:
+            return reply
+        text = f"{str(reply).replace(projects.NEW_TALK, '↩ Làm tiếp việc đang dở.')}\n\n⏸ Phiên này đang chờ bạn trả lời:\n{question}"
+        return reply.with_text(text) if isinstance(reply, quick.Reply) else text
 
     def run_scheduled(self, user_id: int, chat_id: int, text: str) -> str:
         """Run a /schedule command in its own thread so it never answers a pending chat question."""
         key = f"{self._chat_key(user_id, chat_id)}:schedule"
         reply = self.run_message(user_id, chat_id, text, session_key=key, allow_resume=False)
-        if self._pending_questions.pop(key, None) is not None:
+        if self._pending_questions.pop(self.sessions.get_thread(key), None) is not None:
             reply += "\n\n(Lịch chạy không hỗ trợ bước hỏi lại; hãy gửi lệnh trực tiếp để trả lời.)"
         return reply
 
@@ -338,14 +381,16 @@ class TelegramHub:
                                       "telegram" if session_key is None else "schedule")
             return "Không nhận diện được agent. Dùng /help để xem lệnh hỗ trợ."
         scheduled = session_key is not None and not allow_resume
-        if forced is None and (scheduled or session_key is None and allow_resume and key not in self._pending_questions
+        if forced is None and session_key is None and allow_resume:
+            self._drop_if_new(thread_id, config, body)
+        if forced is None and (scheduled or session_key is None and allow_resume and thread_id not in self._pending_questions
                                and pending_interrupt(self.app, config) is None):
             ctx = self.quick_context(user_id, chat_id, "schedule" if scheduled else "telegram")
             if command := quick.as_command(text, ctx):        # "lấy 20 quán … ra excel" = /collect …
                 return self.run_quick(user_id, chat_id, command, on_progress, ctx.interface)
             done = quick.natural(text, ctx)
             if done:
-                return done
+                return done if scheduled else self._still_asked(user_id, chat_id, thread_id, done)
         if forced and not body:
             from ...registry import default_request
             body = default_request(forced)
@@ -353,6 +398,7 @@ class TelegramHub:
             return f"Thêm nội dung sau /{forced}. Ví dụ: /{forced} ..."
 
         ctx = self.quick_context(user_id, chat_id, "schedule" if scheduled else "telegram")
+        bound = ctx.extra.get("bound")
         with self._invoke_lock, listening(on_progress), cancel.turn(text), act.acting(ctx):
             if new_turn:        # run_image already began the turn (its vision call is counted too)
                 TRACKER.begin_turn()
@@ -360,27 +406,30 @@ class TelegramHub:
                 # A plain message answers the agent that is waiting; an explicit /agent command
                 # starts a new request instead (the waiting one is dropped by the new run).
                 waiting = allow_resume and forced is None and (
-                    key in self._pending_questions or pending_interrupt(self.app, config) is not None)
+                    thread_id in self._pending_questions or pending_interrupt(self.app, config) is not None)
                 if waiting:
-                    original_question = self._pending_questions.get(key) or f"(trả lời yêu cầu đang chờ) {body}"
+                    original_question = self._pending_questions.get(thread_id) or f"(trả lời yêu cầu đang chờ) {body}"
                     result = self.app.invoke(Command(resume=body), config)
                 else:
                     original_question = body
-                    self._pending_questions.pop(key, None)
+                    self._pending_questions.pop(thread_id, None)
                     messages = [HumanMessage(content=body)]
                     if not has_state(self.app, config):
                         # Empty checkpoint (new bot database, HUB_CHECKPOINT=memory): replay the
                         # durable SQLite history once so the agents keep the conversation context.
                         messages = self._restore_messages(thread_id) + messages
-                    result = self.app.invoke({"messages": messages, "forced": forced}, config)
+                    payload = {"messages": messages, "forced": forced}
+                    if bound:                # back in the session's project, also after a turn about another folder
+                        payload["active_project_root"] = bound
+                    result = self.app.invoke(payload, config)
 
                 if "__interrupt__" in result:
                     prompt = str(result["__interrupt__"][0].value)
-                    self._pending_questions[key] = original_question
+                    self._pending_questions[thread_id] = original_question
                     record_turn(original_question, TRACKER.handoff or TRACKER.route_agent, "telegram", paused=True)
                     return f"{prompt}\n\nTrả lời tin nhắn này để tiếp tục."
 
-                self._pending_questions.pop(key, None)
+                self._pending_questions.pop(thread_id, None)
                 made = act.unpack(result["messages"][-1])
                 reply = clean_agent_output(str(made))
                 if isinstance(made, quick.Reply):
@@ -392,9 +441,9 @@ class TelegramHub:
                 if session_key is None:          # not for /schedule runs: nobody typed that message just now
                     self._offer_memory(key, original_question,
                                        result.get("active_project_root") or self.store.get_active_project(thread_id))
-                return _with_cost(reply)
+                return _with_cost(reply, projects.where_line(bound, result.get("active_project_root")))
             except cancel.Stopped:
-                self._pending_questions.pop(key, None)
+                self._pending_questions.pop(thread_id, None)
                 drop_pending(self.app, config)         # stopped half way: the old question must not come back
                 return cancel.stopped_text()
             except Exception as exc:
@@ -457,9 +506,9 @@ class TelegramHub:
         return reply.with_text(shown) if isinstance(reply, quick.Reply) else shown
 
 
-def _with_cost(reply: str) -> str:
-    """The reply plus the "N request · model" line, keeping the files and buttons of a quick Reply."""
-    summary = TRACKER.turn_summary()
+def _with_cost(reply: str, where: str = "") -> str:
+    """The reply plus the project and "N request · model" line, keeping the files and buttons of a quick Reply."""
+    summary = " · ".join(filter(None, (where, TRACKER.turn_summary())))
     if not summary:
         return reply
     text = f"{reply}\n\n{summary}"
@@ -660,6 +709,9 @@ MENU = [
     ("open", "Mở trang trên máy tính: youtube, gmail, link…"),
     ("research", "Tra web có nguồn"),
     ("chat", "Trò chuyện, hỏi Agent Hub làm được gì"),
+    ("project", "Chọn dự án để làm việc (hội thoại và bộ nhớ riêng)"),
+    ("sessions", "Mở lại phiên cũ của dự án"),
+    ("new", "Phiên mới trong dự án"),
     ("qa", "Hỏi về source code của dự án"),
     ("code", "Sửa hoặc tạo code trong dự án"),
     ("run", "Chạy test, build, lệnh trong dự án"),
@@ -668,6 +720,7 @@ MENU = [
     ("data", "Phân tích file CSV / Excel / JSON"),
     ("browse", "Xem một trang web: lỗi, nội dung, ảnh chụp"),
     ("web", "Làm việc trên web: điền form, đặt lịch (hỏi trước khi gửi)"),
+    ("pc", "Dùng ứng dụng trên máy tính: PMT Studio, Word… (hỏi trước khi xoá, gửi)"),
     ("context", "Tạo PROJECT_CONTEXT.md cho dự án"),
     ("doc", "Hỏi tài liệu PDF / DOCX / TXT"),
     ("review", "Review thay đổi chưa commit hoặc một PR"),
@@ -688,7 +741,7 @@ MENU = [
 def menu_commands(agent_names) -> list[tuple[str, str]]:
     """MENU, keeping only agents that exist here; commands never offered when their handler is missing."""
     known = set(agent_names)
-    agents = {"research", "chat", "qa", "code", "run", "git", "search", "data", "browse", "web", "context"}
+    agents = {"research", "chat", "qa", "code", "run", "git", "search", "data", "browse", "web", "pc", "context"}
     listed = {name for name, _text in MENU}
     extra = [(c.name, c.description) for c in quick.COMMANDS if c.name not in listed]
     return [(name, text) for name, text in [*MENU[:2], *extra, *MENU[2:]] if name not in agents or name in known]
@@ -896,7 +949,9 @@ def main() -> None:
             return
         user, chat = update.effective_user, update.effective_chat
         hub.reset(user.id, chat.id)
-        await _send_text(update.effective_message, "Đã tạo thread Telegram mới. Lịch sử thread cũ vẫn được giữ.")
+        project = hub.desk(user.id, chat.id).project
+        await _send_text(update.effective_message, "Đã bắt đầu hội thoại mới" + (f" trong dự án {projects.label(project)}" if project else "")
+                         + ". Hội thoại cũ vẫn được giữ: /sessions")
 
     def question_markup(question: str | None):
         rows = buttons_for(question or "")
@@ -910,16 +965,18 @@ def main() -> None:
         """Show a live "⏳ <bước> · Ns" status while ``work(on_progress)`` runs, then send the answer.
         When the answer is an agent question (approve patch, choose project...), buttons are attached."""
         reply = await run_with_status(update.effective_message, work)
+        await send_reply(update, reply, await waiting_markup(update, reply))
+        await send_memory_offer(update)
+
+    async def waiting_markup(update: Update, reply: str):
+        """Buttons of the agent's question when the reply shows it."""
         user, chat = update.effective_user, update.effective_chat
-        markup = None
         try:
             question = await asyncio.to_thread(hub.waiting_question, user.id, chat.id)
-            if question and question in reply:
-                markup = question_markup(question)
+            return question_markup(question) if question and question in reply else None
         except Exception:
             LOGGER.exception("Could not build answer buttons")
-        await send_reply(update, reply, markup)
-        await send_memory_offer(update)
+            return None
 
     async def send_reply(update: Update, reply: str, markup=None) -> None:
         """Text, then screenshots/charts named in it and the files of a quick Reply."""
@@ -1002,7 +1059,8 @@ def main() -> None:
         if found and found[0].uses_llm(found[1]):
             await answer_with_status(update, lambda progress: hub.run_quick(user.id, chat.id, text, progress))
             return
-        await send_reply(update, await asyncio.to_thread(hub.run_quick, user.id, chat.id, text))
+        reply = await asyncio.to_thread(hub.run_quick, user.id, chat.id, text)
+        await send_reply(update, reply, await waiting_markup(update, reply))
 
     async def quick_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None:

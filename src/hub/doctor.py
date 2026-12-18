@@ -252,6 +252,13 @@ def check_daily() -> list[tuple[str, str]]:
     from . import calendar_feed, mailbox
     rows = [(OK, "/mail: đã đặt (chỉ đọc)") if mailbox.configured() else (SKIP, "/mail: chưa đặt HUB_MAIL_USER, HUB_MAIL_PASSWORD"),
             (OK, "/calendar: đã đặt (chỉ đọc)") if calendar_feed.configured() else (SKIP, "/calendar: chưa đặt HUB_CALENDAR_ICS")]
+    from . import backup
+    where, made = backup.folder(), backup.copies()
+    rows.append((SKIP, "/backup: đang tắt") if where is None else
+                (OK, f"/backup: {len(made)} bản trong {where}, mới nhất {backup._when(made[0])}") if made else
+                (WARN, f"/backup: chưa có bản sao lưu nào trong {where}"))
+    if where is not None and not os.getenv("HUB_BACKUP_DIR", "").strip():
+        rows.append((WARN, "/backup: bản sao lưu vẫn nằm trong máy này; đặt HUB_BACKUP_DIR là thư mục OneDrive, Google Drive hoặc USB"))
     from . import chrome, player, playing
     where = "cửa sổ riêng (HUB_YOUTUBE_WINDOW=1)" if player.enabled() else "một tab Chrome của bạn"
     rows.append((OK, f"YouTube: phát trong {where}") if playing.tv().available() else

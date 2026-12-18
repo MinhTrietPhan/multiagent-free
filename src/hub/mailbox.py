@@ -133,6 +133,26 @@ def find(box, words: str) -> list[bytes]:
     return _search(box, "CHARSET", "UTF-8", "TEXT")[::-1]
 
 
+def newer_than(last: int | None, now: datetime, connect=None) -> tuple[list[dict], int]:
+    """(unread mail that arrived after number ``last``, the new last number), for /alerts: headers only.
+    A mailbox gives every mail a higher number than the one before. ``None``: only find out where to start."""
+    box = (connect or _connect)()
+    try:
+        uids = sorted(map(int, unread(box, now)))
+        if last is None:
+            return [], max(uids, default=0)
+        uids = [u for u in uids if u > last][:5 * MAX_LIST]             # more than that waits for the next look
+        rows = [row for i in range(0, len(uids), MAX_LIST) for row in _rows(box, [b"%d" % u for u in uids[i:i + MAX_LIST]])]
+        return rows, max(uids, default=last)
+    except (imaplib.IMAP4.error, OSError) as exc:
+        raise MailError(f"đọc hộp thư bị lỗi ({type(exc).__name__})") from None
+    finally:
+        try:
+            box.logout()
+        except (imaplib.IMAP4.error, OSError):
+            pass
+
+
 def _list_path():
     return data_dir() / "mail_last.json"
 
@@ -142,7 +162,7 @@ def _rows(box, uids: list[bytes]) -> list[dict]:
     for uid in uids[:MAX_LIST]:
         head = _fetch(box, uid, "BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)]")
         name, address = parseaddr(_header(head.get("From")))
-        rows.append({"uid": uid.decode(), "from": name or address, "at": _when(head),
+        rows.append({"uid": uid.decode(), "from": name or address, "address": address, "at": _when(head),
                      "subject": _header(head.get("Subject")) or "(không tiêu đề)"})
     return rows
 

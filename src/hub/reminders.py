@@ -161,7 +161,8 @@ _PLAYING = r"(?:video|youtube|yt|nhac|phim|hoat hinh|bai hat|am thanh|clip|tv)"
 _ACTIONS = [
     ("shutdown", re.compile(r"(?:tat|shut ?down|turn off) (?:cai )?(?:may(?: tinh| vi tinh)?|pc|laptop|computer)(?: di)?|shutdown")),
     ("lock", re.compile(r"(?:khoa|lock) (?:man hinh|may(?: tinh)?|pc|laptop|computer|screen)(?: lai)?|tat man hinh")),
-    ("sleep", re.compile(r"(?:cho )?(?:may(?: tinh)?|pc|laptop)(?: di)? (?:ngu|sleep)|sleep (?:may|pc|computer)")),
+    ("sleep", re.compile(r"(?:cho )?(?:may(?: tinh)?|pc|laptop)(?: di)? (?:ngu|sleep)|sleep (?:(?:cai )?may(?: tinh)?|pc|laptop|computer)|ngu (?:may|pc|laptop)(?: tinh)?|"
+                          r"(?:dua|cho|bat|chuyen)(?: (?:may(?: tinh)?|pc|laptop))?(?: (?:vao|sang|qua))? che do (?:ngu|sleep)|sleep")),
     ("mute", re.compile(r"tat (?:tieng|am(?: luong)?)|mute")),
     ("pause", re.compile(rf"(?:tat|dung|ngung|tam dung|stop|pause)(?: cai)? {_PLAYING}(?: {_PLAYING})?(?: cua be| cho be| dang phat| hien tai| di| lai)*")),
 ]

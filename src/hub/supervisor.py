@@ -191,13 +191,14 @@ _OWN_WORK = re.compile(r"\b(?:game|code|mã nguồn|dự án|project|app|ứng d
                        r"|\b(?:hiện tại|của tôi|của mình|này)\b|\.\w{1,4}\b", re.IGNORECASE)
 
 
-def keyword_route(request: str, names: list[str], last_agent: str | None = None) -> str | None:
+def keyword_route(request: str, names: list[str], last_agent: str | None = None, in_project: bool = False) -> str | None:
     """Python routing for unambiguous messages; ``None`` means "ask the LLM".
 
     Only one kind of work may match: a message that looks like both research and code
     (or code and a question) is left to the LLM, which can also delegate in parallel.
     With a `chat` agent, small talk, questions about the hub and general (not project) code questions
-    go there instead of the project agents.
+    go there instead of the project agents. ``in_project``: the session belongs to a project (hub.projects), so code
+    words are about its code.
     """
     original = " ".join(user_words(request).split())
     text = original.casefold()
@@ -214,6 +215,10 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None)
     if "web" in names and _URL.search(text) and _WEB_WORK.search(text) and not _CODE_FILE.search(text) \
             and not re.search(r"^\s*(?:tóm tắt|đọc|giải thích|dịch)\b|\b(?:cách|hướng dẫn|tìm hiểu|là gì)\b|\?", text):
         return "web"                    # "điền form https://… giúp tôi": asks before it sends anything
+    if "pc" in names and not _URL.search(text):
+        from .agents.pc.apps import split
+        if split(original) and not (in_project and _has(text, _CODE_NOUNS)):
+            return "pc"                 # "vào PMT Studio tạo video …": a program on this computer, when there is one
     if "browse" in names and (_LOCAL_URL.search(text) and not _CODE_FILE.search(text) and not _has(text, _CODE_VERBS)
                               or _URL.search(text) and _has(text, _BROWSE_WORDS)):
         return "browse"                 # "kiểm tra localhost:5173", "chụp màn hình https://…" (0 requests)
@@ -243,7 +248,7 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None)
         kinds.add("search")
     code_like = _has(text, _CODE_NOUNS) or bool(_CODE_FILE.search(text))
     question = "?" in text or _has(text, _QUESTION_MARKERS)
-    about_project = file_or_ident or _has(text, _PROJECT_WORDS)
+    about_project = in_project or file_or_ident or _has(text, _PROJECT_WORDS)
     if "qa" in names and _PROJECT_REF.search(text) \
             and (question or _ASKS.search(text) or _has(text, _READ_VERBS)) \
             and "research" not in kinds:
@@ -290,6 +295,7 @@ def _history_block(state) -> str:
 
 
 def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
+    from .projects import bound_root
     from .registry import DEFAULT_AGENT
     names = [a.name for a in agents]
     default = DEFAULT_AGENT if DEFAULT_AGENT in names else names[0]
@@ -323,7 +329,7 @@ def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
         if len(agents) == 1:
             return "single", {"next": names[0], "delegated": []}
         if keyword_routing_enabled():
-            chosen = keyword_route(said, names, _last_agent(state))
+            chosen = keyword_route(said, names, _last_agent(state), in_project=bound_root() is not None)
             if chosen:
                 follow_up = " ".join(said.casefold().split()).rstrip(" .!") in _FOLLOW_UPS
                 return ("follow_up" if follow_up else "keyword"), {"next": chosen, "delegated": []}

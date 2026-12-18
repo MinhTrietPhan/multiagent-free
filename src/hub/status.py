@@ -53,6 +53,23 @@ def numbers() -> dict:
     return {"cpu": min(100, round(load))}
 
 
+def fixed_drives() -> list[tuple[str, float, float]]:
+    """(name, free GB, total GB) of the built-in drives: no USB sticks, no network drives."""
+    roots = [str(Path.home())]
+    if os.name == "nt":
+        import ctypes
+        kind = ctypes.WinDLL("kernel32").GetDriveTypeW
+        roots = [f"{c}:\\" for c in "CDEFGHIJ" if kind(ctypes.c_wchar_p(f"{c}:\\")) == 3]
+    out = []
+    for root in roots:
+        try:
+            space = shutil.disk_usage(root)
+        except OSError:
+            continue
+        out.append((root.rstrip("\\") or root, space.free / 2**30, space.total / 2**30))
+    return out
+
+
 def disks() -> list[str]:
     roots = [f"{c}:\\" for c in "CDEFGH" if os.path.exists(f"{c}:\\")] if os.name == "nt" else [str(Path.home())]
     out = []

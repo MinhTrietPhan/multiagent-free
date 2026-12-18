@@ -13,7 +13,7 @@ COMMAND = "command"          # the Code Agent asks to run commands (pip install,
 TOOL = "tool"                # the Chat agent asks to call an MCP tool (y / a = always / n)
 FOLDER = "folder"            # a request names a folder not yet allowed: y / n (remembered)
 PLAN = "plan"                # the Code Agent shows a plan: y / n, or typed changes (free text)
-WEB = "web"                  # the Web Agent wants to send something: y / n, or typed changes
+WEB = "web"                  # the Web or PC Agent wants to do something serious: y / n, or typed changes
 WEB_HAND = "web_hand"        # the Web Agent needs the user to do a step (sign in, CAPTCHA, pay): mở / xong / dừng
 WEB_ASK = "web_ask"          # the Web Agent needs an information: free text
 MAX_OPTIONS = 8
@@ -32,11 +32,11 @@ def classify(question: str) -> str:
         return FOLDER
     if text.startswith("📋 KẾ HOẠCH"):
         return PLAN
-    if text.startswith("🌐 Web Agent xin phép"):
+    if text.startswith(("🌐 Web Agent xin phép", "🖥 PC Agent xin phép")):
         return WEB
-    if text.startswith("🌐 Web Agent cần bạn làm bước này"):
+    if text.startswith(("🌐 Web Agent cần bạn làm bước này", "🖥 PC Agent cần bạn làm bước này")):
         return WEB_HAND
-    if text.startswith("🌐 Web Agent hỏi bạn"):
+    if text.startswith(("🌐 Web Agent hỏi bạn", "🖥 PC Agent hỏi bạn")):
         return WEB_ASK
     if "y = áp dụng" in text:
         return APPROVAL
@@ -59,7 +59,18 @@ _CANCEL_ANSWER = {APPROVAL: "n", COMMAND: "n", TOOL: "n", FOLDER: "n", CHOICE: "
 _SHORT_NO = {"n", "no", "không", "khong", "huỷ", "hủy", "huy", "thôi", "cancel", "từ chối", "bỏ qua", "0"}
 
 
-def looks_like_answer(kind: str, text: str) -> bool:
+def _names_an_option(question: str, value: str) -> bool:
+    """A typed answer that is one of the listed choices ("agent hub", "desktop")."""
+    from .schedules import fold
+    said = fold(value)
+    for _n, label in choice_options(question):
+        name = fold(re.split(r"\s+[—-]\s+", label)[0])
+        if name and (name in said or said in name):
+            return True
+    return False
+
+
+def looks_like_answer(kind: str, text: str, question: str = "") -> bool:
     """Is a typed message an answer to the pending question, or a new request?
 
     Approval, project choice and menus take short answers ("y", "2", "agent hub", a path); a long
@@ -76,6 +87,8 @@ def looks_like_answer(kind: str, text: str) -> bool:
         return True
     if kind == CHOICE and (re.match(r"^[A-Za-z]:[\\/]|^~|^\.|^/", value) is not None):     # a folder path
         return True
+    if kind == CHOICE and question and len(value.split()) > 2:     # "tạo file ra desktop" is no answer to "ở đâu? 1. …"
+        return _names_an_option(question, value)
     limit = {APPROVAL: 3, COMMAND: 3, TOOL: 3, FOLDER: 3, CHOICE: 5, MENU: 3}[kind]
     return len(value.split()) <= limit and len(value) <= 80
 

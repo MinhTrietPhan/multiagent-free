@@ -35,7 +35,8 @@ SERVER_COMMANDS = {c["name"] for c in COMMANDS if not c.get("client")}
 AGENT_USAGE = {"research": "[deep] <câu hỏi>", "code": "<yêu cầu sửa code>", "context": "[đường dẫn]",
                "git": "[status | diff | branch <tên> | commit [\"msg\"] | commit push | push | pr | merge [nhánh]]",
                "run": "[test | build | install | <lệnh>]", "data": "<file csv/xlsx/json> [| câu hỏi]",
-               "browse": "<url> [mobile] [bấm \"nút\"] [| câu hỏi]", "web": "<việc cần làm trên trang web>"}
+               "browse": "<url> [mobile] [bấm \"nút\"] [| câu hỏi]", "web": "<việc cần làm trên trang web>",
+               "pc": "<ứng dụng>: <việc cần làm trong đó>"}
 USES_LLM = {"review", "doc", "doctor"}
 
 
@@ -47,7 +48,7 @@ def command_list() -> list[dict]:
     items += [{"name": c["name"], "usage": c["usage"], "description": c["description"], "kind": "command",
                **({"client": True} if c.get("client") else {})} for c in COMMANDS]
     from ...quick import COMMANDS as QUICK
-    items += [{"name": c.name, "usage": c.usage, "description": c.description, "kind": "command"} for c in QUICK]
+    items += [{"name": c.name, "usage": c.usage, "description": c.description, "kind": "command"} for c in QUICK if c.name not in {i["name"] for i in items}]
     return items
 
 

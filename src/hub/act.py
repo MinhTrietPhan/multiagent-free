@@ -33,19 +33,24 @@ READ = "read"                        # its reply may be given to the model
 ACTIONS: dict[str, tuple[str, str]] = {
     "youtube": ("<từ khoá>: tìm và phát video phù hợp nhất trong Chrome của người dùng, tự lên trước và toàn màn hình. "
                 "/youtube tìm <từ khoá>: đưa 5 video cho người dùng chọn. /youtube (trống): hiện YouTube lên trước", READ),
-    "media": ("pause | play | next | prev | mute | up | down | tua | lui | dau | full | thoat | show | close | status: điều khiển video đang "
+    "media": ("pause | play | next | prev | mute | up | down | vol <0-100> (đặt âm lượng máy đúng bao nhiêu %) | tua | lui | dau | full | thoat | show | close | status: điều khiển video đang "
               "phát; full = toàn màn hình, show = đưa YouTube lên trước, status = đang phát gì", READ),
     "open": ("<tên trang hoặc link người dùng đưa>: mở trang trong trình duyệt và đưa lên trước", ""),
     "app": ("<tên ứng dụng> | thư mục downloads: mở ứng dụng (hoặc thư mục quen thuộc) trên máy và đưa lên trước", ""),
     "show": ("<tên ứng dụng>: đưa cửa sổ đang mở của ứng dụng lên trước", READ),
     "close": ("<tên ứng dụng> | hiện tại: đóng cửa sổ (như bấm X); hiện tại = cửa sổ đang ở trên màn hình. Đóng YouTube: /media close", READ),
     "status": ("[tên ứng dụng]: tình trạng máy (CPU, RAM, pin, ổ đĩa), cửa sổ đang mở; có tên thì kiểm tra ứng dụng đó có đang chạy không", READ),
+    "may": ("ngủ | khoá | tắt | huỷ: cho máy tính ngủ, khoá máy, tắt máy ngay (huỷ: huỷ lệnh tắt máy)", ""),
     "screen": (": chụp màn hình gửi cho người dùng", ""),
     "look": ("<câu hỏi>: nhìn vào màn hình rồi trả lời (chỉ khi người dùng muốn bạn xem màn hình; 1 request)", ""),
     "remind": ("<khi nào> <việc>: đặt nhắc việc, vd /remind 17h chiều nay gọi cho mẹ. /remind (trống): xem danh sách", READ),
     "timer": ("<khi nào> <tắt video | tắt tiếng | khoá máy | tắt máy | mở …>: hẹn giờ cho máy", READ),
     "weather": ("[nơi]: thời tiết 3 ngày", READ),
+    "save": ("[desktop | documents | downloads] [tên file]: lưu đoạn code cuối cùng trong cuộc trò chuyện thành file trên máy "
+             "(không có nơi: thư mục dự án đang làm, hoặc Desktop). /save mở: mở file vừa lưu", ""),
     "find": ("<tên file> [trong downloads | desktop | documents]: tìm file trên máy và gửi cho người dùng", ""),
+    "docs": ("<tên thư mục> | <câu hỏi>: đọc mọi tài liệu trong một thư mục của người dùng rồi trả lời (1 request)", ""),
+    "alerts": ("thư <tên người gửi hoặc từ>, … | lịch <phút> | tắt pin | bật pin | im 22h-7h: hub tự báo khi có thư đó, sắp tới giờ hẹn, pin yếu, ổ đĩa đầy", ""),
     "brief": (": bản tin sáng (thời tiết, việc hôm nay, tin tức)", ""),
     "calendar": ("[hôm nay | ngày mai | tuần này]: lịch của người dùng", READ),
     "mail": ("[tìm <từ>]: thư chưa đọc", ""),
@@ -175,12 +180,14 @@ def problem(command: str, said: str, look: bool = False, asked: str | None = Non
         host = re.sub(r"^(?:https?://)?(?:www\.)?", "", link.lower()).split("/")[0]
         if link.lower().rstrip(".,/") not in said.lower() and not (host in said.lower() and "?" not in link and "/" not in link.split("//")[-1].rstrip("/")):
             return f"link {link[:80]} không do người dùng đưa", False
-    if name == "close" and not re.search(r"\b(?:dong|tat|thoat|close)\b", wanted):
+    if (name == "close" or name == "media" and folded == "close") and not re.search(r"\b(?:dong|tat|thoat|close)\b", wanted):
         return "cần bạn bấm xác nhận", True
     if name == "look" and not _SEE.search(wanted):
         return "người dùng không nhờ xem màn hình", False
     if name in {"timer", "remind"} and arg in {"huytatmay"}:
         return "", False
+    if name == "may" and re.match(r"(?:ngu|sleep|tat)", folded) and not _POWER.search(wanted):
+        return "cần bạn bấm xác nhận", True
     if name == "timer" and _POWER.search(folded):
         return "cần bạn bấm xác nhận", True
     if _DELETE.match(arg) and not re.search(r"\b(?:xoa|huy|bo|dep|thoi|go)\b", wanted):

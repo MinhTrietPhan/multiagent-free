@@ -77,10 +77,15 @@ class Quick:
 
 
 COMMANDS: list[Quick] = [
+    Quick("project", "[tên | đường dẫn | duyệt | đọc | nhớ <…> | chung]", "Chọn dự án để làm việc: mỗi dự án một hội thoại và bộ nhớ riêng",
+          "projects:project_command", llm="đọc", private=True),
+    Quick("new", "", "Phiên mới trong dự án đang làm", "projects:new_command", private=True),
+    Quick("sessions", "[số]", "Các phiên cũ của dự án đang làm, mở lại để làm tiếp", "projects:sessions_command", private=True),
     Quick("stop", "", "Dừng việc đang chạy", "quick:stop_command"),
     Quick("remind", "<khi nào> <việc> | xoá <id>", "Nhắc việc: 30 phút nữa cho bé uống sữa", "reminders:remind_command"),
     Quick("timer", "<khi nào> <tắt video | tắt máy | khoá máy…>", "Hẹn giờ tắt video, tắt máy, khoá máy",
           "reminders:timer_command"),
+    Quick("may", "ngủ | khoá | tắt | huỷ", "Cho máy tính ngủ, khoá, tắt (hẹn giờ: /timer)", "pc:power_command", private=True),
     Quick("screen", "", "Chụp màn hình máy tính, gửi vào đây", "desktop:screen_command", private=True),
     Quick("look", "<câu hỏi>", "Nhìn màn hình máy tính rồi trả lời (gửi ảnh màn hình lên Gemini)", "desktop:look_command",
           llm=True, private=True),
@@ -92,8 +97,12 @@ COMMANDS: list[Quick] = [
     Quick("media", "pause | next | prev | full | show | close | up | down | status", "Điều khiển video đang phát (full: toàn màn hình, show: hiện lên trước)", "desktop:media_command"),
     Quick("youtube", "<từ khoá> | tìm <từ khoá>", "Phát video YouTube trên máy tính; «tìm»: hiện 5 video để chọn",
           "opener:youtube_quick"),
+    Quick("save", "[desktop | documents | downloads] [tên file] | mở", "Lưu đoạn code vừa viết thành file trên máy",
+          "save_file:save_command", private=True),
     Quick("find", "<tên file> [trong downloads…]", "Tìm file trên máy và gửi vào đây", "find_files:find_command",
           private=True),
+    Quick("docs", "<thư mục> | <câu hỏi>", "Hỏi trên mọi tài liệu trong một thư mục: hợp đồng nào hết hạn năm nay?",
+          "library:docs_command", llm=True, private=True),
     Quick("chi", "<món> <số tiền> | tuần này | xuất", "Ghi chi tiêu: cà phê 35k; xem tổng theo nhóm",
           "ledger:expense_command", private=True),
     Quick("note", "<nội dung> | tìm <từ>", "Ghi chú nhanh, xem và tìm lại", "ledger:note_command", private=True),
@@ -111,12 +120,20 @@ COMMANDS: list[Quick] = [
     Quick("mail", "[số | tìm <từ> | ai]", "Đọc thư chưa đọc (chỉ đọc)", "mailbox:mail_command", llm="ai", private=True),
     Quick("calendar", "[hôm nay | ngày mai | tuần này]", "Xem lịch của bạn (chỉ đọc)", "calendar_feed:calendar_command",
           private=True),
+    Quick("alerts", "[bật | tắt <loại>] | thư <từ> | im 22h-7h", "Chủ động báo: sắp tới giờ hẹn, thư đang chờ, pin yếu, ổ đĩa sắp đầy",
+          "alerts:alerts_command", private=True),
+    Quick("backup", "[xem | gửi | khôi phục <số>]", "Sao lưu ghi chú, chi tiêu, lịch nhắc, bộ nhớ, skill của hub",
+          "backup:backup_command", private=True),
     Quick("video", "<chủ đề> | dừng", "Làm video bằng công cụ của bạn, xong gửi file về", "video:video_command", private=True),
     Quick("say", "<chữ>", "Đọc thành tiếng (để trống: đọc câu trả lời gần nhất)", "speak:say_command"),
     Quick("voice", "on | auto | off", "Trả lời bằng giọng nói trong Telegram", "speak:voice_command"),
 ]
 
 NATURAL: list[str] = [
+    "projects:natural",
+    "save_file:natural",
+    "alerts:natural",
+    "backup:natural",
     "watch:natural",
     "reminders:natural",
     "brief:natural",
@@ -133,8 +150,8 @@ NATURAL: list[str] = [
     "desktop:natural_app",
     "quick:natural_open",
 ]
-PRIVATE_READERS = {"window_control:natural", "status:natural", "desktop:natural_screen", "find_files:natural", "ledger:natural_note", "ledger:natural_expense",
-                   "brief:natural", "mailbox:natural", "calendar_feed:natural"}                                      # not in a Telegram group
+PRIVATE_READERS = {"projects:natural", "save_file:natural", "window_control:natural", "status:natural", "desktop:natural_screen", "find_files:natural", "ledger:natural_note", "ledger:natural_expense",
+                   "brief:natural", "mailbox:natural", "calendar_feed:natural", "alerts:natural", "backup:natural"}                                      # not in a Telegram group
 
 
 def _load(path: str):
@@ -155,7 +172,7 @@ def find(text: str) -> tuple[Quick, str] | None:
 
 # Sentences for a command that calls a model: they become "/name …" so the interface runs it like a typed command
 # (turn lock, progress, cost line).
-REWRITES: list[str] = ["desktop:as_command", "automate:as_command", "collect:as_command"]
+REWRITES: list[str] = ["desktop:as_command", "automate:as_command", "collect:as_command", "library:as_command"]
 
 
 def as_command(text: str, ctx: Context) -> str | None:

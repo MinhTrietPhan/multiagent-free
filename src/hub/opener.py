@@ -433,6 +433,43 @@ def press_media(action: str, times: int = 1) -> str:
     return "Điều khiển video đang phát mới hỗ trợ Windows (Linux: cài playerctl)."
 
 
+_VOLUME_TO = re.compile(r"^(?:(?:hay |cho |chinh |dat |de |bat |mo )?(?:(?:tang|giam|chinh|dat|de|mo|bat|vang)(?: len| xuong| lai)?(?: muc)? ?)?"
+                        r"(?:(?:am luong|tieng|volume|loa)(?: (?:may|may tinh|len|xuong|lai|o|muc|thanh|ve|toi|den))* ?)?"
+                        r"(?:len |xuong |thanh |ve |toi |den |o |muc )*(\d{1,3}) ?(?:%|phan tram)"
+                        r"(?: (?:am luong|tieng|volume|loa))?)$")
+
+
+def volume_to(text: str) -> int | None:
+    """"tăng lên 100% âm lượng", "âm lượng 30%", "tăng 100%" → the level; else None."""
+    folded = _TRAILING.sub("", fold(" ".join((text or "").replace("%", " %").split()))).strip(" .!").replace(" %", "%")
+    found = _VOLUME_TO.match(folded)
+    if not found or not re.search(r"am luong|tieng|volume|loa|\b(?:tang|giam)\b", folded):
+        return None
+    return min(100, int(found.group(1)))
+
+
+def set_volume(percent: int, press=None) -> str:
+    """The computer's volume at this level: down to 0, then up in steps of 2% (the size of a Windows volume key)."""
+    percent = max(0, min(100, int(percent)))
+    if press is None and os.name != "nt":
+        import shutil
+        import subprocess
+        if shutil.which("pactl"):
+            done = subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{percent}%"], capture_output=True, timeout=5)
+            return f"🔊 Âm lượng máy: {percent}%." if done.returncode == 0 else "Không chỉnh được âm lượng (pactl lỗi)."
+        return "Đặt âm lượng theo % mới hỗ trợ Windows (Linux: cần pactl)."
+    if press is None and not enabled():
+        return "Điều khiển máy đang tắt (HUB_PC=0 trong .env)."
+    press = press or press_media
+    error = ""
+    for _ in range(5):                                  # a call presses a key at most 10 times
+        error = error or press("volume_down", 10)
+    if not error and percent:
+        for left in range(round(percent / 2), 0, -10):
+            error = error or press("volume_up", min(10, left))
+    return error or ("🔇 Âm lượng máy: 0%." if not percent else f"🔊 Âm lượng máy: {percent}%.")
+
+
 _MEDIA_NOUN = re.compile(r"\b(?:youtube|yt|video|clip|bai|nhac|phim|tap)\b")
 _CONTROL = [
     ("prev", re.compile(r"\b(?:(?:video|bai|clip|tap|phim) truoc(?: do)?|quay (?:lai|ve) (?:video|bai|clip|tap)|"
@@ -496,6 +533,8 @@ def _go_on(text: str, key: str) -> bool:
 
 
 def control_reply(text: str, press=None, key: str = "") -> str | None:
+    if (level := volume_to(text)) is not None:
+        return set_volume(level, press=press)
     found = parse_control(text) or (("play_pause", 1) if press is None and _go_on(text, key) else None)
     if found is None:
         return None

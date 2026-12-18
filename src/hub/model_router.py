@@ -36,14 +36,34 @@ logger = logging.getLogger(__name__)
 
 COOLDOWN_SECONDS = 3600          # upper bound for unknown errors (kept for compatibility)
 RATE_COOLDOWN_SECONDS = 60       # 429 without a retry hint
-TRANSIENT_COOLDOWN_SECONDS = 30  # 5xx / timeout
+TRANSIENT_COOLDOWN_SECONDS = 30  # 5xx
+OVERLOAD_COOLDOWN_SECONDS = 300  # 503 high demand
+SLOW_COOLDOWN_SECONDS = 600      # no answer within HUB_MODEL_TIMEOUT: the next model answers for a while
 
 
 def is_retryable_error(error: Exception) -> bool:
     message = str(error).lower()
     patterns = ['429', 'resource_exhausted', 'rate_limit', 'quota exceeded', '500', '502', '503', '504',
-                'service unavailable', 'timeout', 'deadline exceeded']
-    return any(pattern in message for pattern in patterns)
+                'service unavailable', 'timeout', 'timed out', 'deadline exceeded']
+    return any(pattern in message for pattern in patterns) or is_missing_model_error(error)
+
+
+def is_missing_model_error(error: Exception) -> bool:
+    """The key cannot use this model at all: it does not exist for it (404), or its free quota is 0."""
+    message = str(error).lower()
+    return bool(re.search(r"\b404\b.*(?:model|not.?found)|not_found.*model|models/\S+ is not found", message)) or \
+        bool(is_rate_error(error) and re.search(r"\blimit: ?0\b", message))
+
+
+def is_overloaded_error(error: Exception) -> bool:
+    """503 "high demand": the model is busy for minutes, not seconds."""
+    message = str(error).lower()
+    return "503" in message or "unavailable" in message or "overloaded" in message or "high demand" in message
+
+
+def is_slow_error(error: Exception) -> bool:
+    message = f"{type(error).__name__} {error}".lower()
+    return any(k in message for k in ("timeout", "timed out", "deadline exceeded"))
 
 
 def is_shared_input_quota_error(error: Exception) -> bool:
@@ -88,8 +108,12 @@ def retry_delay_seconds(error: Exception) -> float | None:
 
 def cooldown_seconds(error: Exception) -> int:
     """How long a model should rest after this error, based on what Gemini reported."""
-    if is_daily_quota_error(error):
+    if is_daily_quota_error(error) or is_missing_model_error(error):
         return seconds_until_quota_reset()
+    if is_slow_error(error):
+        return SLOW_COOLDOWN_SECONDS
+    if is_overloaded_error(error):
+        return OVERLOAD_COOLDOWN_SECONDS
     hint = retry_delay_seconds(error)
     if hint is not None:
         return int(min(COOLDOWN_SECONDS, max(5.0, hint + 1)))
@@ -103,6 +127,12 @@ def _reason(error: Exception) -> str:
         return 'hết quota trong ngày'
     if is_rate_error(error):
         return 'chạm giới hạn/phút'
+    if is_missing_model_error(error):
+        return 'khoá này không dùng được model'
+    if is_slow_error(error):
+        return 'trả lời quá lâu'
+    if is_overloaded_error(error):
+        return 'Gemini đang quá tải'
     return 'lỗi tạm thời'
 
 
@@ -453,7 +483,10 @@ class StructuredOutputRouter:
 # Thinking budget per agent (tokens the model may spend reasoning before it answers: costs tokens, not requests).
 # None = model default. Override with HUB_THINKING_<AGENT> (0 = off, -1 = dynamic); HUB_THINKING=false turns it off.
 # The supervisor keeps the model default: some models reject 0 ("cannot turn thinking off") with a bare HTTP 400.
-THINKING_DEFAULTS = {"chat": 1024, "qa": 1024, "research": 1024, "code": 4096, "code_strong": 8192, "code_alt": 8192}
+THINKING_DEFAULTS = {"chat": 1024, "qa": 1024, "research": 1024, "code": 4096, "code_strong": 8192, "code_alt": 8192,
+                     "supervisor": 0}
+# Every other agent thinks a little: a big model left to its default can think for a minute on a one-line answer.
+OTHER_THINKING = 512
 
 
 def thinking_budget(agent: str | None) -> int | None:
@@ -464,8 +497,8 @@ def thinking_budget(agent: str | None) -> int | None:
         try:
             return max(-1, int(raw))
         except ValueError:
-            return THINKING_DEFAULTS.get(agent or "")
-    return THINKING_DEFAULTS.get(agent or "")
+            return THINKING_DEFAULTS.get(agent or "", OTHER_THINKING)
+    return THINKING_DEFAULTS.get(agent or "", OTHER_THINKING)
 
 
 # Output cap per agent (tokens, thinking included). A normal patch is 2-8k tokens; 32k still fits a ~2000-line file
@@ -511,10 +544,23 @@ def get_model_router(agent: str | None = None):
 def _router(agent: str | None, pool: tuple[str, ...]):
     pool = list(pool)
     budget, cap = thinking_budget(agent), max_output_tokens(agent)
+    extra = {"timeout": wait} if (wait := answer_timeout(agent)) else {}
     if budget is None:
-        return ModelRouter(get_llm_models(pool, max_output_tokens=cap), agent=agent)
-    return ModelRouter(get_llm_models(pool, thinking_budget=budget, max_output_tokens=cap), agent=agent,
-                       plain_models=get_llm_models(pool, max_output_tokens=cap))
+        return ModelRouter(get_llm_models(pool, max_output_tokens=cap, **extra), agent=agent)
+    return ModelRouter(get_llm_models(pool, thinking_budget=budget, max_output_tokens=cap, **extra), agent=agent,
+                       plain_models=get_llm_models(pool, max_output_tokens=cap, **extra))
+
+
+def answer_timeout(agent: str | None) -> float | None:
+    """Seconds a model may take before the next one is asked (HUB_MODEL_TIMEOUT, 0 = no limit). The Code Agent writes
+    long patches: HUB_MODEL_TIMEOUT_CODE, 300 s."""
+    code = (agent or "").startswith("code")
+    raw, default = (os.getenv("HUB_MODEL_TIMEOUT_CODE", "300"), 300.0) if code else (os.getenv("HUB_MODEL_TIMEOUT", "90"), 90.0)
+    try:
+        value = float(raw)
+    except ValueError:
+        value = default
+    return value if value > 0 else None
 
 
 get_model_router.cache_clear = _router.cache_clear

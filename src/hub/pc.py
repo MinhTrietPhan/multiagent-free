@@ -90,9 +90,22 @@ def lock(run=subprocess.run) -> str:
     return f"Không khoá được máy: {error}" if error else "🔒 Đã khoá máy."
 
 
-def sleep(run=subprocess.run) -> str:
+# rundll32 hands SetSuspendState a text pointer as its first argument, so "powrprof.dll,SetSuspendState 0,1,0"
+# hibernates when hibernation is on, or does nothing. The real call, a few seconds later from its own process, lets
+# the reply reach the chat before the computer sleeps.
+SLEEP_DELAY = 5
+_SLEEP_SOON = "import ctypes, time; time.sleep({delay}); ctypes.WinDLL('powrprof').SetSuspendState(0, 0, 0)"
+
+
+def sleep(run=subprocess.run, start=subprocess.Popen) -> str:
     if os.name == "nt":
-        error = _first(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"], run=run)
+        try:
+            start([sys.executable, "-c", _SLEEP_SOON.format(delay=SLEEP_DELAY)], stdin=subprocess.DEVNULL,
+                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                  creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+        except OSError as exc:
+            return f"Không cho máy ngủ được: {exc}"
+        return f"😴 Máy sẽ ngủ sau {SLEEP_DELAY} giây. Bot sẽ nghỉ tới khi máy thức lại."
     elif sys.platform == "darwin":
         error = _first(["pmset", "sleepnow"], run=run)
     else:
@@ -117,6 +130,26 @@ def cancel_shutdown(run=subprocess.run) -> str:
 def mute(press=None) -> str:
     from .opener import MEDIA_DONE, press_media
     return (press or press_media)("mute", 1) or MEDIA_DONE["mute"]
+
+
+_POWER_WORDS = {"ngu": "sleep", "sleep": "sleep", "khoa": "lock", "lock": "lock", "tat": "shutdown", "tat may": "shutdown",
+                "shutdown": "shutdown"}
+
+
+def power_command(arg: str, ctx=None):
+    """/may ngủ | khoá | tắt | huỷ: the computer itself, now (hẹn giờ: /timer)."""
+    from .schedules import fold
+    word = fold(arg or "").strip(" .!")
+    if word in {"huy", "huy tat", "huy tat may"}:
+        return cancel_shutdown()
+    action = _POWER_WORDS.get(word)
+    if action is None:
+        return "Dùng: /may ngủ | khoá | tắt | huỷ (huỷ lệnh tắt máy). Hẹn giờ: /timer 23h tắt máy"
+    done = do(action)
+    if action == "shutdown":
+        from .quick import Reply
+        return Reply(done, buttons=[[("Huỷ tắt máy", "/remind huytatmay")]])
+    return done
 
 
 def do(action: str) -> str:

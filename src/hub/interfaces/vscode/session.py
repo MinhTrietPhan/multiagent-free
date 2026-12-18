@@ -141,7 +141,7 @@ class HubSession:
             pending = pending_interrupt(self.app, config)
             if pending:
                 kind = classify(pending)
-                if not files and looks_like_answer(kind, text):      # typed instead of using the buttons
+                if not files and looks_like_answer(kind, text, pending):      # typed instead of using the buttons
                     return self._run(chat_id, Command(resume=text), emit)
                 if not self._dismiss(chat_id, kind, emit):
                     return emit({"type": "error", "message": "Agent đang chờ bạn trả lời câu hỏi ở trên."})

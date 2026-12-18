@@ -9,7 +9,21 @@ from .providers import OpenAICompatChat, missing_key, provider_of
 logger = logging.getLogger(__name__)
 
 
-def get_llm_models(model_pool=None, thinking_budget: int | None = None, max_output_tokens: int | None = None):
+def client_retries() -> int:
+    """Retries inside the Gemini client (HUB_CLIENT_RETRIES, default 0)."""
+    try:
+        return max(0, int(os.getenv("HUB_CLIENT_RETRIES", "0")))
+    except ValueError:
+        return 0
+
+
+def no_thinking_models() -> set[str]:
+    """Models that answer in seconds without thinking but take minutes with it (gemini-3.8-flash on a free key, 12/2026)."""
+    return {m.strip() for m in os.getenv("HUB_NO_THINKING_MODELS", "gemini-3.8-flash").split(",") if m.strip()}
+
+
+def get_llm_models(model_pool=None, thinking_budget: int | None = None, max_output_tokens: int | None = None,
+                   timeout: float | None = None):
     """One client per model. `thinking_budget`: None = model default, 0 = off, -1 = dynamic, N = up to N tokens
     (Gemini only). `max_output_tokens`: None = model default (65,536 on current Gemini models).
 
@@ -27,6 +41,7 @@ def get_llm_models(model_pool=None, thinking_budget: int | None = None, max_outp
                            ", ".join(sorted({missing_key(n) for n in names if missing_key(n)})))
 
     models = []
+    quick = no_thinking_models()
     for model_name in usable:
         if provider_of(model_name):
             models.append(OpenAICompatChat.from_name(model_name, TEMPERATURE, max_output_tokens))
@@ -37,7 +52,10 @@ def get_llm_models(model_pool=None, thinking_budget: int | None = None, max_outp
             temperature=TEMPERATURE,
             google_api_key=api_key,
             api_version="v1beta",
-            **({"thinking_budget": thinking_budget} if thinking_budget is not None else {}),
+            **({"thinking_budget": 0} if model_name in quick else
+               {"thinking_budget": thinking_budget} if thinking_budget is not None else {}),
             **({"max_output_tokens": max_output_tokens} if max_output_tokens else {}),
+            **({"timeout": timeout} if timeout else {}),
+            max_retries=client_retries(),       # the router moves to the next model; 6 quiet retries took minutes
         ))
     return models

@@ -184,7 +184,8 @@ def test_cooldowns_follow_gemini_hints():
     assert 40 <= cooldown_seconds(per_minute) <= 45
     assert cooldown_seconds(per_day) >= 60
     assert cooldown_seconds(RuntimeError("429 quota exceeded")) == 60
-    assert cooldown_seconds(RuntimeError("503 service unavailable")) == 30
+    assert cooldown_seconds(RuntimeError("503 service unavailable")) == 300          # overloaded: minutes, not seconds
+    assert cooldown_seconds(RuntimeError("500 internal error")) == 30
 
 
 def test_rate_minute_error_fails_over_without_hour_lock():

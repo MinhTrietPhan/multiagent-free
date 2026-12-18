@@ -210,3 +210,69 @@ def write(handle: int, text: str) -> bool:
     sent = user32.SendInput(len(events), (Input * len(events))(*events), ctypes.sizeof(Input))
     time.sleep(0.1)
     return sent == len(events)
+
+
+# --------------------------------------------------------------------------- looking into a window (the /pc agent)
+def unfold(handle: int) -> bool:
+    """Bring a minimized window back behind the others, without taking the keyboard from whoever is typing."""
+    if not supported() or not handle:
+        return False
+    _ctypes, _wintypes, user32, _kernel32 = _api()
+    if user32.IsIconic(handle):
+        user32.ShowWindow(handle, 4)                               # SW_SHOWNOACTIVATE
+        user32.SetWindowPos(handle, 1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)     # to the bottom, keep size and place, not active
+        time.sleep(0.5)
+    return True
+
+
+def picture(handle: int) -> str:
+    """Path of a picture of one window, also when others cover it; '' when it cannot be taken."""
+    if not supported() or not handle:
+        return ""
+    try:
+        from PIL import Image
+    except ImportError:
+        return ""
+    ctypes, wintypes, user32, _kernel32 = _api()
+    gdi = ctypes.WinDLL("gdi32")
+    for name in ("CreateCompatibleDC", "CreateCompatibleBitmap", "SelectObject"):
+        getattr(gdi, name).restype = wintypes.HANDLE
+    gdi.CreateCompatibleDC.argtypes = gdi.DeleteDC.argtypes = gdi.DeleteObject.argtypes = [wintypes.HANDLE]
+    gdi.CreateCompatibleBitmap.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_int]
+    gdi.SelectObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    gdi.GetDIBits.argtypes = [wintypes.HANDLE, wintypes.HANDLE, wintypes.UINT, wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
+    user32.GetWindowDC.restype = wintypes.HANDLE
+    user32.GetWindowDC.argtypes = [wintypes.HWND]
+    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HANDLE]
+    user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.UINT]
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    rect = wintypes.RECT()
+    if not user32.GetWindowRect(handle, ctypes.byref(rect)):
+        return ""
+    width, height = rect.right - rect.left, rect.bottom - rect.top
+    if width < 20 or height < 20:
+        return ""
+    screen = user32.GetWindowDC(handle)
+    memory = gdi.CreateCompatibleDC(screen)
+    bitmap = gdi.CreateCompatibleBitmap(screen, width, height)
+    old = gdi.SelectObject(memory, bitmap)
+    try:
+        drawn = user32.PrintWindow(handle, memory, 2)              # PW_RENDERFULLCONTENT: also web pages inside programs
+        gdi.SelectObject(memory, old)
+        head = (ctypes.c_uint32 * 10)(40, width, -height & 0xFFFFFFFF, 1 | 32 << 16)        # BITMAPINFOHEADER, top row first
+        pixels = ctypes.create_string_buffer(width * height * 4)
+        if not drawn or not gdi.GetDIBits(memory, bitmap, 0, height, pixels, head, 0):
+            return ""
+    finally:
+        gdi.DeleteObject(bitmap)
+        gdi.DeleteDC(memory)
+        user32.ReleaseDC(handle, screen)
+    image = Image.frombuffer("RGB", (width, height), pixels, "raw", "BGRX", 0, 1)
+    if not any(high - low for low, high in image.resize((64, 64)).getextrema()):
+        return ""                                                  # one flat colour: the program did not draw itself
+    from .agents.browse.page import _keep_last, _screens_dir
+    folder = _screens_dir()
+    path = folder / f"window-{time.strftime('%Y%m%d-%H%M%S')}.png"
+    image.save(path)
+    _keep_last(folder)
+    return str(path)

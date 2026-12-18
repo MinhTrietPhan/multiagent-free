@@ -107,10 +107,13 @@ def media_command(arg: str, ctx) -> str:
             "up": "volume_up", "down": "volume_down", "full": "full", "thoat": "exit_full", "show": "show", "close": "close",
             "tua": "forward", "lui": "back", "dau": "restart", "status": "status"}
     name = (arg or "").strip().casefold()
+    if level := re.fullmatch(r"(?:vol|volume|am luong|âm lượng)\s*(\d{1,3})\s*%?", name):
+        from .opener import set_volume
+        return set_volume(int(level.group(1)))
     if name == "lock":
         return pc.do("lock")
     if name not in keys:
-        return "Dùng: /media next | prev | pause | play | mute | up | down | tua | lui | dau | full | thoat | show | close | status"
+        return "Dùng: /media next | prev | pause | play | mute | up | down | vol 50 | tua | lui | dau | full | thoat | show | close | status"
     return media(keys[name], 3 if name in {"up", "down"} else 1, key=chat_key(ctx))
 
 
@@ -128,7 +131,30 @@ def _windows_apps() -> list[dict]:
     code, out = pc.powershell("Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress", timeout=40)
     rows = json.loads(out) if code == 0 and out else []
     rows = rows if isinstance(rows, list) else [rows]
-    return [{"name": str(r["Name"]), "id": str(r["AppID"])} for r in rows if r.get("Name") and r.get("AppID")]
+    apps = [{"name": str(r["Name"]), "id": str(r["AppID"])} for r in rows if r.get("Name") and r.get("AppID")]
+    apps = [a for a in apps if not (re.match(r"[A-Za-z]:\\", a["id"]) and os.path.isdir(a["id"]))]      # a shortcut to a folder is no program
+    names = {fold(a["name"]) for a in apps}
+    return apps + [a for a in _desktop_shortcuts() if fold(a["name"]) not in names]
+
+
+_SHORTCUTS = ("$s=New-Object -ComObject WScript.Shell; @('Desktop','CommonDesktopDirectory' | % { Get-ChildItem ([Environment]::GetFolderPath($_)) -Filter *.lnk "
+              "-ErrorAction SilentlyContinue } | % { @{ path=$_.FullName; target=$s.CreateShortcut($_.FullName).TargetPath } }) | ConvertTo-Json -Compress")
+
+
+def _desktop_shortcuts() -> list[dict]:
+    """Programs the user starts from the desktop; many small ones are in no Start menu."""
+    try:
+        code, out = pc.powershell(_SHORTCUTS, timeout=40)
+        rows = json.loads(out) if code == 0 and out else []
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    found = []
+    for row in rows if isinstance(rows, list) else [rows]:
+        path, target = str(row.get("path") or ""), str(row.get("target") or "")
+        if target.casefold().endswith((".exe", ".cmd", ".bat", ".lnk")):
+            name = re.sub(r"(?: - (?:shortcut|lối tắt))$", "", re.split(r"[\\/]", path)[-1][:-4], flags=re.IGNORECASE)
+            found.append({"name": re.sub(r"\.(?:exe|cmd|bat)$", "", name, flags=re.IGNORECASE), "id": target, "path": path})
+    return found
 
 
 def _other_apps() -> list[dict]:
@@ -145,7 +171,7 @@ def _other_apps() -> list[dict]:
 
 
 def installed_apps(refresh: bool = False) -> list[dict]:
-    cache = data_dir() / "apps.json"
+    cache = data_dir() / "programs.json"
     if not refresh:
         try:
             if time.time() - cache.stat().st_mtime < CACHE_SECONDS:
@@ -181,7 +207,7 @@ def match_apps(query: str, apps: list[dict]) -> list[tuple[int, dict]]:
 def launch(app: dict, popen=subprocess.Popen) -> str:
     """'' when the system was asked to start it."""
     if os.name == "nt":
-        argv = ["explorer.exe", f"shell:AppsFolder\\{app['id']}"]
+        argv = ["explorer.exe", app.get("path") or f"shell:AppsFolder\\{app['id']}"]
     elif sys.platform == "darwin":
         argv = ["open", app["id"]]
     else:

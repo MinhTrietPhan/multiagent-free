@@ -1174,6 +1174,7 @@ Các lệnh dưới đây chạy bằng code nên đa số **không tốn reques
 | `/screen` | Chụp màn hình gửi về | 0 |
 | `/look` · "màn hình đang báo lỗi gì" | Nhìn màn hình rồi trả lời. Ảnh màn hình được gửi lên Gemini; tắt bằng `HUB_IMAGES=false` | 1 |
 | `/find` · "gửi tôi file hợp đồng trong Downloads" | Tìm file theo tên rồi gửi (tối đa 49 MB; không bao giờ gửi `.env`, khoá, kho mật khẩu) | 0 |
+| `/docs hợp đồng \| câu hỏi` · "trong thư mục Hợp đồng, cái nào hết hạn năm nay?" | Hỏi trên mọi file PDF, Word, văn bản trong một thư mục (cả thư mục con) | 1 (xem danh sách file: 0) |
 | `/chi` · "cà phê 35k" | Ghi chi tiêu, xem tổng theo nhóm, xuất Excel | 0 |
 | `/note` · "ghi chú: …" | Ghi chú nhanh, tìm lại không cần dấu | 0 |
 | `/brief` · "bản tin sáng" · `/weather` | Thời tiết, việc hôm nay, tin tức, chi tiêu hôm qua. Hằng ngày: `/schedule mỗi sáng 7h /brief` | 0 (`ai`: 1) |
@@ -1184,9 +1185,11 @@ Các lệnh dưới đây chạy bằng code nên đa số **không tốn reques
 | `/say` · `/voice on\|auto\|off` | Đọc thành tiếng; trả lời bằng tin nhắn thoại trong Telegram | 0 |
 | `/auto <việc nhiều bước>` | Lập kế hoạch, bạn duyệt rồi máy tự làm từng bước | 1 + số bước `ai` |
 | `/skill` | Skill của bạn: chạy, lưu từ cuộc trò chuyện, xem, xoá | kế hoạch đã lưu: 0 để lập lại |
+| `/alerts` · "báo tôi khi có thư từ cô Lan" · "tắt báo pin" | Chủ động báo: sắp tới giờ hẹn, thư đang chờ, pin yếu, ổ đĩa sắp đầy | 0 |
+| `/backup` · "sao lưu dữ liệu hub" | Sao lưu và khôi phục dữ liệu hub; tự làm mỗi tuần | 0 |
 | `/video <chủ đề>` | Gọi công cụ làm video **của bạn** ở nền, xong gửi file về | 0 |
 
-Nhắc việc, hẹn giờ, theo dõi trang và `/video` chỉ báo về khi bot Telegram đang chạy hoặc khung chat VS Code đang mở (xem [chạy nền](#chạy-nền-tự-bật-khi-mở-máy)). Các lệnh điều khiển máy tắt bằng `HUB_PC=0`.
+Nhắc việc, hẹn giờ, theo dõi trang, `/alerts`, sao lưu hằng tuần và `/video` chỉ báo về khi bot Telegram đang chạy hoặc khung chat VS Code đang mở (xem [chạy nền](#chạy-nền-tự-bật-khi-mở-máy)). Các lệnh điều khiển máy tắt bằng `HUB_PC=0`.
 
 **Nói tự do cũng được.** Câu nào không khớp sẵn một lệnh thì chat tự chọn lệnh, chạy rồi trả lời theo kết quả thật (thường 1 request; thêm 1 khi cần đọc kết quả hoặc thử cách khác). Các giới hạn là code, model không đổi được ([act.py](src/hub/act.py)):
 
@@ -1196,6 +1199,12 @@ Nhắc việc, hẹn giờ, theo dõi trang và `/video` chỉ báo về khi bot
 - Câu trả lời nói "đã mở" mà chưa chạy lệnh nào thì bị trả lại để làm thật.
 
 **YouTube** phát trong một tab của Chrome bạn đang dùng (Windows), với tài khoản của bạn. Video sau dùng lại đúng tab mà hub đã mở; tab YouTube bạn tự mở thì không bị thay. `HUB_CHROME_PROFILE=<tên hồ sơ>`: luôn mở bằng hồ sơ Chrome đó (ví dụ hồ sơ có cài adblock); trống thì dùng hồ sơ gần nhất. Hub gõ địa chỉ và phím tắt thay bạn, và chỉ gõ khi cửa sổ Chrome đó đang ở trước, nên đừng gõ phím trong vài giây lúc video đang mở. `HUB_YOUTUBE_WINDOW=1`: phát trong một cửa sổ tách riêng, hồ sơ riêng ở `<data dir>/player-profile`.
+
+**`/alerts`.** Mỗi việc báo một lần. Lịch báo trước 30 phút (cần nối lịch), pin khi còn 20% mà chưa cắm sạc, ổ đĩa khi còn dưới 10 GB; đổi bằng `/alerts lịch 15`, `/alerts pin 15`, `/alerts ổ đĩa 20`. Thư chỉ báo khi người gửi hoặc tiêu đề có từ bạn đã chọn (`/alerts thư cô Lan, học phí`), vì báo mọi thư thì quá ồn. Từ 22h đến 7h im lặng, trừ lịch hẹn (`/alerts im 23h-6h`, `/alerts im tắt`), và tối đa 12 tin một ngày.
+
+**`/backup`.** Mỗi tuần hub tự nén ghi chú, chi tiêu, lịch nhắc, lịch chạy, trang đang theo dõi, bộ nhớ, skill và lịch sử chat vào `HUB_BACKUP_DIR`; không tự xoá bản cũ. File nén không có mật khẩu bảo vệ. `.env`, `mcp.json` và hồ sơ trình duyệt không nằm trong bản sao lưu vì chứa khoá và phiên đăng nhập: hãy tự giữ riêng. Để trống `HUB_BACKUP_DIR` thì lưu ở một ổ khác trong máy, thường vẫn là cùng một ổ cứng vật lý, nên hãy chọn thư mục OneDrive, Google Drive hay USB, hoặc thỉnh thoảng gõ `/backup gửi` để lấy file về Telegram. `/backup khôi phục <số>` hỏi lại trước khi ghi đè và tự sao lưu dữ liệu hiện tại trước.
+
+**`/docs`.** Tìm thư mục theo tên trong Desktop, Documents, Downloads… và `HUB_FILE_ROOTS`. Code đọc file, chọn các đoạn liên quan nhất (tối đa `HUB_DOCS_CHARS` ký tự, file nào cũng có phần nếu còn chỗ) rồi gửi lên model sau khi che khoá, email, số điện thoại; **tên riêng, địa chỉ, số tiền trong tài liệu vẫn được gửi**. File không đọc được (bản scan, có mật khẩu) hoặc không đủ chỗ được nêu tên trong câu trả lời. Chữ đã đọc được giữ trong `docs_index.sqlite3` trên máy để lần sau nhanh hơn. Tối đa 200 file mới nhất.
 
 **Cần cài đặt thêm** (trang Cài đặt → Việc hằng ngày trong VS Code, hoặc `.env`; đừng gửi các giá trị này qua chat):
 
@@ -1222,6 +1231,46 @@ Nhắc việc, hẹn giờ, theo dõi trang và `/video` chỉ báo về khi bot
 - Các quy tắc trên là code ([policy.py](src/hub/agents/web/policy.py)), chữ trên trang web không thay đổi được.
 - `/web lưu <tên>` giữ lại việc vừa xong; `/web chạy <tên>` làm lại mà **không tốn request** khi trang chưa đổi, vẫn hỏi trước khi gửi. Đổi thông tin: `/web chạy <tên> | tên bé là Bình`.
 - Trình duyệt dùng hồ sơ riêng ở `<data dir>/web-profile`, không đụng tới Chrome của bạn. Xoá bằng `/web xoá đăng nhập`.
+
+## PC Agent
+
+Dùng một ứng dụng trên máy tính (Windows) thay bạn, ví dụ khi bạn đang cầm điện thoại. Nói tự nhiên cũng được: "vào PMT Studio xem có gì cần tôi làm không".
+
+```text
+/pc pmt studio: liệt kê 5 ý tưởng điểm cao nhất
+/pc pmt studio: tạo video "5 chuyện ma ở rừng", khoảng 20 phút
+/pc bấm Đóng                  làm tiếp trong ứng dụng vừa dùng
+/pc đang canh · /pc thôi canh   việc dài đang chờ để báo bạn
+```
+
+- **Cách hoạt động:** Windows đưa cho hub danh sách nút, ô nhập và chữ của cửa sổ (như trình đọc màn hình), model chọn bước tiếp theo, hub bấm thẳng vào nút. Không chiếm chuột, cửa sổ có thể nằm sau cửa sổ khác. Ứng dụng chưa mở thì hub tự mở. Xong việc, bạn nhận ảnh chụp cửa sổ đó.
+- **Gửi lên model:** chữ và tên nút trong cửa sổ ứng dụng đó, sau khi che khoá, email, số điện thoại. Không gửi ảnh màn hình.
+- **Hỏi trước:** xoá, gửi, đăng, xác nhận, nhấn Enter; với PMT Studio thêm "Bắt đầu" làm video. Câu hỏi nêu những gì đang điền và đang chọn; nếu cửa sổ đổi sau khi bạn đồng ý thì hub không bấm mà xem lại.
+- **Bạn tự làm:** mật khẩu, khoá API, mã xác minh, thanh toán.
+- **Không điều khiển:** trình duyệt (dùng `/web`), cửa sổ dòng lệnh và trình sửa code (dùng `/run`, `/code`), cửa sổ thư mục (dùng `/find`), ứng dụng giữ mật khẩu, ví.
+- **Việc chạy lâu:** hub nhìn cửa sổ mỗi phút (0 request) và nhắn bạn khi xong hoặc có lỗi. Đừng đóng ứng dụng, đừng để máy ngủ.
+- **Giới hạn:** game và ứng dụng tự vẽ giao diện thường không cho đọc nút. Mỗi việc thường 2–6 request, tối đa `HUB_PC_STEPS` (15). Tắt bằng `HUB_PC=0`.
+
+Muốn hướng dẫn riêng cho một ứng dụng khác: thêm mục vào `src/hub/agents/pc/profiles.py`.
+
+## Mỗi dự án một phiên làm việc
+
+Giống Claude Code: chọn thư mục dự án, rồi mọi câu bạn nhắn đều làm trên dự án đó. Mỗi dự án có hội thoại và bộ nhớ riêng; quay lại là làm tiếp chỗ cũ. Dùng ở Telegram và CLI (VS Code: dự án là thư mục đang mở).
+
+```text
+/project                        danh sách dự án (nút bấm); «Chọn thư mục khác» để duyệt ổ đĩa
+/project pmt studio             chuyển sang dự án theo tên, số hoặc đường dẫn
+/project đọc                    đọc dự án một lần và ghi nhớ (1 request)
+/project nhớ <điều cần nhớ>      ghi vào .hub/project_memory.md của dự án · /project nhớ: xem đang nhớ gì
+/new · /sessions                phiên mới trong dự án · mở lại phiên cũ
+/project chung                  về chat chung, không gắn dự án
+```
+
+- Nói tự nhiên cũng được: "chuyển sang dự án agent hub", "đang ở dự án nào", "phiên mới", "thoát dự án".
+- **Không lẫn dự án:** đang ở dự án A mà câu có nhắc tên dự án B thì hub vẫn làm ở A; nói rõ "dự án B" thì hub hỏi làm ở đâu; gõ đường dẫn của B thì chỉ lượt đó làm ở B. Dưới mỗi câu trả lời có dòng `📂 <dự án>`.
+- **Câu hỏi đang chờ** (duyệt patch, chọn cách làm) ở lại phiên của nó; quay lại thì hub hiện lại câu hỏi kèm nút.
+- **Quyền:** chọn một thư mục là cho phép agent đọc, và sửa khi bạn duyệt. Xem hoặc bỏ: `/allow`.
+- **Bộ nhớ:** bản ghi nhớ của `/project đọc` nằm trong `<HUB_DATA_DIR>/project_notes`, không ghi vào dự án. Chat, QA và Code Agent đều dùng nó, cùng `CLAUDE.md` / `AGENTS.md` / `CONTRIBUTING.md` nếu dự án có. Ghi chú chung (`/memory`) vẫn dùng ở mọi dự án.
 
 ## QA / Search / Code: chọn project
 
@@ -1292,7 +1341,7 @@ HUB_PROJECT_SCAN_DEPTH=4
 - **Orchestrator:** chạy các subagent độc lập song song và tổng hợp kết quả.
 - **ModelRouter (LLM Gateway):** preferred model theo agent, pool dự phòng nhiều nhà cung cấp (Gemini, Groq, OpenRouter, Ollama; ảnh và âm thanh chỉ tới model đọc được), che dữ liệu, cache, rate limit, usage ledger và egress log.
 - **Code search:** chỉ mục trong RAM theo từng project, chỉ đọc lại file đã đổi; xem [tìm code theo nghĩa](#qa--search--code-chọn-project).
-- **Checkpoint:** `SqliteSaver` trong `<HUB_DATA_DIR>/checkpoints.sqlite3` (`HUB_CHECKPOINT=sqlite|memory`). Mỗi thread chỉ giữ checkpoint mới nhất sau mỗi lượt; `/reset` xoá checkpoint của thread cũ, lịch sử đọc được vẫn nằm trong MemoryStore.
+- **Checkpoint:** `SqliteSaver` trong `<HUB_DATA_DIR>/checkpoints.sqlite3` (`HUB_CHECKPOINT=sqlite|memory`). Mỗi thread chỉ giữ checkpoint mới nhất sau mỗi lượt; `/reset` xoá checkpoint của thread cũ (giữ dự án đang chọn), lịch sử đọc được vẫn nằm trong MemoryStore.
 - **Progress:** `hub.progress.report()` từ agent và `detail()` từ gateway; CLI hiện spinner, Telegram sửa tin nhắn trạng thái.
 - **MemoryStore:** SQLite conversation history có chỉ mục FTS5 (không dấu; dùng LIKE nếu SQLite không có FTS5), cùng user/project Markdown memory.
 - **SkillRegistry:** nạp `SKILL.md` từ `./skills`, `~/.agent-hub/skills` và `<data dir>/skills` (skill lưu bằng `/skill`).

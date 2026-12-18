@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 from .agents.code.undo import undo_command
-from . import act, cancel, quick
+from . import act, cancel, projects, quick
 from .checkpoint import compact_thread, delete_thread, drop_pending, has_state, pending_interrupt
 from .config import MODEL_POOL
 from .doctor import run_doctor
@@ -399,9 +399,10 @@ def _chat_input(_prompt: str = "") -> str:
     return input(input_prompt("Lựa chọn" if _prompt else "Bạn"))
 
 
-def _turn(app, text: str, config: dict, ask, say, forced: str | None) -> tuple[str, str | None]:
+def _turn(app, text: str, config: dict, ask, say, forced: str | None, project: str | None = None) -> tuple[str, str | None]:
     """One agent turn, answering its questions with ``ask``."""
-    result = invoke_with_progress(app, {'messages': [HumanMessage(text)], 'forced': forced}, config)
+    payload = {'messages': [HumanMessage(text)], 'forced': forced, **({'active_project_root': project} if project else {})}
+    result = invoke_with_progress(app, payload, config)
     while '__interrupt__' in result:
         say(result['__interrupt__'][0].value)
         result = invoke_with_progress(app, Command(resume=ask('')), config)
@@ -476,7 +477,9 @@ def _print_turn_notes():
 
 
 def _current_project(app, config: dict) -> str | None:
-    """Project the graph is working on right now (None before the first project-aware turn)."""
+    """The chosen project of this session, else the one the graph worked on last (None before any)."""
+    if chosen := projects.project_of(MemoryStore(), config["configurable"]["thread_id"]):
+        return chosen
     try:
         return app.get_state(config).values.get("active_project_root")
     except Exception:
@@ -502,6 +505,11 @@ def _new_thread_id(store: MemoryStore):
     thread_id = f"cli-{uuid.uuid4().hex[:12]}"
     _current_thread_file(store).write_text(thread_id, encoding="utf-8")
     return thread_id
+
+
+def _desk(store: MemoryStore) -> projects.Desk:
+    file = _current_thread_file(store)
+    return projects.Desk("cli", store, lambda: file.read_text(encoding="utf-8").strip(), lambda thread: file.write_text(thread, encoding="utf-8"))
 
 
 def _resume_pending_at_start(app, config: dict, store: MemoryStore, thread_id: str) -> None:
@@ -617,8 +625,10 @@ def main():
     print(_paint("─" * min(72, shutil.get_terminal_size((100, 24)).columns), "dim", _color_enabled()))
     remembered = _current_project(app, config) or store.get_active_project(thread_id)
     if remembered and Path(remembered).is_dir():
-        print(_paint(f"📂 Dự án đang chọn: {remembered}  (nhắc tên dự án khác để đổi · /reset để bắt đầu lại)",
+        print(_paint(f"📂 Dự án đang chọn: {remembered}  (/project để đổi · /reset để bắt đầu lại)",
                      "dim", _color_enabled()))
+    elif projects._is_project_dir(Path.cwd()):
+        print(_paint(f"Thư mục này là dự án {projects.label(Path.cwd())}: gõ /project . để làm việc với nó", "dim", _color_enabled()))
     _resume_pending_at_start(app, config, store, thread_id)
     while True:
         try:
@@ -797,18 +807,26 @@ def main():
             record_turn(asked, agent, "cli", source="command")
             continue
         if cmd == "/reset":
+            desk = _desk(store)
+            project = desk.project or ""
+            store.keep_session(thread_id, desk.owner, project)
             delete_thread(app.checkpointer, thread_id)       # readable history stays in MemoryStore
             thread_id = _new_thread_id(store)
+            desk.open(thread_id, project)
             config = {"configurable": {"thread_id": thread_id}}
             restore_pending = True
             print("Đã bắt đầu thread mới. Lịch sử cũ vẫn được lưu trong SQLite.")
             continue
         found = quick.find(text)
         ctx = quick.Context("cli", project=_current_project(app, config) or store.get_active_project(thread_id),
-                            store=store, thread=thread_id)
+                            store=store, thread=thread_id, extra={"desk": _desk(store), "bound": projects.project_of(store, thread_id)})
         if found or (not text.startswith("/") and pending_interrupt(app, config) is None):
             found = found or quick.find(quick.as_command(text, ctx) or "")
             if _quick_turn(found, text, ctx):     # "mở youtube …", "nhắc tôi …": done by code, usually 0 requests
+                if (opened := ctx.extra["desk"].current()) != thread_id:          # /project, /new, /sessions
+                    thread_id, config = opened, {"configurable": {"thread_id": opened}}
+                    restore_pending = not has_state(app, config)
+                    _resume_pending_at_start(app, config, store, thread_id)
                 continue
         forced, body = parse_route(text, names)
         if text.startswith("/") and forced is None:
@@ -839,7 +857,7 @@ def main():
                     reply, agent = act.with_paths(last), result.get("handoff") or result.get("next") or getattr(last, "name", None)
                     restore_pending = False
                 else:
-                    reply, agent = _turn(app, body, config, _chat_input, print, forced)
+                    reply, agent = _turn(app, body, config, _chat_input, print, forced, ctx.extra["bound"])
         except cancel.Stopped:
             drop_pending(app, config)
             _print_turn_notes()

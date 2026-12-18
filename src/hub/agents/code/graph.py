@@ -358,6 +358,8 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         except TypeError:  # factories that take no argument (same convention as the supervisor)
             return factory()
 
+    _PAGE = re.compile(r"trang\s+html|web\s*page|landing\s*page", re.IGNORECASE)
+
     def ask_model(key: str, schema, prompt: str):
         result = make_llm(key).with_structured_output(schema).invoke(prompt)
         return result if isinstance(result, schema) else schema(**(result or {}))
@@ -368,6 +370,12 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         reply = handle_config_command(text)
         if reply is not None:
             return {**RESET, "done": True, "messages": [AIMessage(content=reply, name="code")]}
+        from ... import save_file
+        if save_file.wanted(text) and save_file.last_code(state.get("messages", [])[:-1]) is not None:
+            # "tạo file gaf.html ở desktop với nội dung trên": the code is already written, only the file is missing
+            from ...projects import bound_root
+            saved = save_file.save(text, state.get("messages", [])[:-1], bound_root())
+            return {**RESET, "done": True, "messages": [AIMessage(content=str(saved), name="code")]}
         settings, warnings = load_settings_checked()
         hint_box.start_run()                  # /hint … from now on reaches this run
         cmd, rest = plans.parse_command(text)
@@ -397,6 +405,10 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                 raise InterruptedError("Đã huỷ tạo dự án mới.")
             if answer.isdigit() and 1 <= int(answer) <= len(options):
                 return options[int(answer) - 1][1]
+            from ...schedules import fold
+            named = [path for label, path in options if re.search(rf"\b{re.escape(fold(label))}\b", fold(answer))]
+            if len(named) == 1:                  # "ra desktop đi", "để ở Trietdeptrai"
+                return named[0]
             path = Path(answer).expanduser()
             if answer and path.is_absolute() and path.is_dir():
                 return path.resolve()
@@ -408,8 +420,13 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         try:
             plan_cmd = state.get("plan_cmd", "")
             new = (detect_new_project(state["request"], discover_projects()) if plan_cmd in {"", "new"} else None)
+            if new is not None and plan_cmd != "new" and _PAGE.search(state["request"]):
+                from ...projects import bound_root
+                if bound_root():
+                    new = None                # "tạo trang html …" inside a project session: a page of that project
             if new is not None:
-                parent = new.parent or ask_location(new)
+                # one page needs no project folder of its own to choose: the Desktop (shown in the diff before writing)
+                parent = new.parent or (desktop_dir() if _PAGE.search(state["request"]) else ask_location(new))
                 target = unique_target(parent, new.name)
                 check_new_root(target)
                 return {"project_root": str(target), "new_project": True, "kind": "new_project", "recipes": []}

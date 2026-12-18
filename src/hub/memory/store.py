@@ -34,6 +34,7 @@ class MemoryStore:
         with self._connect() as db:
             db.execute("CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, thread_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, agent TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)")
             db.execute("CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, id)")
+            db.execute("CREATE TABLE IF NOT EXISTS project_sessions (thread_id TEXT PRIMARY KEY, owner TEXT NOT NULL, project TEXT NOT NULL, opened INTEGER NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS thread_state (thread_id TEXT PRIMARY KEY, active_project_root TEXT, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
         self.fts = self._init_fts()
 
@@ -59,7 +60,7 @@ class MemoryStore:
             return False
 
     def search_history(self, query: str, limit: int = 5, thread_id: str | None = None,
-                       exclude_thread: str | None = None) -> list[dict]:
+                       exclude_thread: str | None = None, threads: list[str] | None = None) -> list[dict]:
         """Past messages that best match ``query`` (newest first among equal matches)."""
         words = [w for w in re.findall(r"\w+", query or "") if len(w) >= 2][:12]
         if not words:
@@ -71,6 +72,9 @@ class MemoryStore:
         if exclude_thread:
             where.append("m.thread_id != ?")
             params.append(exclude_thread)
+        if threads is not None:                  # only these conversations (a project's own)
+            where.append(f"m.thread_id IN ({','.join('?' * len(threads[:500]))})")
+            params.extend(threads[:500])
         if self.fts:
             match = " OR ".join('"' + w.replace('"', "") + '"' for w in words)
             sql = ("SELECT m.id, m.thread_id, m.role, m.content, m.agent, m.created_at "
@@ -115,6 +119,40 @@ class MemoryStore:
                 "SELECT active_project_root FROM thread_state WHERE thread_id=?", (thread_id,)
             ).fetchone()
         return row[0] if row and row[0] else None
+
+    # ------------------------------------------------------------------ sessions of projects (hub.projects)
+    def keep_session(self, thread_id: str, owner: str, project: str) -> None:
+        """Remember whose conversation this is and its project ("" = general chat); it is the last one opened now."""
+        with self._connect() as db:
+            newest = db.execute("SELECT COALESCE(MAX(opened), 0) + 1 FROM project_sessions").fetchone()[0]
+            db.execute("INSERT INTO project_sessions(thread_id, owner, project, opened) VALUES (?, ?, ?, ?) "
+                       "ON CONFLICT(thread_id) DO UPDATE SET project=excluded.project, opened=excluded.opened",
+                       (thread_id, owner, project, newest))
+
+    def session_project(self, thread_id: str) -> str:
+        with self._connect() as db:
+            row = db.execute("SELECT project FROM project_sessions WHERE thread_id=?", (thread_id,)).fetchone()
+        return row[0] if row else ""
+
+    def sessions(self, owner: str, project: str) -> list[dict]:
+        """Last opened first: {thread_id, title (first question), turns, last}."""
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT s.thread_id, (SELECT content FROM messages m WHERE m.thread_id=s.thread_id AND role='user' "
+                "ORDER BY content LIKE '/project %', id LIMIT 1), "
+                "(SELECT COUNT(*) FROM messages m WHERE m.thread_id=s.thread_id AND role='user'), "
+                "(SELECT MAX(created_at) FROM messages m WHERE m.thread_id=s.thread_id) "
+                "FROM project_sessions s WHERE owner=? AND project=? ORDER BY opened DESC", (owner, project)).fetchall()
+        return [{"thread_id": r[0], "title": " ".join((r[1] or "").split())[:60], "turns": r[2], "last": r[3]} for r in rows]
+
+    def recent_projects(self, owner: str) -> list[str]:
+        with self._connect() as db:
+            return [r[0] for r in db.execute("SELECT project FROM project_sessions WHERE owner=? AND project != '' "
+                                             "GROUP BY project ORDER BY MAX(opened) DESC", (owner,)).fetchall()]
+
+    def project_threads(self, project: str) -> list[str]:
+        with self._connect() as db:
+            return [r[0] for r in db.execute("SELECT thread_id FROM project_sessions WHERE project=? ORDER BY opened DESC", (project,)).fetchall()]
 
     def save_turn(self, thread_id: str, user_text: str, assistant_text: str, agent: str | None = None):
         with self._connect() as db:
@@ -181,13 +219,13 @@ def _excerpt(content: str, terms: set[str], width: int) -> str:
 
 
 def recall_text(store: "MemoryStore", query: str, budget: int = 1200, limit: int = 4,
-                exclude_thread: str | None = None) -> str:
+                exclude_thread: str | None = None, threads: list[str] | None = None) -> str:
     """Compact '[date] role: excerpt' lines for the past turns that match ``query``."""
     query = (query or "").casefold()
     for marker in _RECALL_MARKERS:          # "hôm trước" says *when*, not *what*: do not search for it
         query = query.replace(marker, " ")
     query = " ".join(w for w in re.findall(r"\w+", query) if w not in _RECALL_STOP)
-    hits = store.search_history(query, limit=limit, exclude_thread=exclude_thread)
+    hits = store.search_history(query, limit=limit, exclude_thread=exclude_thread, threads=threads)
     if not hits:
         return ""
     terms = {w.casefold() for w in re.findall(r"\w+", query or "") if len(w) >= 3}

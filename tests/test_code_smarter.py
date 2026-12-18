@@ -180,7 +180,7 @@ def test_thinking_budget_defaults_and_overrides(monkeypatch):
     for key in ("HUB_THINKING", "HUB_THINKING_CODE", "HUB_THINKING_SUPERVISOR"):
         monkeypatch.delenv(key, raising=False)
     assert thinking_budget("code") == 4096 and thinking_budget("code_strong") == 8192
-    assert thinking_budget("supervisor") is None and thinking_budget("context") is None
+    assert thinking_budget("supervisor") == 0 and thinking_budget("context") == 512
     monkeypatch.setenv("HUB_THINKING_CODE", "-1")
     assert thinking_budget("code") == -1
     monkeypatch.setenv("HUB_THINKING", "false")
@@ -190,7 +190,7 @@ def test_thinking_budget_defaults_and_overrides(monkeypatch):
 def test_strong_pool_puts_non_lite_first(monkeypatch):
     built = []
 
-    def fake_models(pool, thinking_budget=None, max_output_tokens=None):
+    def fake_models(pool, thinking_budget=None, max_output_tokens=None, timeout=None):
         built.append((list(pool), thinking_budget))
         return [SimpleNamespace(model=m) for m in pool]
     monkeypatch.setattr("hub.model_router.get_llm_models", fake_models)

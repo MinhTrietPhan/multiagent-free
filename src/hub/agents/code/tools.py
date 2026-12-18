@@ -232,6 +232,14 @@ def project_rules(root: Path, cap: int = 3000) -> str:
     return ""
 
 
+def _remembered(root: Path, request: str) -> str:
+    """What the user asked to remember about this project and what the hub learned by reading it."""
+    from ...memory.store import MemoryStore, relevant_memory
+    from ...projects import note
+    text = "\n".join(filter(None, (relevant_memory(MemoryStore.read_project_memory(root), request, 1200), note(root))))
+    return f"<project_memory>\n{text}\n</project_memory>" if text else ""
+
+
 def project_map(root: Path, cap: int) -> str:
     """Repo map: signature skeleton of every Python file (cheap overview, like an index of the project)."""
     root = Path(root).resolve()
@@ -315,6 +323,10 @@ def build_context(root: Path, request: str, touched: list[str], max_chars: int,
     if rules:
         head.append(rules)
         used += len(rules)
+
+    if not slim and (memory := _remembered(root, request)):
+        head.append(memory)
+        used += len(memory)
 
     reserve_tree = 0 if slim else min(2500, max_chars // 6)
     reserve_map = 0 if slim else min(6000, max_chars // 4)
