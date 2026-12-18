@@ -107,7 +107,10 @@ def create(now: datetime | None = None, where: Path | None = None, label: str = 
         _read(partial)                                              # a copy that cannot be read back is not a copy
         partial.replace(target)
     except (OSError, sqlite3.Error, zipfile.BadZipFile) as exc:
-        partial.unlink(missing_ok=True)
+        try:
+            partial.unlink(missing_ok=True)
+        except OSError:                     # Linux: "not a directory" when the backup folder is a file
+            pass
         raise BackupError(f"không ghi được vào {where} ({type(exc).__name__})") from exc
     return target
 
