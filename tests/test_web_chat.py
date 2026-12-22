@@ -148,6 +148,16 @@ def test_projects_are_chosen_from_folders(desk, tmp_path):
             desk.session.choose(bad)
 
 
+def test_a_whole_drive_is_refused_even_when_it_holds_one_project(desk, monkeypatch):
+    from hub import projects
+    drive, allowed = desk.project.parent, []
+    monkeypatch.setattr(projects, "too_broad", lambda p: "quá rộng" if p == drive.resolve() else "")
+    monkeypatch.setattr(projects, "add_workspace_root", allowed.append)
+    with pytest.raises(ValueError, match="quá rộng"):
+        desk.session.choose(str(drive))
+    assert not allowed and projects.settle(desk.project.resolve()) == (desk.project.resolve(), [])
+
+
 def test_uploads_keep_apart_and_only_they_can_be_attached(desk, tmp_path):
     first, second = (desk.session.save_upload("../../ghi chú.txt", b"x") for _ in "ab")
     assert first["path"] != second["path"] and Path(first["path"]).parent == desk.session.uploads()

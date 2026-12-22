@@ -162,7 +162,7 @@ def is_project(folder: Path) -> bool:
 
 def settle(folder: Path) -> tuple[Path, list[Path]]:
     """(the project of a chosen folder, the projects inside when it holds several): "PMT Studio" holds one, its "app"."""
-    if _is_project_dir(folder):
+    if _is_project_dir(folder) or too_broad(folder):        # a whole drive: never "the one project in it", the user did not name that
         return folder, []
     inside = [p for p in subfolders(folder) if _is_project_dir(p)]
     return (inside[0], []) if len(inside) == 1 else (folder, inside)
