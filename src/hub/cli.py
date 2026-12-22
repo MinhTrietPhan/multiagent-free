@@ -601,6 +601,301 @@ def offer_memory(body: str, store: MemoryStore, root: str | None, ask=input, say
     say(decide(item["id"], answer in {"c", "co", "có", "y", "yes", "luu", "lưu"}, store))
 
 
+class Repl:
+    """The conversation in the terminal: the thread that is open, and what one line of the user does."""
+
+    def __init__(self, app, store: MemoryStore):
+        self.app, self.store, self.names = app, store, [a.name for a in AGENTS]
+        thread_file = _current_thread_file(store)
+        thread = thread_file.read_text(encoding="utf-8").strip() if thread_file.exists() else ""
+        self.open_thread(thread or _new_thread_id(store))
+        self.commands = {
+            "/help": self.show_help, "/agents": self.show_help, "/skills": self.show_skills, "/tools": self.show_tools,
+            "/tool": self.run_tool, "/remember": self.remember, "/doctor": self.doctor, "/review": self.ask_directly,
+            "/doc": self.ask_directly, "/reset": self.reset, "/history": self.show_history, "/pin": self.pin,
+        }
+
+    def open_thread(self, thread_id: str) -> None:
+        self.thread_id, self.config = thread_id, {"configurable": {"thread_id": thread_id}}
+        # With the durable checkpointer the thread is still there: replaying SQLite history would duplicate it.
+        self.restore_pending = not has_state(self.app, self.config)
+
+    def root(self) -> str | None:
+        return _current_project(self.app, self.config) or self.store.get_active_project(self.thread_id)
+
+    def welcome(self) -> None:
+        print("Agent Hub · /help để xem lệnh · exit để thoát")
+        print(_paint("─" * min(72, shutil.get_terminal_size((100, 24)).columns), "dim", _color_enabled()))
+        remembered = self.root()
+        if remembered and Path(remembered).is_dir():
+            print(_paint(f"📂 Dự án đang chọn: {remembered}  (/project để đổi · /reset để bắt đầu lại)",
+                         "dim", _color_enabled()))
+        elif projects._is_project_dir(Path.cwd()):
+            print(_paint(f"Thư mục này là dự án {projects.label(Path.cwd())}: gõ /project . để làm việc với nó", "dim", _color_enabled()))
+        _resume_pending_at_start(self.app, self.config, self.store, self.thread_id)
+
+    def run(self) -> None:
+        self.welcome()
+        while True:
+            try:
+                text = read_message(input_prompt()).strip()
+            except (EOFError, KeyboardInterrupt):
+                break
+            if text.lower() in {"exit", "quit"}:
+                break
+            text = self.read_images(text) if text else ""
+            if text:
+                self.handle(text)
+
+    def read_images(self, text: str) -> str:
+        """The message with what its pictures say; "" when it is answered already."""
+        try:
+            text, image_paths = take_images(text, self.names)
+            if not image_paths:
+                return text
+            print(_paint(f"  🖼 {', '.join(p.name for p in image_paths)} · {PRIVACY_NOTE}", "dim", _color_enabled()))
+            TRACKER.begin_turn()
+            answer, routed = image_turn(text, image_paths, self.names)
+            if answer is None:
+                print(_paint("  ↳ Đã đọc nội dung ảnh, chuyển cho agent", "dim", _color_enabled()))
+                return routed
+            _print_turn_notes()
+            print_agent_reply("vision", answer, model=" → ".join(TRACKER.turn_models) or None)
+            self.store.save_turn(self.thread_id, f"[ảnh {', '.join(p.name for p in image_paths)}] {text}", answer, "vision")
+            record_turn(text, "vision", "cli", source="command")
+        except cancel.Stopped:
+            print(cancel.stopped_text())
+        except ImageError as exc:
+            print(_paint(f"Ảnh: {exc}", "yellow", _color_enabled()))
+        except Exception as exc:
+            _print_turn_notes()
+            print(_paint(f"\nLỖI · đọc ảnh: {type(exc).__name__}: {exc}", "red", _color_enabled(), bold=True))
+        return ""
+
+    def handle(self, text: str) -> None:
+        cmd = text.split()[0].lower()
+        arg = text[len(cmd):].strip()
+        if cmd in self.commands:
+            self.commands[cmd](cmd, arg)
+        elif (reply := self.short_command(cmd, arg)) is not None:
+            print(reply)
+        elif not self.by_code(text):
+            self.ask_agents(text, cmd)
+
+    # ---- commands ----------------------------------------------------------------------------
+    def short_command(self, cmd: str, arg: str) -> str | None:
+        """Commands whose answer is one text."""
+        if cmd == "/models":
+            return models_report()
+        if cmd == "/usage":
+            return usage_report(arg)
+        if cmd == "/privacy":
+            return privacy_report()
+        if cmd == "/allow":
+            from .workspace import allow_command
+            return allow_command(arg)
+        if cmd == "/hint":
+            from .agents.code.hints import add_hint
+            return add_hint(arg)
+        if cmd == "/recall":
+            return recall_report(self.store, arg)
+        if cmd == "/memory":
+            from .memory.about import memory_command
+            return memory_command(arg, quick.Context("cli", store=self.store))
+        if cmd == "/open":
+            from .opener import open_command
+            return _text_or_stopped(open_command, arg)
+        if cmd == "/compress":
+            from .compress import compress_thread
+            TRACKER.begin_turn()
+            return _text_or_stopped(compress_thread, self.app, self.config, arg)
+        if cmd == "/model":
+            from .model_choice import model_command
+            return model_command(arg)
+        if cmd == "/schedule":
+            from .schedules import schedule_reply
+            return schedule_reply(arg)
+        if cmd == "/undo":
+            return undo_command(arg, self.root())
+        return None
+
+    def show_help(self, cmd: str, _arg: str) -> None:
+        print(help_text())
+        if cmd == "/agents":
+            for agent in AGENTS:
+                print(f"  {agent.name}: {agent.description}")
+
+    def pin(self, _cmd: str, arg: str) -> None:             # asks for the digits here: not under the progress line
+        from .guard import pin_command
+        print(pin_command(arg, quick.Context("cli")))
+
+    def show_skills(self, _cmd: str, _arg: str) -> None:
+        skills = SkillRegistry().load_all()
+        print("Skills:" if skills else "Chưa có skill. Tạo skills/<tên>/SKILL.md hoặc ~/.agent-hub/skills/<tên>/SKILL.md")
+        for skill in skills:
+            print(f"  {skill.name}: {skill.description}")
+
+    def show_tools(self, _cmd: str, _arg: str) -> None:
+        for tool in register_builtin_tools().list():
+            print(f"  {tool.name} [{tool.source}]{' [confirmation required]' if tool.requires_confirmation else ''}: {tool.description}")
+
+    def run_tool(self, _cmd: str, arg: str) -> None:
+        import json
+        name, _, rest = arg.partition(" ")
+        if not name:
+            print("Cách dùng: /tool <name> <JSON arguments>")
+            return
+        try:
+            arguments = json.loads(rest) if rest else {}
+            tool = register_builtin_tools().get(name)
+            confirmed = False
+            if tool.requires_confirmation:
+                confirmed = input(f"Tool '{name}' yêu cầu xác nhận. Thực thi? [y/N] ").strip().lower() == "y"
+                if not confirmed:
+                    print("Đã hủy tool call.")
+                    return
+            print(register_builtin_tools().execute(name, confirmed=confirmed, **arguments))
+        except Exception as exc:
+            print(f"Tool error: {type(exc).__name__}: {exc}")
+
+    def show_history(self, _cmd: str, _arg: str) -> None:
+        for item in self.store.load_history(self.thread_id, limit=20):
+            print(f"{item['role']}: {item['content'][:300]}")
+
+    def remember(self, _cmd: str, note: str) -> None:
+        if not note:
+            print("Cách dùng: /remember <ghi chú> — lưu vào .hub/project_memory.md của project đang làm việc.")
+            return
+        root = self.root()
+        if not root or not Path(root).is_dir():
+            print("Chưa có project đang làm việc. Hỏi /qa hoặc /code một câu trước rồi dùng lại /remember.")
+            return
+        print(f"Đã lưu vào {MemoryStore.append_project_memory(root, note)}")
+
+    def doctor(self, _cmd: str, arg: str) -> None:
+        if "ping" not in arg.lower().split():
+            print(run_doctor())
+            return
+        TRACKER.begin_turn()
+        report = _text_or_stopped(run_doctor, ping=True)
+        _print_turn_notes()
+        print(report)
+
+    def ask_directly(self, cmd: str, arg: str) -> None:
+        """/review and /doc: one agent function, outside the graph."""
+        if cmd == "/doc":
+            doc_path, question = parse_doc_args(arg)
+            if not doc_path:
+                print(DOC_USAGE)
+                return
+            agent, asked = "docs", f"[tài liệu {Path(doc_path).name}] {question or 'tóm tắt'}"
+            work = lambda: ask_file(doc_path, question)  # noqa: E731
+        else:
+            root = self.root()
+            agent, asked = "review", f"{cmd} {arg}".strip()
+            work = lambda: run_review(arg, root)  # noqa: E731
+        TRACKER.begin_turn()
+        try:
+            reply = call_with_progress(work)
+        except cancel.Stopped:
+            print(cancel.stopped_text())
+            return
+        except Exception as exc:
+            self.failed(f"{type(exc).__name__}: {exc}")
+            return
+        _print_turn_notes()
+        print_agent_reply(agent, reply, model=" → ".join(TRACKER.turn_models) or None)
+        self.store.save_turn(self.thread_id, asked, reply, agent)
+        record_turn(asked, agent, "cli", source="command")
+
+    def reset(self, _cmd: str, _arg: str) -> None:
+        desk = _desk(self.store)
+        project = desk.project or ""
+        self.store.keep_session(self.thread_id, desk.owner, project)
+        delete_thread(self.app.checkpointer, self.thread_id)       # readable history stays in MemoryStore
+        self.open_thread(_new_thread_id(self.store))
+        desk.open(self.thread_id, project)
+        self.restore_pending = True
+        print("Đã bắt đầu thread mới. Lịch sử cũ vẫn được lưu trong SQLite.")
+
+    # ---- a message -----------------------------------------------------------------------------
+    def context(self) -> quick.Context:
+        return quick.Context("cli", project=self.root(), store=self.store, thread=self.thread_id,
+                             extra={"desk": _desk(self.store), "bound": projects.project_of(self.store, self.thread_id)})
+
+    def by_code(self, text: str) -> bool:
+        """"mở youtube …", "nhắc tôi …": done by code, usually 0 requests."""
+        ctx, found = self.context(), quick.find(text)
+        if not found and (text.startswith("/") or pending_interrupt(self.app, self.config) is not None):
+            return False
+        if not _quick_turn(found or quick.find(quick.as_command(text, ctx) or ""), text, ctx):
+            return False
+        if (opened := ctx.extra["desk"].current()) != self.thread_id:          # /project, /new, /sessions
+            self.open_thread(opened)
+            _resume_pending_at_start(self.app, self.config, self.store, self.thread_id)
+        return True
+
+    def ask_agents(self, text: str, cmd: str) -> None:
+        forced, body = parse_route(text, self.names)
+        if text.startswith("/") and forced is None:
+            print(f'Không có lệnh/agent "{cmd}". Gõ /help.')
+            return
+        if forced and not body:
+            from .registry import default_request
+            body = default_request(forced)
+        if forced and not body:
+            print(f"Thêm nội dung sau /{forced}. Ví dụ: /{forced} ...")
+            return
+        TRACKER.begin_turn()
+        ctx = self.context()
+        try:
+            with act.acting(ctx):
+                if self.restore_pending:
+                    reply, agent = self.first_turn(body, forced)
+                else:
+                    reply, agent = _turn(self.app, body, self.config, _chat_input, print, forced, ctx.extra["bound"])
+        except cancel.Stopped:
+            drop_pending(self.app, self.config)
+            _print_turn_notes()
+            print(cancel.stopped_text())
+            return
+        except RuntimeError as exc:
+            self.failed(str(exc))
+            print(_paint("Gõ /models để xem trạng thái model.", "dim", _color_enabled()))
+            return
+        except Exception as exc:
+            self.failed(f"{type(exc).__name__}: {exc}")
+            return
+        _print_turn_notes()
+        print_agent_reply(forced or agent or "hub", reply, model=" → ".join(TRACKER.turn_models) or None)
+        self.store.save_turn(self.thread_id, body, reply, agent or forced)
+        record_turn(body, agent or forced, "cli")
+        if project_root := _current_project(self.app, self.config):
+            self.store.set_active_project(self.thread_id, project_root)
+        compact_thread(self.app.checkpointer, self.thread_id)
+        offer_memory(body, self.store, project_root or self.store.get_active_project(self.thread_id))
+
+    def first_turn(self, body: str, forced: str | None) -> tuple[str, str | None]:
+        """The thread has no checkpoint: it starts with the history kept in SQLite."""
+        seed = {"messages": _restore_messages(self.store, self.thread_id) + [HumanMessage(body)], "forced": forced}
+        saved_root = self.store.get_active_project(self.thread_id)
+        if saved_root and Path(saved_root).is_dir():
+            seed["active_project_root"] = saved_root
+        result = invoke_with_progress(self.app, seed, self.config)
+        while "__interrupt__" in result:
+            print(_paint("\nCẦN BẠN CHỌN", "yellow", _color_enabled(), bold=True))
+            print(str(result["__interrupt__"][0].value))
+            answer = input(input_prompt("Lựa chọn"))
+            result = invoke_with_progress(self.app, Command(resume=answer), self.config)
+        self.restore_pending = False
+        last = result["messages"][-1]
+        return act.with_paths(last), result.get("handoff") or result.get("next") or getattr(last, "name", None)
+
+    def failed(self, why: str) -> None:
+        _print_turn_notes()
+        print(_paint(f"\nLỖI · {why}", "red", _color_enabled(), bold=True))
+
+
 def main():
     if sys.argv[1:2] == ["update"]:       # `hub update [--check]`: no hub, no LLM, just git/pip/npm
         from .updater import main as update_main
@@ -612,8 +907,6 @@ def main():
         from .guard import main as pin_main
         raise SystemExit(pin_main(sys.argv[2:]))
     app = build_hub()
-    names = [a.name for a in AGENTS]
-    store = MemoryStore()
     registry = register_builtin_tools()
     if has_mcp_servers():
         import asyncio
@@ -621,275 +914,7 @@ def main():
             asyncio.run(load_mcp_tools(registry))
         except Exception as exc:
             print(f"MCP warning: {type(exc).__name__}: {exc}")
-    thread_file = _current_thread_file(store)
-    thread_id = thread_file.read_text(encoding="utf-8").strip() if thread_file.exists() else ""
-    if not thread_id:
-        thread_id = _new_thread_id(store)
-    config = {"configurable": {"thread_id": thread_id}}
-    # With the durable checkpointer the thread is still there: replaying SQLite history would duplicate it.
-    restore_pending = not has_state(app, config)
-    print("Agent Hub · /help để xem lệnh · exit để thoát")
-    print(_paint("─" * min(72, shutil.get_terminal_size((100, 24)).columns), "dim", _color_enabled()))
-    remembered = _current_project(app, config) or store.get_active_project(thread_id)
-    if remembered and Path(remembered).is_dir():
-        print(_paint(f"📂 Dự án đang chọn: {remembered}  (/project để đổi · /reset để bắt đầu lại)",
-                     "dim", _color_enabled()))
-    elif projects._is_project_dir(Path.cwd()):
-        print(_paint(f"Thư mục này là dự án {projects.label(Path.cwd())}: gõ /project . để làm việc với nó", "dim", _color_enabled()))
-    _resume_pending_at_start(app, config, store, thread_id)
-    while True:
-        try:
-            text = read_message(input_prompt()).strip()
-        except (EOFError, KeyboardInterrupt):
-            break
-        if not text:
-            continue
-        if text.lower() in {"exit", "quit"}:
-            break
-        try:
-            text, image_paths = take_images(text, names)
-            if image_paths:
-                print(_paint(f"  🖼 {', '.join(p.name for p in image_paths)} · {PRIVACY_NOTE}", "dim", _color_enabled()))
-                TRACKER.begin_turn()
-                answer, routed = image_turn(text, image_paths, names)
-                if answer is not None:
-                    _print_turn_notes()
-                    print_agent_reply("vision", answer, model=" → ".join(TRACKER.turn_models) or None)
-                    store.save_turn(thread_id, f"[ảnh {', '.join(p.name for p in image_paths)}] {text}", answer, "vision")
-                    record_turn(text, "vision", "cli", source="command")
-                    continue
-                print(_paint("  ↳ Đã đọc nội dung ảnh, chuyển cho agent", "dim", _color_enabled()))
-                text = routed
-        except cancel.Stopped:
-            print(cancel.stopped_text())
-            continue
-        except ImageError as exc:
-            print(_paint(f"Ảnh: {exc}", "yellow", _color_enabled()))
-            continue
-        except Exception as exc:
-            _print_turn_notes()
-            print(_paint(f"\nLỖI · đọc ảnh: {type(exc).__name__}: {exc}", "red", _color_enabled(), bold=True))
-            continue
-        if not text:
-            continue
-        cmd = text.split()[0].lower()
-        if cmd in {"/help", "/agents"}:
-            print(help_text())
-            if cmd == "/agents":
-                for agent in AGENTS:
-                    print(f"  {agent.name}: {agent.description}")
-            continue
-        if cmd == "/models":
-            print(models_report())
-            continue
-        if cmd == "/usage":
-            print(usage_report(text[len(cmd):].strip()))
-            continue
-        if cmd == "/privacy":
-            print(privacy_report())
-            continue
-        if cmd == "/allow":
-            from .workspace import allow_command
-            print(allow_command(text[len(cmd):].strip()))
-            continue
-        if cmd == "/pin":                         # asks for the digits here: not under the progress line
-            from .guard import pin_command
-            print(pin_command(text[len(cmd):].strip(), quick.Context("cli")))
-            continue
-        if cmd == "/hint":
-            from .agents.code.hints import add_hint
-            print(add_hint(text[len(cmd):].strip()))
-            continue
-        if cmd == "/skills":
-            skills = SkillRegistry().load_all()
-            print("Skills:" if skills else "Chưa có skill. Tạo skills/<tên>/SKILL.md hoặc ~/.agent-hub/skills/<tên>/SKILL.md")
-            for skill in skills:
-                print(f"  {skill.name}: {skill.description}")
-            continue
-        if cmd == "/tools":
-            for tool in register_builtin_tools().list():
-                print(f"  {tool.name} [{tool.source}]{' [confirmation required]' if tool.requires_confirmation else ''}: {tool.description}")
-            continue
-        if cmd == "/tool":
-            import json
-            parts = text.split(" ", 2)
-            if len(parts) < 2:
-                print("Cách dùng: /tool <name> <JSON arguments>")
-                continue
-            tool_name = parts[1]
-            try:
-                arguments = json.loads(parts[2]) if len(parts) > 2 else {}
-                tool = register_builtin_tools().get(tool_name)
-                confirmed = False
-                if tool.requires_confirmation:
-                    confirmed = input(f"Tool '{tool_name}' yêu cầu xác nhận. Thực thi? [y/N] ").strip().lower() == "y"
-                    if not confirmed:
-                        print("Đã hủy tool call.")
-                        continue
-                result = register_builtin_tools().execute(tool_name, confirmed=confirmed, **arguments)
-                print(result)
-            except Exception as exc:
-                print(f"Tool error: {type(exc).__name__}: {exc}")
-            continue
-        if cmd == "/history":
-            for item in store.load_history(thread_id, limit=20):
-                print(f"{item['role']}: {item['content'][:300]}")
-            continue
-        if cmd == "/recall":
-            print(recall_report(store, text[len("/recall"):]))
-            continue
-        if cmd == "/memory":
-            from .memory.about import memory_command
-            print(memory_command(text[len(cmd):], quick.Context("cli", store=store)))
-            continue
-        if cmd == "/open":
-            from .opener import open_command
-            arg = text[len(cmd):].strip()
-            print(_text_or_stopped(open_command, arg))
-            continue
-        if cmd == "/compress":
-            from .compress import compress_thread
-            TRACKER.begin_turn()
-            print(_text_or_stopped(compress_thread, app, config, text[len("/compress"):].strip()))
-            continue
-        if cmd == "/model":
-            from .model_choice import model_command
-            print(model_command(text[len("/model"):].strip()))
-            continue
-        if cmd == "/schedule":
-            from .schedules import schedule_reply
-            print(schedule_reply(text[len("/schedule"):].strip()))
-            continue
-        if cmd == "/remember":
-            note = text[len("/remember"):].strip()
-            if not note:
-                print("Cách dùng: /remember <ghi chú> — lưu vào .hub/project_memory.md của project đang làm việc.")
-                continue
-            root = _current_project(app, config) or store.get_active_project(thread_id)
-            if not root or not Path(root).is_dir():
-                print("Chưa có project đang làm việc. Hỏi /qa hoặc /code một câu trước rồi dùng lại /remember.")
-                continue
-            path = MemoryStore.append_project_memory(root, note)
-            print(f"Đã lưu vào {path}")
-            continue
-        if cmd == "/undo":
-            root = _current_project(app, config) or store.get_active_project(thread_id)
-            print(undo_command(text[len("/undo"):].strip(), root))
-            continue
-        if cmd == "/doctor":
-            if "ping" in text.lower().split()[1:]:
-                TRACKER.begin_turn()
-                report_text = _text_or_stopped(run_doctor, ping=True)
-                _print_turn_notes()
-            else:
-                report_text = run_doctor()
-            print(report_text)
-            continue
-        if cmd in {"/review", "/doc"}:
-            arg = text[len(cmd):].strip()
-            if cmd == "/doc":
-                doc_path, question = parse_doc_args(arg)
-                if not doc_path:
-                    print(DOC_USAGE)
-                    continue
-                agent, asked = "docs", f"[tài liệu {Path(doc_path).name}] {question or 'tóm tắt'}"
-                work = lambda: ask_file(doc_path, question)  # noqa: E731
-            else:
-                root = _current_project(app, config) or store.get_active_project(thread_id)
-                agent, asked = "review", text
-                work = lambda: run_review(arg, root)  # noqa: E731
-            TRACKER.begin_turn()
-            try:
-                reply = call_with_progress(work)
-            except cancel.Stopped:
-                print(cancel.stopped_text())
-                continue
-            except Exception as exc:
-                _print_turn_notes()
-                print(_paint(f"\nLỖI · {type(exc).__name__}: {exc}", "red", _color_enabled(), bold=True))
-                continue
-            _print_turn_notes()
-            print_agent_reply(agent, reply, model=" → ".join(TRACKER.turn_models) or None)
-            store.save_turn(thread_id, asked, reply, agent)
-            record_turn(asked, agent, "cli", source="command")
-            continue
-        if cmd == "/reset":
-            desk = _desk(store)
-            project = desk.project or ""
-            store.keep_session(thread_id, desk.owner, project)
-            delete_thread(app.checkpointer, thread_id)       # readable history stays in MemoryStore
-            thread_id = _new_thread_id(store)
-            desk.open(thread_id, project)
-            config = {"configurable": {"thread_id": thread_id}}
-            restore_pending = True
-            print("Đã bắt đầu thread mới. Lịch sử cũ vẫn được lưu trong SQLite.")
-            continue
-        found = quick.find(text)
-        ctx = quick.Context("cli", project=_current_project(app, config) or store.get_active_project(thread_id),
-                            store=store, thread=thread_id, extra={"desk": _desk(store), "bound": projects.project_of(store, thread_id)})
-        if found or (not text.startswith("/") and pending_interrupt(app, config) is None):
-            found = found or quick.find(quick.as_command(text, ctx) or "")
-            if _quick_turn(found, text, ctx):     # "mở youtube …", "nhắc tôi …": done by code, usually 0 requests
-                if (opened := ctx.extra["desk"].current()) != thread_id:          # /project, /new, /sessions
-                    thread_id, config = opened, {"configurable": {"thread_id": opened}}
-                    restore_pending = not has_state(app, config)
-                    _resume_pending_at_start(app, config, store, thread_id)
-                continue
-        forced, body = parse_route(text, names)
-        if text.startswith("/") and forced is None:
-            print(f'Không có lệnh/agent "{cmd}". Gõ /help.')
-            continue
-        if forced and not body:
-            from .registry import default_request
-            body = default_request(forced)
-        if forced and not body:
-            print(f"Thêm nội dung sau /{forced}. Ví dụ: /{forced} ...")
-            continue
-        TRACKER.begin_turn()
-        try:
-            with act.acting(ctx):
-                if restore_pending:
-                    history = _restore_messages(store, thread_id)
-                    seed = {"messages": history + [HumanMessage(body)], "forced": forced}
-                    saved_root = store.get_active_project(thread_id)
-                    if saved_root and Path(saved_root).is_dir():
-                        seed["active_project_root"] = saved_root
-                    result = invoke_with_progress(app, seed, config)
-                    while "__interrupt__" in result:
-                        print(_paint("\nCẦN BẠN CHỌN", "yellow", _color_enabled(), bold=True))
-                        print(str(result["__interrupt__"][0].value))
-                        answer = input(input_prompt("Lựa chọn"))
-                        result = invoke_with_progress(app, Command(resume=answer), config)
-                    last = result["messages"][-1]
-                    reply, agent = act.with_paths(last), result.get("handoff") or result.get("next") or getattr(last, "name", None)
-                    restore_pending = False
-                else:
-                    reply, agent = _turn(app, body, config, _chat_input, print, forced, ctx.extra["bound"])
-        except cancel.Stopped:
-            drop_pending(app, config)
-            _print_turn_notes()
-            print(cancel.stopped_text())
-            continue
-        except RuntimeError as e:
-            _print_turn_notes()
-            print(_paint(f"\nLỖI · {e}", "red", _color_enabled(), bold=True))
-            print(_paint("Gõ /models để xem trạng thái model.", "dim", _color_enabled()))
-            continue
-        except Exception as e:
-            _print_turn_notes()
-            print(_paint(f"\nLỖI · {type(e).__name__}: {e}", "red", _color_enabled(), bold=True))
-            continue
-        _print_turn_notes()
-        label = forced or agent or "hub"
-        model_label = " → ".join(TRACKER.turn_models) or None
-        print_agent_reply(label, reply, model=model_label)
-        store.save_turn(thread_id, body, reply, agent or forced)
-        record_turn(body, agent or forced, "cli")
-        project_root = _current_project(app, config)
-        if project_root:
-            store.set_active_project(thread_id, project_root)
-        compact_thread(app.checkpointer, thread_id)
-        offer_memory(body, store, project_root or store.get_active_project(thread_id))
+    Repl(app, MemoryStore()).run()
 
 
 if __name__ == "__main__":

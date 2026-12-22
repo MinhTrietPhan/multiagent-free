@@ -638,6 +638,192 @@ def still_long(root: Path, changes: list[dict], request: str) -> str:
             "từ đó, để không gì bị hỏng. Trả về lại TOÀN BỘ các chỉnh sửa, không chỉ phần thêm.")
 
 
+class _BadEdit(ValueError):
+    """An edit that cannot be used; the text tells the model why."""
+
+
+@dataclass
+class _Rules:
+    """What the request allows (see build_changes)."""
+    allow_shrink: bool
+    lite: bool
+    plan_text: str | None
+    request: str
+    warnings: list[str]
+
+
+def _ends_with_newline(content: str) -> str:
+    return content if content.endswith("\n") else content + "\n"
+
+
+def _replace_file(rel: str, text: str | None, original: str | None, content: str, elsewhere: str, rules: _Rules) -> str:
+    """The whole file written again: refused when it looks cut off or loses what the user has."""
+    if text is None:
+        raise _BadEdit(f"{rel}: action replace nhưng file chưa tồn tại; dùng create.")
+    if not content.strip():
+        raise _BadEdit(f"{rel}: nội dung replace rỗng (muốn xoá file thì nói rõ trong analysis).")
+    original = original or ""
+    if rules.lite and original.count("\n") > LITE_REPLACE_MAX_LINES:
+        raise _BadEdit(f"{rel}: file dài {original.count(chr(10))} dòng: model lite không được viết lại "
+                       f"cả file (> {LITE_REPLACE_MAX_LINES} dòng, dễ bị cắt cụt). Dùng modify cho từng "
+                       "chỗ cần sửa.")
+    if _has_secrets(original):
+        raise _BadEdit(f"{rel}: file có dòng chứa giá trị bí mật đã bị che; không viết lại cả file, "
+                       "dùng modify cho phần cần sửa.")
+    if (not rules.allow_shrink and original.count("\n") >= MIN_REPLACE_CHECK_LINES
+            and len(content.strip()) + len(elsewhere) < MIN_REPLACE_RATIO * len(original.strip())):
+        raise _BadEdit(f"{rel}: replace chỉ còn {len(content.strip()) * 100 // len(original.strip())}% "
+                       "độ dài file cũ: có vẻ bị cắt giữa chừng hoặc bỏ sót code. Viết ĐẦY ĐỦ cả file, "
+                       "hoặc dùng modify cho các chỗ cần sửa.")
+    if squeezed(original, content):
+        raise _BadEdit(f"{rel}: replace dồn cả file thành {content.strip().count(chr(10)) + 1} dòng (trước đó "
+                       f"{original.count(chr(10)) + 1} dòng): người dùng cần đọc được code. Giữ xuống dòng, thụt lề như cũ; "
+                       "tốt nhất dùng modify cho đúng chỗ cần sửa.")
+    if not rules.allow_shrink and rules.request and not _REWRITE.search(rules.request) \
+            and (lost := lost_parts(rel, original, content + "\n" + elsewhere)):
+        raise _BadEdit(f"{rel}: replace làm MẤT phần đang có mà người dùng không bảo bỏ: {', '.join(lost[:10])}. "
+                       "Đây là file đang dùng: giữ nguyên mọi chức năng cũ, dùng modify để thêm/sửa đúng phần được yêu cầu.")
+    if _ELIDED.search(content) and not _ELIDED.search(original):
+        raise _BadEdit(f"{rel}: replace có dòng kiểu \"... giữ nguyên / rest unchanged\" thay cho code thật; "
+                       "replace phải chứa ĐẦY ĐỦ cả file (hoặc dùng modify).")
+    return _ends_with_newline(content)
+
+
+def _modify_file(rel: str, number: int, text: str | None, old: str, new: str, rules: _Rules) -> str:
+    if text is None:
+        raise _BadEdit(f"{rel}: action modify nhưng file chưa tồn tại.")
+    if not old:
+        raise _BadEdit(f"{rel}: old_str #{number} rỗng.")
+    count = text.count(old)
+    if count == 1:
+        return text.replace(old, new, 1)
+    if count > 1:
+        raise _BadEdit(f"{rel}: old_str #{number} xuất hiện {count} lần; cần đoạn dài hơn để duy nhất.")
+    fuzzy = _fuzzy_replace(text, old, new)
+    if fuzzy is None:
+        fuzzy = _loose_replace(rel, text, old, new)
+    if fuzzy is None:
+        raise _BadEdit(f"{rel}: old_str #{number} không khớp nguyên văn với file "
+                       f"(kiểm tra thụt lề, khoảng trắng): {old[:80]!r}" + _closest_excerpt(text, old))
+    rules.warnings.append(f"{rel}: old_str #{number} chỉ khớp sau khi bỏ qua khác biệt khoảng trắng/thụt lề; hãy xem kỹ diff.")
+    return fuzzy
+
+
+def _append_to_file(rel: str, text: str | None, content: str, rules: _Rules) -> str:
+    if text is None:
+        raise _BadEdit(f"{rel}: action append nhưng file chưa tồn tại.")
+    if not content.strip():
+        raise _BadEdit(f"{rel}: nội dung append rỗng.")
+    if rel.endswith(".py"):
+        content, dropped = _dedupe_imports(text, content)
+        if dropped:
+            rules.warnings.append(f"{rel}: bỏ {len(dropped)} dòng import đã có sẵn ở đầu file.")
+        leftover = [l for l in content.split("\n") if l.startswith(("import ", "from "))]
+        if leftover:
+            rules.warnings.append(f"{rel}: code mới có {len(leftover)} dòng import ở giữa file "
+                                  "(ruff có thể báo E402); nên đưa lên đầu file.")
+    if not content.strip():
+        raise _BadEdit(f"{rel}: nội dung append rỗng sau khi bỏ import trùng.")
+    guard = _main_guard_start(text) if rel.endswith(".py") else None
+    if guard is not None:  # keep `if __name__ == "__main__":` last: insert before it
+        lines = text.split("\n")
+        head = "\n".join(lines[:guard]).rstrip("\n")
+        rules.warnings.append(f"{rel}: code mới được chèn TRƯỚC khối `if __name__ == ...`.")
+        return head + "\n\n\n" + content + "\n\n\n" + "\n".join(lines[guard:])
+    base = text.rstrip("\n")
+    separator = "\n\n\n" if rel.endswith(".py") else "\n\n"
+    return (base + separator if base else "") + content + "\n"
+
+
+def _apply_edit(rel: str, number: int, edit: dict, text: str | None, original: str | None, elsewhere: str, rules: _Rules) -> str:
+    """The file's text after one edit (``text`` None = no such file yet)."""
+    loop = repetitive(edit.get("new_str") or edit.get("content") or "")
+    if loop:
+        raise _BadEdit(f"{rel}: chỉnh sửa #{number} có {loop}: model bị lặp, không phải code thật. "
+                       "Viết lại phần cần sửa bằng modify ngắn gọn.")
+    if any(has_placeholder(edit.get(k) or "") for k in ("old_str", "new_str", "content")):
+        # The gateway restores every placeholder it created; a leftover one would write
+        # "⟦SECRET_1⟧" into the file instead of the real value.
+        raise _BadEdit(f"{rel}: chỉnh sửa #{number} chứa placeholder ⟦…⟧ của giá trị bí mật đã bị che; "
+                       "không viết lại dòng chứa bí mật, chỉ neo vào dòng khác.")
+    action = edit.get("action")
+    content, old, new = ((edit.get(k) or "").replace("\r\n", "\n") for k in ("content", "old_str", "new_str"))
+    if action == "create":
+        if text is not None:
+            raise _BadEdit(f"{rel}: action create nhưng file đã tồn tại; dùng replace (viết lại cả file) "
+                           "hoặc modify.")
+        if not content.strip():
+            raise _BadEdit(f"{rel}: nội dung file mới rỗng.")
+        return _ends_with_newline(content)
+    if action == "replace":
+        return _replace_file(rel, text, original, content, elsewhere, rules)
+    if action == "modify":
+        return _modify_file(rel, number, text, old, new, rules)
+    if action == "append":
+        return _append_to_file(rel, text, content.strip("\n"), rules)
+    raise _BadEdit(f"{rel}: action không hợp lệ: {action!r}.")
+
+
+def _refuse_lost_code(rel: str, original: str, text: str, elsewhere: str, plan_text: str) -> None:
+    """A Python function or class may only go when the plan names it: a cut-off answer loses them."""
+    after = top_symbols_any(rel, text)
+    lost = [s for s in top_symbols_any(rel, original) if s not in after and not _mentioned(s, plan_text)
+            and not re.search(rf"^\s*(?:async\s+def|def|class)\s+{re.escape(s)}\b|^{re.escape(s)}\s*[:=]", elsewhere,
+                              re.MULTILINE)]
+    if _main_guard_start(original) is not None and _main_guard_start(text) is None and not _mentioned("__main__", plan_text):
+        lost.append('khối if __name__ == "__main__"')
+    if lost:
+        raise _BadEdit(f"{rel}: patch làm MẤT {', '.join(f'`{s}`' for s in lost[:6])} nhưng plan không ghi "
+                       "là xoá/đổi tên. Có thể câu trả lời bị cắt cụt hoặc bỏ sót code: giữ lại các phần đó "
+                       "(dùng modify), hoặc nếu thật sự muốn xoá thì ghi rõ tên trong plan.")
+
+
+def _file_change(root: Path, rel: str, group: list[dict], elsewhere: str, rules: _Rules) -> dict | None:
+    """What the edits of one file do to it (None = nothing). Raises _BadEdit; nothing is written."""
+    try:
+        target = check_write(root, rel)
+    except PathDenied as exc:
+        raise _BadEdit(f"{rel or '(rỗng)'}: {exc}") from exc
+    rel = target.relative_to(root).as_posix()
+    if target.suffix.lower() == ".ipynb":
+        raise _BadEdit(f"{rel}: chưa hỗ trợ sửa notebook .ipynb.")
+    if target.exists() and not target.is_file():
+        raise _BadEdit(f"{rel}: không phải file thường.")
+    original = digest = None
+    newline = "\n"
+    if target.exists():
+        try:
+            original, newline, digest = read_text_file(target)
+        except (ValueError, OSError) as exc:
+            raise _BadEdit(f"{rel}: không đọc được ({exc}).") from exc
+        raw = target.read_bytes()
+        if raw.count(b"\r\n") and raw.count(b"\n") > raw.count(b"\r\n"):
+            rules.warnings.append(f"{rel}: newline hỗn hợp (CRLF và LF), sẽ chuẩn hoá về CRLF.")
+    text = original
+    for number, edit in enumerate(group, 1):
+        text = _apply_edit(rel, number, edit, text, original, elsewhere, rules)
+    if text == original:
+        return None
+    if len(text.encode("utf-8")) > MAX_FILE_BYTES:
+        raise _BadEdit(f"{rel}: file sau khi sửa quá lớn.")
+    if rel.endswith(".py") and not _compiles(text, rel) and (original is None or _compiles(original, rel)):
+        raise _BadEdit(f"{rel}: cú pháp Python lỗi sau khi sửa.")
+    diff, added, removed = _diff(rel, original, text)
+    if removed > 40:
+        rules.warnings.append(f"{rel}: patch xoá {removed} dòng; hãy kiểm tra kỹ.")
+    if rules.plan_text is not None and original is not None and rel.endswith(".py"):
+        _refuse_lost_code(rel, original, text, elsewhere, rules.plan_text)
+    before = top_symbols_any(rel, original)           # Python: AST; JS/TS/Go/Rust/C#…: definitions by pattern
+    after = top_symbols_any(rel, text)
+    return {
+        "path": rel, "action": "create" if original is None else "modify", "new_text": text,
+        "newline": newline, "orig_hash": digest, "diff": diff, "added": added, "removed": removed,
+        # Used by the deterministic review: new definitions and the ones that already existed.
+        "added_symbols": [s for s in after if s not in before], "siblings": before,
+        "removed_symbols": [s for s in before if s not in after],
+    }
+
+
 def build_changes(root: Path, edits: list[dict], allow_shrink: bool = False, lite: bool = False,
                   plan_text: str | None = None, request: str = "") -> tuple[list[dict], list[str], list[str]]:
     """Apply edits in memory. Returns (changes, errors, warnings); nothing touches the disk.
@@ -664,199 +850,18 @@ def build_changes(root: Path, edits: list[dict], allow_shrink: bool = False, lit
         return [], [f"Chạm quá nhiều file ({len(groups)} > {MAX_FILES})."], []
 
     changes, errors, warnings = [], [], []
+    rules = _Rules(allow_shrink, lite, plan_text, request, warnings)
     for key, group in groups.items():
-        rel = names[key]
         # code this patch moves to other files ("tách ra cho gọn"): what left this file is not lost
         elsewhere = "\n".join(str(e.get("content") or e.get("new_str") or "") for other, theirs in groups.items()
                               if other != key for e in theirs)
         try:
-            target = check_write(root, rel)
-        except PathDenied as exc:
-            errors.append(f"{rel or '(rỗng)'}: {exc}")
+            change = _file_change(root, names[key], group, elsewhere, rules)
+        except _BadEdit as exc:
+            errors.append(str(exc))
             continue
-        rel = target.relative_to(root).as_posix()
-        if target.suffix.lower() == ".ipynb":
-            errors.append(f"{rel}: chưa hỗ trợ sửa notebook .ipynb.")
-            continue
-        if target.exists() and not target.is_file():
-            errors.append(f"{rel}: không phải file thường.")
-            continue
-
-        original = digest = None
-        newline = "\n"
-        if target.exists():
-            try:
-                original, newline, digest = read_text_file(target)
-            except (ValueError, OSError) as exc:
-                errors.append(f"{rel}: không đọc được ({exc}).")
-                continue
-            raw = target.read_bytes()
-            if raw.count(b"\r\n") and raw.count(b"\n") > raw.count(b"\r\n"):
-                warnings.append(f"{rel}: newline hỗn hợp (CRLF và LF), sẽ chuẩn hoá về CRLF.")
-        text = original
-        failed = False
-        for number, edit in enumerate(group, 1):
-            action = edit.get("action")
-            loop = repetitive(edit.get("new_str") or edit.get("content") or "")
-            if loop:
-                errors.append(f"{rel}: chỉnh sửa #{number} có {loop}: model bị lặp, không phải code thật. "
-                              "Viết lại phần cần sửa bằng modify ngắn gọn.")
-                failed = True
-                break
-            if any(has_placeholder(edit.get(k) or "") for k in ("old_str", "new_str", "content")):
-                # The gateway restores every placeholder it created; a leftover one would write
-                # "⟦SECRET_1⟧" into the file instead of the real value.
-                errors.append(f"{rel}: chỉnh sửa #{number} chứa placeholder ⟦…⟧ của giá trị bí mật đã bị che; "
-                              "không viết lại dòng chứa bí mật, chỉ neo vào dòng khác.")
-                failed = True
-                break
-            if action == "create":
-                content = (edit.get("content") or "").replace("\r\n", "\n")
-                if text is not None:
-                    errors.append(f"{rel}: action create nhưng file đã tồn tại; dùng replace (viết lại cả file) "
-                                  "hoặc modify.")
-                    failed = True
-                elif not content.strip():
-                    errors.append(f"{rel}: nội dung file mới rỗng.")
-                    failed = True
-                else:
-                    text = content if content.endswith("\n") else content + "\n"
-            elif action == "replace":
-                content = (edit.get("content") or "").replace("\r\n", "\n")
-                if text is None:
-                    errors.append(f"{rel}: action replace nhưng file chưa tồn tại; dùng create.")
-                    failed = True
-                elif not content.strip():
-                    errors.append(f"{rel}: nội dung replace rỗng (muốn xoá file thì nói rõ trong analysis).")
-                    failed = True
-                elif lite and original.count("\n") > LITE_REPLACE_MAX_LINES:
-                    errors.append(f"{rel}: file dài {original.count(chr(10))} dòng: model lite không được viết lại "
-                                  f"cả file (> {LITE_REPLACE_MAX_LINES} dòng, dễ bị cắt cụt). Dùng modify cho từng "
-                                  "chỗ cần sửa.")
-                    failed = True
-                elif original is not None and _has_secrets(original):
-                    errors.append(f"{rel}: file có dòng chứa giá trị bí mật đã bị che; không viết lại cả file, "
-                                  "dùng modify cho phần cần sửa.")
-                    failed = True
-                elif (not allow_shrink and original.count("\n") >= MIN_REPLACE_CHECK_LINES
-                      and len(content.strip()) + len(elsewhere) < MIN_REPLACE_RATIO * len(original.strip())):
-                    errors.append(f"{rel}: replace chỉ còn {len(content.strip()) * 100 // len(original.strip())}% "
-                                  "độ dài file cũ: có vẻ bị cắt giữa chừng hoặc bỏ sót code. Viết ĐẦY ĐỦ cả file, "
-                                  "hoặc dùng modify cho các chỗ cần sửa.")
-                    failed = True
-                elif squeezed(original or "", content):
-                    errors.append(f"{rel}: replace dồn cả file thành {content.strip().count(chr(10)) + 1} dòng (trước đó "
-                                  f"{original.count(chr(10)) + 1} dòng): người dùng cần đọc được code. Giữ xuống dòng, thụt lề như cũ; "
-                                  "tốt nhất dùng modify cho đúng chỗ cần sửa.")
-                    failed = True
-                elif not allow_shrink and request and not _REWRITE.search(request) \
-                        and (lost := lost_parts(rel, original or "", content + "\n" + elsewhere)):
-                    errors.append(f"{rel}: replace làm MẤT phần đang có mà người dùng không bảo bỏ: {', '.join(lost[:10])}. "
-                                  "Đây là file đang dùng: giữ nguyên mọi chức năng cũ, dùng modify để thêm/sửa đúng phần được yêu cầu.")
-                    failed = True
-                elif _ELIDED.search(content) and not _ELIDED.search(original):
-                    errors.append(f"{rel}: replace có dòng kiểu \"... giữ nguyên / rest unchanged\" thay cho code thật; "
-                                  "replace phải chứa ĐẦY ĐỦ cả file (hoặc dùng modify).")
-                    failed = True
-                else:
-                    text = content if content.endswith("\n") else content + "\n"
-            elif action == "modify":
-                old = (edit.get("old_str") or "").replace("\r\n", "\n")
-                new = (edit.get("new_str") or "").replace("\r\n", "\n")
-                if text is None:
-                    errors.append(f"{rel}: action modify nhưng file chưa tồn tại.")
-                    failed = True
-                elif not old:
-                    errors.append(f"{rel}: old_str #{number} rỗng.")
-                    failed = True
-                else:
-                    count = text.count(old)
-                    if count == 0:
-                        fuzzy = _fuzzy_replace(text, old, new)
-                        if fuzzy is None:
-                            fuzzy = _loose_replace(rel, text, old, new)
-                        if fuzzy is not None:
-                            text = fuzzy
-                            warnings.append(f"{rel}: old_str #{number} chỉ khớp sau khi bỏ qua khác biệt khoảng trắng/thụt lề; hãy xem kỹ diff.")
-                        else:
-                            errors.append(f"{rel}: old_str #{number} không khớp nguyên văn với file "
-                                          f"(kiểm tra thụt lề, khoảng trắng): {old[:80]!r}" + _closest_excerpt(text, old))
-                            failed = True
-                    elif count > 1:
-                        errors.append(f"{rel}: old_str #{number} xuất hiện {count} lần; cần đoạn dài hơn để duy nhất.")
-                        failed = True
-                    else:
-                        text = text.replace(old, new, 1)
-            elif action == "append":
-                content = (edit.get("content") or "").replace("\r\n", "\n").strip("\n")
-                if text is None:
-                    errors.append(f"{rel}: action append nhưng file chưa tồn tại.")
-                    failed = True
-                elif not content.strip():
-                    errors.append(f"{rel}: nội dung append rỗng.")
-                    failed = True
-                else:
-                    if rel.endswith(".py"):
-                        content, dropped = _dedupe_imports(text, content)
-                        if dropped:
-                            warnings.append(f"{rel}: bỏ {len(dropped)} dòng import đã có sẵn ở đầu file.")
-                        leftover = [l for l in content.split("\n") if l.startswith(("import ", "from "))]
-                        if leftover:
-                            warnings.append(f"{rel}: code mới có {len(leftover)} dòng import ở giữa file "
-                                            "(ruff có thể báo E402); nên đưa lên đầu file.")
-                    if not content.strip():
-                        errors.append(f"{rel}: nội dung append rỗng sau khi bỏ import trùng.")
-                        failed = True
-                        break
-                    guard = _main_guard_start(text) if rel.endswith(".py") else None
-                    if guard is not None:  # keep `if __name__ == "__main__":` last: insert before it
-                        lines = text.split("\n")
-                        head = "\n".join(lines[:guard]).rstrip("\n")
-                        text = head + "\n\n\n" + content + "\n\n\n" + "\n".join(lines[guard:])
-                        warnings.append(f"{rel}: code mới được chèn TRƯỚC khối `if __name__ == ...`.")
-                    else:
-                        base = text.rstrip("\n")
-                        separator = "\n\n\n" if rel.endswith(".py") else "\n\n"
-                        text = (base + separator if base else "") + content + "\n"
-            else:
-                errors.append(f"{rel}: action không hợp lệ: {action!r}.")
-                failed = True
-            if failed:
-                break
-        if failed:
-            continue
-        if text == original:
-            continue
-        if len(text.encode("utf-8")) > MAX_FILE_BYTES:
-            errors.append(f"{rel}: file sau khi sửa quá lớn.")
-            continue
-        if rel.endswith(".py") and not _compiles(text, rel) and (original is None or _compiles(original, rel)):
-            errors.append(f"{rel}: cú pháp Python lỗi sau khi sửa.")
-            continue
-        diff, added, removed = _diff(rel, original, text)
-        if removed > 40:
-            warnings.append(f"{rel}: patch xoá {removed} dòng; hãy kiểm tra kỹ.")
-        before = top_symbols_any(rel, original)           # Python: AST; JS/TS/Go/Rust/C#…: definitions by pattern
-        after = top_symbols_any(rel, text)
-        if plan_text is not None and original is not None and rel.endswith(".py"):
-            lost = [s for s in before if s not in after and not _mentioned(s, plan_text)
-                    and not re.search(rf"^\s*(?:async\s+def|def|class)\s+{re.escape(s)}\b|^{re.escape(s)}\s*[:=]", elsewhere,
-                                      re.MULTILINE)]
-            if _main_guard_start(original) is not None and _main_guard_start(text) is None \
-                    and not _mentioned("__main__", plan_text):
-                lost.append('khối if __name__ == "__main__"')
-            if lost:
-                errors.append(f"{rel}: patch làm MẤT {', '.join(f'`{s}`' for s in lost[:6])} nhưng plan không ghi "
-                              "là xoá/đổi tên. Có thể câu trả lời bị cắt cụt hoặc bỏ sót code: giữ lại các phần đó "
-                              "(dùng modify), hoặc nếu thật sự muốn xoá thì ghi rõ tên trong plan.")
-                continue
-        changes.append({
-            "path": rel, "action": "create" if original is None else "modify", "new_text": text,
-            "newline": newline, "orig_hash": digest, "diff": diff, "added": added, "removed": removed,
-            # Used by the deterministic review: new definitions and the ones that already existed.
-            "added_symbols": [s for s in after if s not in before], "siblings": before,
-            "removed_symbols": [s for s in before if s not in after],
-        })
+        if change:
+            changes.append(change)
     if not changes and not errors:
         errors.append("Các chỉnh sửa không tạo ra thay đổi thực sự.")
     return changes, errors, warnings

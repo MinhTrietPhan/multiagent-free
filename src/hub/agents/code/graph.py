@@ -382,25 +382,29 @@ def _checks_ok(state) -> bool:
     return all(r.get("ok") for r in [*(state.get("check_results") or []), *latest_results(state.get("command_results"))])
 
 
-def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpointer=None, researcher=None):
-    """`researcher(query) -> (text, llm_requests)` serves the `research` tool (default: lite Research Agent)."""
-    research_fn = researcher or default_researcher
+class CodeNodes:
+    """The nodes and the routes of the code graph; one object per compiled graph, no state of a task in it."""
 
-    def make_llm(key: str):
-        factory = llm_factory or _default_llm_factory
+    _PAGE = re.compile(r"trang\s+html|web\s*page|landing\s*page", re.IGNORECASE)
+
+    def __init__(self, llm_factory=None, backup_root: Path | None = None, researcher=None):
+        self.llm_factory = llm_factory
+        self.backup_root = backup_root
+        self.research_fn = researcher or default_researcher
+
+    def make_llm(self, key: str):
+        factory = self.llm_factory or _default_llm_factory
         try:
             return factory(key)
         except TypeError:  # factories that take no argument (same convention as the supervisor)
             return factory()
 
-    _PAGE = re.compile(r"trang\s+html|web\s*page|landing\s*page", re.IGNORECASE)
-
-    def ask_model(key: str, schema, prompt: str):
-        result = make_llm(key).with_structured_output(schema).invoke(prompt)
+    def ask_model(self, key: str, schema, prompt: str):
+        result = self.make_llm(key).with_structured_output(schema).invoke(prompt)
         return result if isinstance(result, schema) else schema(**(result or {}))
 
     # ---- nodes -------------------------------------------------------------------------------
-    def entry(state: CodeState) -> dict:
+    def entry(self, state: CodeState) -> dict:
         text = _last_user_text(state)
         reply = handle_config_command(text)
         if reply is not None:
@@ -414,7 +418,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         if followup.wants_undo(text):             # "thôi trả lại như cũ đi": files go back by code, no model rewrites them
             from ...projects import bound_root
             return {**RESET, "done": True, "messages": [AIMessage(
-                content=followup.undo_last(bound_root() or state.get("project_root") or None, backup_root), name="code")]}
+                content=followup.undo_last(bound_root() or state.get("project_root") or None, self.backup_root), name="code")]}
         settings, warnings = load_settings_checked()
         hint_box.start_run()                  # /hint … from now on reaches this run
         cmd, rest = plans.parse_command(text)
@@ -430,7 +434,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         return {**RESET, "request": text, "base_request": text, "kind": classify_request(text) if not cmd else "",
                 "settings": asdict(settings), "notes": warnings, "plan_cmd": cmd}
 
-    def ask_location(new: NewProject) -> Path:
+    def ask_location(self, new: NewProject) -> Path:
         """Where to create a new project when the message did not say (replayed safely: no LLM before it)."""
         options = [("Desktop", desktop_dir())]
         options += [(root.name, root) for root in workspace_roots()[:3] if root != desktop_dir()]
@@ -454,18 +458,18 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
             prompt = f"Không hiểu `{answer}` (cần số hoặc thư mục có sẵn).\n\n{first}"
         raise FileNotFoundError("Không xác định được nơi tạo dự án mới.")
 
-    def resolve(state: CodeState) -> dict:
+    def resolve(self, state: CodeState) -> dict:
         progress("Xác định project…")
         try:
             plan_cmd = state.get("plan_cmd", "")
             new = (detect_new_project(state["request"], discover_projects()) if plan_cmd in {"", "new"} else None)
-            if new is not None and plan_cmd != "new" and _PAGE.search(state["request"]):
+            if new is not None and plan_cmd != "new" and self._PAGE.search(state["request"]):
                 from ...projects import bound_root
                 if bound_root():
                     new = None                # "tạo trang html …" inside a project session: a page of that project
             if new is not None:
                 # one page needs no project folder of its own to choose: the Desktop (shown in the diff before writing)
-                parent = new.parent or (desktop_dir() if _PAGE.search(state["request"]) else ask_location(new))
+                parent = new.parent or (desktop_dir() if self._PAGE.search(state["request"]) else self.ask_location(new))
                 target = unique_target(parent, new.name)
                 check_new_root(target)
                 return {"project_root": str(target), "new_project": True, "kind": "new_project", "recipes": []}
@@ -493,7 +497,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
             notes.append("Dùng công thức đã học: " + ", ".join(r["name"] for r in recipes))
         return {"project_root": str(root), "active_project_root": str(root), "recipes": recipes, "notes": notes}
 
-    def gather(state: CodeState) -> dict:
+    def gather(self, state: CodeState) -> dict:
         """Pure Python: no LLM call. Repairs get a slim context focused on the failure."""
         update: dict = {}
         attempts = state.get("repair_attempts", 0)
@@ -515,9 +519,9 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         request = state.get("base_request", "")
         first = not repair and not state.get("passes") and state.get("plan_index", -1) < 0
         if first:                             # what "vẫn chưa được", "bỏ cái đó đi" are about
-            update["talk"] = followup.background(state, root, backup_root)
+            update["talk"] = followup.background(state, root, self.backup_root)
             if "<last_change>" in update["talk"]:
-                extra = [*followup.last_files(root, backup_root), *extra]
+                extra = [*followup.last_files(root, self.backup_root), *extra]
         unhappy = first and followup.complains(request)
         if first and settings.auto_run_tests \
                 and (state.get("kind") == "debug" or unhappy or diagnose.wants_diagnosis(request) or RUN_FAILURE.search(request)) \
@@ -559,7 +563,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                 update["feedback"] = state["feedback"].rstrip() + "\n\n" + block
         return update
 
-    def repro_node(state: CodeState) -> dict:
+    def repro_node(self, state: CodeState) -> dict:
         """1 request: a script that reproduces the described logic bug; run it; its result goes to the proposal."""
         settings = _settings(state)
         root = Path(state["project_root"])
@@ -577,7 +581,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         prompt = repro.build_prompt(diagnose.symptom(state.get("base_request", "")) or state.get("base_request", ""),
                                     state.get("context", ""), diag.get("play", ""), tests)
         try:
-            step = ask_model("code", repro.Repro, prompt)
+            step = self.ask_model("code", repro.Repro, prompt)
         except Exception as exc:          # quota, bad output: go on without a reproduction
             update["notes"] = [*state.get("notes", []), f"Bỏ qua bước tái hiện lỗi: {type(exc).__name__}"]
             update["llm_calls"] = llm_calls + 1
@@ -601,7 +605,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                        "feedback": (state.get("feedback", "") + "\n\n" + repro.feedback(result)).strip()})
         return update
 
-    def propose(state: CodeState) -> dict:
+    def propose(self, state: CodeState) -> dict:
         settings = _settings(state)
         root = Path(state["project_root"])
         budget = ToolBudget(settings.max_tool_calls, state.get("tool_calls", 0))
@@ -646,7 +650,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                 progress("Đề xuất patch sửa lỗi…" if state.get("feedback") else "Đề xuất patch…")
             llm_calls += 1
             try:
-                step = ask_model(key, AgentStep, prompt)
+                step = self.ask_model(key, AgentStep, prompt)
             except OutputTruncated as exc:     # never apply a cut-off answer: ask once more for small edits
                 if truncated or llm_calls >= settings.max_llm_calls:
                     return {"error": f"Gemini trả lời bị cắt cụt 2 lần ({exc}); không áp dụng gì. Thử chia yêu cầu "
@@ -704,7 +708,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                             raise ValueError("không đủ ngân sách request (max_llm_calls) để tra web; dùng điều đã biết")
                         query = check_research_query(research_query(call))
                         progress(f"Tra web: {query[:80]}")
-                        text, used = research_fn(query)
+                        text, used = self.research_fn(query)
                         researched += 1
                         llm_calls += max(0, int(used or 0))
                         result = (text or "").strip() or "(không tìm được nguồn phù hợp)"
@@ -732,7 +736,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                 "llm_calls": llm_calls, "context": context, "context_files": shown, "explore_log": trace,
                 "journal": journal, "hints": hints}
 
-    def validate(state: CodeState) -> dict:
+    def validate(self, state: CodeState) -> dict:
         proposal = state.get("proposal") or {}
         edits = proposal.get("edits") or []
         if nothing_left(state, proposal):
@@ -762,7 +766,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                       "read_next": list(dict.fromkeys(involved))[:6]}
             note_failure(state, update, "\n".join(errors))
             return update
-        if not proposal.get("remaining") and SPLIT_NOTE not in (state.get("journal") or []) and can_repair(state) \
+        if not proposal.get("remaining") and SPLIT_NOTE not in (state.get("journal") or []) and self.can_repair(state) \
                 and (long := still_long(root, changes, state.get("base_request", ""))):
             progress("File vẫn dài gần như cũ: yêu cầu tách tiếp…")          # once: the second answer is taken as it is
             return {"need_repair": True, "feedback": f"{DRAFT_TAG} {long}\n\n<draft_diff>\n" + "\n".join(c["diff"] for c in changes)[:6000]
@@ -790,8 +794,8 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                   "commands_plan": commands, "need_repair": False, "last_errors": [], "tool_calls": budget.used,
                   "dry_run": {}, "not_tried": ""}
         draft_state = {**state, **update}
-        if should_verify(draft_state, settings, root):
-            results, update["not_tried"] = draft_checks(draft_state, settings, root, changes, checks, budget)
+        if self.should_verify(draft_state, settings, root):
+            results, update["not_tried"] = self.draft_checks(draft_state, settings, root, changes, checks, budget)
             update["tool_calls"] = budget.used
             if results is not None:
                 failed = [r for r in results if not r["ok"]]
@@ -820,11 +824,11 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         if settings.auto_run_tests and not update["not_tried"] and unasked(draft_state, settings) \
                 and any(c.tier == AUTO and c.kind != "git" for c in planned):
             update["not_tried"] = gate.ready()[1]           # those commands start code you have not seen
-        if review := second_opinion({**state, **update}, settings, changes):
+        if review := self.second_opinion({**state, **update}, settings, changes):
             update.update(review)
         return update
 
-    def second_opinion(state, settings: CodeSettings, changes: list[dict]) -> dict:
+    def second_opinion(self, state, settings: CodeSettings, changes: list[dict]) -> dict:
         """#10 (opt-in, 1 request): a large draft is read by another model before you see it. Real bugs it names
         go back for one repair; otherwise its remarks are shown on the approval page."""
         size = sum(c.get("added", 0) + c.get("removed", 0) for c in changes)
@@ -837,14 +841,14 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                            for c in (state.get("dry_run") or {}).get("checks") or []) or "(chưa chạy kiểm tra)"
         progress(f"Model thứ hai đọc lại patch ({size} dòng)…")
         try:
-            opinion = ask_model(key, SecondOpinion, build_second_opinion_prompt(
+            opinion = self.ask_model(key, SecondOpinion, build_second_opinion_prompt(
                 state.get("base_request", ""), state.get("diff_text", "")[:14000], checks))
         except Exception as exc:          # optional: never fatal
             return {"llm_calls": llm_calls + 1, "review_notes": [f"(không đọc lại được: {type(exc).__name__})"]}
         bugs = [" ".join(b.split())[:300] for b in opinion.bugs if str(b).strip()][:5]
         update = {"llm_calls": llm_calls + 1,
                   "review_notes": bugs if opinion.verdict == "bugs" and bugs else ["không thấy lỗi"]}
-        if opinion.verdict == "bugs" and bugs and can_repair({**state, **update}):
+        if opinion.verdict == "bugs" and bugs and self.can_repair({**state, **update}):
             update.update({
                 "review_notes": [f"{EARLIER_DRAFT} {b}" for b in bugs],
                 "need_repair": True, "changes": [], "last_errors": ["Model thứ hai thấy lỗi trong bản nháp"],
@@ -855,7 +859,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
             progress("Model thứ hai thấy lỗi: sửa trước khi hỏi bạn…")
         return update
 
-    def should_verify(state, settings: CodeSettings, root: Path) -> bool:
+    def should_verify(self, state, settings: CodeSettings, root: Path) -> bool:
         """Dry-run the draft before YOU are asked, when a repair is still possible after a failure; and every draft that
         would be applied without asking you: the sandbox is the only thing that looks at it first."""
         if not (settings.auto_run_tests and root.is_dir()):
@@ -868,9 +872,9 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         if not (state.get("checks_plan") or touches_page or diag.get("rerun") or diag.get("repro") or diag.get("repro_test")
                 or diag.get("replay")):
             return False
-        return hidden or can_repair({**state, "repair_attempts": state.get("repair_attempts", 0)})
+        return hidden or self.can_repair({**state, "repair_attempts": state.get("repair_attempts", 0)})
 
-    def draft_checks(state, settings: CodeSettings, root: Path, changes: list[dict], plan: list[list[str]],
+    def draft_checks(self, state, settings: CodeSettings, root: Path, changes: list[dict], plan: list[list[str]],
                      budget: ToolBudget) -> tuple[list[dict] | None, str]:
         """(the checks of a draft patch, run in a throw-away copy of the project; None: no copy possible,
         why some of them were not run). Checks that only read the code run here, the others in the sandbox (gate.py)."""
@@ -890,7 +894,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                 for stale in (stale_references(sh.root, changes), stale_references_any(sh.root, changes)):
                     if stale:
                         results.append(stale)
-                results += recheck_diagnosis(state, settings, sh.root, budget, env=env, shadow=sh)
+                results += self.recheck_diagnosis(state, settings, sh.root, budget, env=env, shadow=sh)
                 pages = page_check.run(sh.root, page_check.pages_for(sh.root, changed))
                 if any(not p["ok"] for p in pages) and not (state.get("diagnosis") or {}).get("found"):
                     pages = page_check.without_old_errors(pages, root)      # broken before this patch: not its fault
@@ -900,7 +904,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
             progress(f"Bỏ qua chạy thử bản nháp: {exc}")
             return None, str(exc) if gate.on() else ""
 
-    def approval(state: CodeState) -> dict:
+    def approval(self, state: CodeState) -> dict:
         settings = _settings(state)
         if settings.approval_mode == "auto":
             return {"approved": True, "auto_applied": False, "unseen": True}
@@ -929,13 +933,13 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
             break
         return {"approved": False, "cancelled": True}
 
-    def continue_with(state, update: dict, goal: str, read: list[str]) -> None:
+    def continue_with(self, state, update: dict, goal: str, read: list[str]) -> None:
         next_round = state.get("round", 1) + 1
         update.update({"next_action": "continue", "round": next_round, "repair_attempts": 0, "feedback": "",
                        "read_next": read[:4], "round_goal": goal[:400], **ROUND_RESET})
         update["request"] = _follow_up_request({**state, **update}, goal)
 
-    def plan_next(state: CodeState, settings: CodeSettings, budget: ToolBudget, update: dict) -> None:
+    def plan_next(self, state: CodeState, settings: CodeSettings, budget: ToolBudget, update: dict) -> None:
         """Decide the next step after a successful patch. Python first; one LLM review only when needed."""
         if state.get("round", 1) >= settings.max_rounds or state.get("passes", 0) >= _pass_cap(settings):
             return
@@ -945,7 +949,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         question = str(proposal.get("question") or "").strip()
         if remaining:          # the model already said what is left: no review call needed
             goal = "; ".join(remaining[:3])
-            continue_with(state, update, goal, extract_paths(root, goal))
+            self.continue_with(state, update, goal, extract_paths(root, goal))
             return
         if question:
             update.update({"next_action": "ask", "pending_question": question[:600]})
@@ -968,27 +972,27 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         update["llm_calls"] = llm_calls + 1
         progress("Rà soát patch (Python thấy symbol chưa đăng ký)…")
         try:
-            result = ask_model("code", Review, prompt)
+            result = self.ask_model("code", Review, prompt)
         except Exception as exc:  # review is optional: never fatal
             update["notes"] = [*update.get("notes", state.get("notes", [])), f"Bỏ qua bước rà soát ({type(exc).__name__})."]
             return
         update["summary_log"][-1]["summary"] = in_short(result.summary or summary or "đã áp dụng patch")
         read = [r for r in result.read if r][:4] or files
         if result.status == "continue" and result.next_task.strip():
-            continue_with(state, update, result.next_task.strip(), read)
+            self.continue_with(state, update, result.next_task.strip(), read)
         elif result.status == "ask" and result.question.strip():
             update.update({"next_action": "ask", "pending_question": result.question.strip()[:600], "read_next": read})
         else:
             update["findings"] = []          # the model judged them intentional
 
-    def execute(state: CodeState) -> dict:
+    def execute(self, state: CodeState) -> dict:
         settings = _settings(state)
         root = Path(state["project_root"])
         budget = ToolBudget(settings.max_tool_calls, state.get("tool_calls", 0))
         if not budget.try_spend():
             return {"error": f"Vượt giới hạn max_tool_calls={settings.max_tool_calls} trước khi áp dụng patch; chưa sửa file nào."}
         progress("Áp dụng patch…")
-        backups = backup_root or data_dir() / "code-agent" / "backups"
+        backups = self.backup_root or data_dir() / "code-agent" / "backups"
         note = state.get("base_request") or state.get("request", "")
         group = state.get("group_id") or ""
         result = apply_changes(root, state["changes"], backups, note=note, group=group)
@@ -1033,12 +1037,12 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
             with hidden:
                 checks = run_checks(root, plan, settings.command_timeout, budget, settings.python_path, changed=changed)
                 if any(not c["ok"] for c in checks) and settings.auto_repair:
-                    checks = fix_lint(state, settings, root, budget, update, plan, checks, changed, backups, note)
+                    checks = self.fix_lint(state, settings, root, budget, update, plan, checks, changed, backups, note)
                 for stale in (stale_references(root, state.get("changes") or []),
                               stale_references_any(root, state.get("changes") or [])):
                     if stale:
                         checks = [*checks, stale]
-                checks = [*checks, *recheck_diagnosis(state, settings, root, budget),
+                checks = [*checks, *self.recheck_diagnosis(state, settings, root, budget),
                           *page_check.run(root, page_check.pages_for(root, changed))]
             update["check_results"] = checks
             update["tool_calls"] = budget.used
@@ -1063,10 +1067,10 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         if any(c.tier == ASK for c in commands) and settings.approval_mode != "auto":
             update["commands_wait"] = True       # the `commands` node asks first (interrupt), then runs them
             return update
-        finish_commands(state, settings, budget, update, commands, allowed=set())
+        self.finish_commands(state, settings, budget, update, commands, allowed=set())
         return update
 
-    def recheck_diagnosis(state, settings: CodeSettings, root: Path, budget: ToolBudget, env: dict | None = None,
+    def recheck_diagnosis(self, state, settings: CodeSettings, root: Path, budget: ToolBudget, env: dict | None = None,
                           shadow=None) -> list[dict]:
         """The checks that showed the bug before the fix, run again: the fix is done only when they pass.
         With `shadow` (a copy of the project holding the draft patch) they run there, before approval."""
@@ -1105,7 +1109,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                 results.append(played)
         return results
 
-    def fix_lint(state, settings: CodeSettings, root: Path, budget: ToolBudget, update: dict, plan, checks,
+    def fix_lint(self, state, settings: CodeSettings, root: Path, budget: ToolBudget, update: dict, plan, checks,
                  changed: list[str], backups: Path, note: str) -> list[dict]:
         """Lint failures: `ruff/eslint --fix` on the patch's own files, applied with backup, then check again.
         0 Gemini requests; a remaining failure goes to the normal repair with fewer errors to fix."""
@@ -1133,7 +1137,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         progress("Kiểm tra lại sau khi tự sửa lỗi lint…")
         return run_checks(root, plan, settings.command_timeout, budget, settings.python_path, changed=changed)
 
-    def finish_commands(state, settings: CodeSettings, budget: ToolBudget, update: dict, commands,
+    def finish_commands(self, state, settings: CodeSettings, budget: ToolBudget, update: dict, commands,
                         allowed: set[int]) -> None:
         """Run the commands of this round (ASK ones only when the user allowed that one, numbered 1.. among
         the ASK commands), then repair or plan the next step."""
@@ -1184,10 +1188,10 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                            "read_next": list(locations)[:6]})
             return
         update["retry_commands"] = []
-        plan_next(state, settings, budget, update)
+        self.plan_next(state, settings, budget, update)
         update["tool_calls"] = budget.used
 
-    def commands_node(state: CodeState) -> dict:
+    def commands_node(self, state: CodeState) -> dict:
         """Ask once for the commands that need permission, then run the whole list. No LLM before interrupt()."""
         settings = _settings(state)
         commands = from_dicts(state.get("commands_plan") or [])
@@ -1195,10 +1199,10 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         allowed = parse_command_answer(answer, sum(1 for c in commands if c.tier == ASK))
         budget = ToolBudget(settings.max_tool_calls, state.get("tool_calls", 0))
         update: dict = {}
-        finish_commands(state, settings, budget, update, commands, allowed)
+        self.finish_commands(state, settings, budget, update, commands, allowed)
         return update
 
-    def ask(state: CodeState) -> dict:
+    def ask(self, state: CodeState) -> dict:
         question = state.get("pending_question", "")
         answer = str(interrupt(f"CODE AGENT hỏi bạn:\n{question}\n\n"
                                "Trả lời bằng chữ để tiếp tục · gõ `dừng` để kết thúc tại đây (phần đã làm vẫn giữ).")).strip()
@@ -1210,7 +1214,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                                                extra=f"[Agent hỏi] {question}\n[Người dùng trả lời] {answer}")
         return update
 
-    def report(state: CodeState) -> dict:
+    def report(self, state: CodeState) -> dict:
         root = state.get("project_root")
         update: dict = {"done": True}
         hint_box.end_run()
@@ -1270,7 +1274,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         return update
 
     # ---- plan mode (plan.py) ---------------------------------------------------------------------
-    def plan_admin(state: CodeState) -> dict:
+    def plan_admin(self, state: CodeState) -> dict:
         """`/code plan` (show) · `/code plan huỷ` · `/code plan bỏ qua`: 0 requests."""
         root = state["project_root"]
         plan, cmd = plans.load_plan(root), state.get("plan_cmd")
@@ -1289,7 +1293,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
             text = plans.render_progress(plan)
         return {"done": True, "messages": [AIMessage(content=text, name="code")], "active_project_root": root}
 
-    def plan_make(state: CodeState) -> dict:
+    def plan_make(self, state: CodeState) -> dict:
         """The only request of the planning phase (one more per change the user asks for)."""
         settings = _settings(state)
         llm_calls = state.get("llm_calls", 0)
@@ -1300,7 +1304,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                                    state.get("plan") or None)
         llm_calls += 1
         try:
-            draft = ask_model("code_strong", plans.PlanDraft, prompt)
+            draft = self.ask_model("code_strong", plans.PlanDraft, prompt)
         except OutputTruncated as exc:
             return {"error": f"Kế hoạch bị cắt giữa chừng ({exc}); thử yêu cầu nhỏ hơn.", "llm_calls": llm_calls}
         except RuntimeError as exc:
@@ -1316,7 +1320,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         plans.git_setup(plan, settings)
         return {"plan": plan, "llm_calls": llm_calls, "plan_feedback": ""}
 
-    def plan_approval(state: CodeState) -> dict:
+    def plan_approval(self, state: CodeState) -> dict:
         """Deterministic (no LLM before interrupt): resuming replays only this page and the stored plan."""
         revisions = state.get("plan_revisions", 0)
         verdict, feedback = plans.parse_answer(interrupt(plans.render_page(state["plan"], revisions)))
@@ -1329,7 +1333,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                                              "yêu cầu đầy đủ hơn."}
         return {"plan_cmd": "", "cancelled": True}
 
-    def plan_begin(state: CodeState) -> dict:
+    def plan_begin(self, state: CodeState) -> dict:
         plan = dict(state["plan"])
         notes = list(state.get("notes", []))
         if plan.get("auto"):
@@ -1343,7 +1347,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         plans.save_plan(plan)
         return {"plan": plan, "plan_cmd": "", "notes": notes}
 
-    def plan_step(state: CodeState) -> dict:
+    def plan_step(self, state: CodeState) -> dict:
         """Start the first unfinished step as a fresh task (Python only)."""
         plan = dict(state.get("plan") or {})
         index = plans.next_index(plan)
@@ -1364,7 +1368,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                 "read_next": [f for f in step.get("files") or [] if (root / f).is_file()][:4],
                 "step_log_start": len(state.get("summary_log") or [])}
 
-    def plan_done(state: CodeState) -> dict:
+    def plan_done(self, state: CodeState) -> dict:
         """Tick the step, commit its files on the hub branch, save; 0 requests."""
         settings = _settings(state)
         plan = dict(state["plan"])
@@ -1388,50 +1392,50 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                 "step_noop": ""}
 
     # ---- routing -------------------------------------------------------------------------------
-    def can_repair(state) -> bool:
+    def can_repair(self, state) -> bool:
         settings = _settings(state)
         return (not state.get("stalled")
                 and state.get("repair_attempts", 0) < settings.max_repair_attempts
                 and state.get("passes", 0) < _pass_cap(settings)
                 and state.get("llm_calls", 0) < settings.max_llm_calls)
 
-    def after_entry(state):
+    def after_entry(self, state):
         return END if state.get("done") else "resolve"
 
-    def after_resolve(state):
+    def after_resolve(self, state):
         if state.get("error"):
             return "report"
         if state.get("plan_cmd") in {"show", "cancel", "skip"}:
             return "plan_admin"
         return "plan_step" if state.get("plan_cmd") == "resume" else "gather"
 
-    def after_gather(state):
+    def after_gather(self, state):
         if state.get("diagnosis_reply"):
             return "report"
         if state.get("repro_pending"):
             return "repro"
         return "plan_make" if state.get("plan_cmd") == "new" else "propose"
 
-    def after_plan_make(state):
+    def after_plan_make(self, state):
         return "report" if state.get("error") else "plan_approval"
 
-    def after_plan_approval(state):
+    def after_plan_approval(self, state):
         return {"begin": "plan_begin", "revise": "plan_make"}.get(state.get("plan_cmd"), "report")
 
-    def after_plan_step(state):
+    def after_plan_step(self, state):
         return "gather" if state.get("plan_index", -1) >= 0 and not state.get("error") else "report"
 
-    def after_plan_done(state):
+    def after_plan_done(self, state):
         return "plan_step" if state.get("plan_index", -1) >= 0 else "report"
 
-    def finished(state):
+    def finished(self, state):
         """A round that needs nothing more: the end of the task, or of the current plan step."""
         return "plan_done" if state.get("plan_index", -1) >= 0 else "report"
 
-    def after_propose(state):
+    def after_propose(self, state):
         return "report" if state.get("error") else "validate"
 
-    def after_validate(state):
+    def after_validate(self, state):
         if state.get("error") or state.get("diagnosis_reply"):
             return "report"
         if state.get("next_action") == "ask":
@@ -1439,58 +1443,62 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         if state.get("step_noop"):
             return "plan_done"
         if state.get("need_repair"):
-            return "gather" if can_repair(state) else "report"
+            return "gather" if self.can_repair(state) else "report"
         return "approval"
 
-    def after_approval(state):
+    def after_approval(self, state):
         return "execute" if state.get("approved") else "report"
 
-    def after_execute(state):
+    def after_execute(self, state):
         if state.get("error"):
             return "report"
         if state.get("commands_wait"):
             return "commands"
         if state.get("need_repair"):
-            return "gather" if can_repair(state) else "report"
+            return "gather" if self.can_repair(state) else "report"
         if state.get("next_action") == "continue":
             return "gather"
         if state.get("next_action") == "ask":
             return "ask"
-        return finished(state)
+        return self.finished(state)
 
-    def after_ask(state):
+    def after_ask(self, state):
         return "report" if state.get("stopped") else "gather"
 
+
+def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpointer=None, researcher=None):
+    """`researcher(query) -> (text, llm_requests)` serves the `research` tool (default: lite Research Agent)."""
+    n = CodeNodes(llm_factory, backup_root, researcher)
     g = StateGraph(CodeState)
-    for name, fn in (("entry", entry), ("resolve", resolve), ("gather", gather), ("propose", propose),
-                     ("validate", validate), ("approval", approval), ("execute", execute), ("ask", ask),
-                     ("commands", commands_node), ("report", report), ("plan_admin", plan_admin),
-                     ("plan_make", plan_make), ("plan_approval", plan_approval), ("plan_begin", plan_begin),
-                     ("plan_step", plan_step), ("plan_done", plan_done), ("repro", repro_node)):
+    for name, fn in (("entry", n.entry), ("resolve", n.resolve), ("gather", n.gather), ("propose", n.propose),
+                     ("validate", n.validate), ("approval", n.approval), ("execute", n.execute), ("ask", n.ask),
+                     ("commands", n.commands_node), ("report", n.report), ("plan_admin", n.plan_admin),
+                     ("plan_make", n.plan_make), ("plan_approval", n.plan_approval), ("plan_begin", n.plan_begin),
+                     ("plan_step", n.plan_step), ("plan_done", n.plan_done), ("repro", n.repro_node)):
         g.add_node(name, fn)
     g.add_edge(START, "entry")
-    g.add_conditional_edges("entry", after_entry, {END: END, "resolve": "resolve"})
-    g.add_conditional_edges("resolve", after_resolve, {"report": "report", "gather": "gather",
+    g.add_conditional_edges("entry", n.after_entry, {END: END, "resolve": "resolve"})
+    g.add_conditional_edges("resolve", n.after_resolve, {"report": "report", "gather": "gather",
                                                        "plan_admin": "plan_admin", "plan_step": "plan_step"})
-    g.add_conditional_edges("gather", after_gather, {"plan_make": "plan_make", "propose": "propose", "report": "report",
+    g.add_conditional_edges("gather", n.after_gather, {"plan_make": "plan_make", "propose": "propose", "report": "report",
                                                       "repro": "repro"})
     g.add_edge("repro", "propose")
     g.add_edge("plan_admin", END)
-    g.add_conditional_edges("plan_make", after_plan_make, {"report": "report", "plan_approval": "plan_approval"})
-    g.add_conditional_edges("plan_approval", after_plan_approval, {"plan_begin": "plan_begin", "plan_make": "plan_make",
+    g.add_conditional_edges("plan_make", n.after_plan_make, {"report": "report", "plan_approval": "plan_approval"})
+    g.add_conditional_edges("plan_approval", n.after_plan_approval, {"plan_begin": "plan_begin", "plan_make": "plan_make",
                                                                    "report": "report"})
     g.add_edge("plan_begin", "plan_step")
-    g.add_conditional_edges("plan_step", after_plan_step, {"gather": "gather", "report": "report"})
-    g.add_conditional_edges("plan_done", after_plan_done, {"plan_step": "plan_step", "report": "report"})
-    g.add_conditional_edges("propose", after_propose, {"report": "report", "validate": "validate"})
-    g.add_conditional_edges("validate", after_validate, {"report": "report", "gather": "gather", "approval": "approval",
+    g.add_conditional_edges("plan_step", n.after_plan_step, {"gather": "gather", "report": "report"})
+    g.add_conditional_edges("plan_done", n.after_plan_done, {"plan_step": "plan_step", "report": "report"})
+    g.add_conditional_edges("propose", n.after_propose, {"report": "report", "validate": "validate"})
+    g.add_conditional_edges("validate", n.after_validate, {"report": "report", "gather": "gather", "approval": "approval",
                                                          "ask": "ask", "plan_done": "plan_done"})
-    g.add_conditional_edges("approval", after_approval, {"execute": "execute", "report": "report"})
-    g.add_conditional_edges("execute", after_execute, {"report": "report", "gather": "gather", "ask": "ask",
+    g.add_conditional_edges("approval", n.after_approval, {"execute": "execute", "report": "report"})
+    g.add_conditional_edges("execute", n.after_execute, {"report": "report", "gather": "gather", "ask": "ask",
                                                        "commands": "commands", "plan_done": "plan_done"})
-    g.add_conditional_edges("commands", after_execute, {"report": "report", "gather": "gather", "ask": "ask",
+    g.add_conditional_edges("commands", n.after_execute, {"report": "report", "gather": "gather", "ask": "ask",
                                                         "commands": "commands", "plan_done": "plan_done"})
-    g.add_conditional_edges("ask", after_ask, {"report": "report", "gather": "gather"})
+    g.add_conditional_edges("ask", n.after_ask, {"report": "report", "gather": "gather"})
     g.add_edge("report", END)
     # As a hub node the parent graph's checkpointer is used; standalone runs (evals) pass their own.
     return g.compile(checkpointer=checkpointer)

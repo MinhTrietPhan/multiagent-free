@@ -141,16 +141,20 @@ def save_trace(web: dict, done: bool) -> None:
     path.write_text(json.dumps({"task": "\n".join([web["task"], *web["answers"]]), "steps": web["trace"], "done": done}, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-def build_web_graph(llm_factory=None, opener=None, checkpointer=None):
-    open_browser = opener or drv.open_driver
+class WebNodes:
+    """The nodes of the web graph; one object per compiled graph, no state of a task in it."""
 
-    def llm():
-        if llm_factory is not None:
-            return llm_factory("web")
+    def __init__(self, llm_factory=None, opener=None):
+        self.llm_factory = llm_factory
+        self.open_browser = opener or drv.open_driver
+
+    def llm(self):
+        if self.llm_factory is not None:
+            return self.llm_factory("web")
         from ...model_router import get_llm
         return get_llm("web")
 
-    def finish(web: dict, text: str, shot: bool = True, done: bool = False) -> dict:
+    def finish(self, web: dict, text: str, shot: bool = True, done: bool = False) -> dict:
         browser, picture, url = drv.current(), "", ""
         if browser is not None:
             try:
@@ -175,47 +179,47 @@ def build_web_graph(llm_factory=None, opener=None, checkpointer=None):
             update["active_url"] = url
         return update
 
-    def wait_for(web: dict, kind: str, text: str, **more) -> dict:
+    def wait_for(self, web: dict, kind: str, text: str, **more) -> dict:
         return {"web": {**web, "question": {"kind": kind, "text": text, **more}}}
 
     # -- the loop ----------------------------------------------------------
-    def prepare(state: WebState) -> dict:
+    def prepare(self, state: WebState) -> dict:
         task = re.sub(r"^/?web\b\s*", "", _last_user_text(state).strip(), flags=re.IGNORECASE)
         web = {"task": task, "answers": [], "history": [], "trace": [], "sent": [], "used": 0, "left": max_steps(), "typed": False}
         if fold(task) in {"xoa dang nhap", "xoa cookie", "quen dang nhap", "forget"}:
-            return finish({}, "Đã xoá cookie và đăng nhập của trình duyệt Web Agent." if drv.forget_logins()
+            return self.finish({}, "Đã xoá cookie và đăng nhập của trình duyệt Web Agent." if drv.forget_logins()
                           else "Trình duyệt Web Agent chưa lưu gì.", shot=False)
         if reply := saved.manage(task):
-            return finish({}, reply, shot=False)
+            return self.finish({}, reply, shot=False)
         if isinstance(again := saved.replay(task), str):
-            return finish({}, again, shot=False)
+            return self.finish({}, again, shot=False)
         if again:
             web["task"], url, web["replay"] = again
-            return start(web, url, drv.is_local(url))
+            return self.start(web, url, drv.is_local(url))
         if len(task.split()) < 2:
-            return finish({}, USAGE, shot=False)
+            return self.finish({}, USAGE, shot=False)
         found = _URL.search(task)
         url = found.group(0) if found else state.get("active_url", "") if re.search(r"\btrang (?:này|đó|vừa)", task) else ""
         if not url:
             from urllib.parse import quote_plus
             url = "https://duckduckgo.com/?q=" + quote_plus(" ".join(task.split()[:14]))
-        return start(web, url, bool(found))
+        return self.start(web, url, bool(found))
 
-    def start(web: dict, url: str, named: bool) -> dict:
+    def start(self, web: dict, url: str, named: bool) -> dict:
         """Open the first page. ``named``: the user's request holds this address (needed for one on this computer)."""
         try:
             url = normalize(url)
             progress("Mở trình duyệt…")
-            browser = open_browser(headless=True, allow_local=named and drv.is_local(url))
+            browser = self.open_browser(headless=True, allow_local=named and drv.is_local(url))
             progress(f"Mở {url[:80]}…")
             browser.goto(url)
         except BrowseError as exc:
-            return finish(web, str(exc), shot=False)
+            return self.finish(web, str(exc), shot=False)
         web["trace"].append({"do": "goto", "text": url})
         web["history"].append(f"- mở {url}")
         return {"web": web}
 
-    def run_action(browser, web: dict, page: dict, action: dict, approved: bool = False) -> str:
+    def run_action(self, browser, web: dict, page: dict, action: dict, approved: bool = False) -> str:
         """Do one action; a line for the history. Raises BrowseError (told to the model)."""
         do, number, text = action["do"], action["target"], action["text"]
         element = next((i for i in page["items"] if i["n"] == number), None)
@@ -233,27 +237,27 @@ def build_web_graph(llm_factory=None, opener=None, checkpointer=None):
                                                          if element else {}), **({"asked": True} if approved else {})})
         return line
 
-    def approval_text(browser, web: dict, page: dict, why: str, number: int) -> str:
+    def approval_text(self, browser, web: dict, page: dict, why: str, number: int) -> str:
         said = " ".join([web["task"], *web["answers"]])
         rows = [f"- {label}: {value}" + ("" if policy.from_user(value, said) or label == "Chọn" else "  ⚠ AI tự điền, bạn chưa nói")
                 for label, value in browser.filled(number)]
         return (f"{ASK_HEAD}: {why}\nTrang: {page['url'][:200]}\n" + ("Nội dung sẽ gửi:\n" + "\n".join(rows) + "\n" if rows else "")
                 + "y = đồng ý · n = không, dừng lại · hoặc gõ điều cần sửa")
 
-    def work(state: WebState) -> dict:
+    def work(self, state: WebState) -> dict:
         web = {**state["web"], "question": None}
         browser = drv.current()
         if browser is None:
-            return finish(web, "Trình duyệt đã đóng (chờ quá 20 phút hoặc hub vừa khởi động lại). Hãy gửi lại yêu cầu.", shot=False)
+            return self.finish(web, "Trình duyệt đã đóng (chờ quá 20 phút hoặc hub vừa khởi động lại). Hãy gửi lại yêu cầu.", shot=False)
         try:
-            return steps(browser, web)
+            return self.steps(browser, web)
         except BrowseError as exc:
-            return finish(web, f"Trình duyệt dừng giữa chừng: {exc}", shot=False)
+            return self.finish(web, f"Trình duyệt dừng giữa chừng: {exc}", shot=False)
         except BaseException:                           # /stop, no quota: never leave a browser behind
             drv.close_driver()
             raise
 
-    def steps(browser, web: dict) -> dict:
+    def steps(self, browser, web: dict) -> dict:
         if approved := web.pop("approved", None):
             page = browser.look()
             element = next((i for i in page["items"] if i["n"] == approved["target"]), None)
@@ -261,31 +265,31 @@ def build_web_graph(llm_factory=None, opener=None, checkpointer=None):
             if not same:
                 web["history"].append("- trang đã đổi sau khi người dùng duyệt: CHƯA gửi, xem lại")
             else:
-                line = run_action(browser, web, page, approved, approved=True)
+                line = self.run_action(browser, web, page, approved, approved=True)
                 web["history"].append(f"- {line} (người dùng đã duyệt)")
                 web["sent"] = [*web["sent"], approved["why"]]
                 web["typed"] = False
-        if web.get("replay") is not None and (stop := play_again(browser, web)):
+        if web.get("replay") is not None and (stop := self.play_again(browser, web)):
             return stop
         while True:
             page = browser.look()
             if not web["left"]:
-                return finish(web, f"Đã dùng hết {web['used']} lượt mà chưa xong. Đang ở: {page['title']} ({page['url']}).")
+                return self.finish(web, f"Đã dùng hết {web['used']} lượt mà chưa xong. Đang ở: {page['title']} ({page['url']}).")
             progress(f"Web Agent bước {web['used'] + 1}: {(page['title'] or page['url'])[:60]}…")
-            step = llm().with_structured_output(WebStep).invoke(build_prompt(web, page))
+            step = self.llm().with_structured_output(WebStep).invoke(build_prompt(web, page))
             step = step if isinstance(step, WebStep) else WebStep.model_validate(step)
             web["used"], web["left"] = web["used"] + 1, web["left"] - 1
             if step.ask.strip() and not step.actions:
-                return wait_for(web, "question", f"{QUESTION_HEAD}: {step.ask.strip()}")
+                return self.wait_for(web, "question", f"{QUESTION_HEAD}: {step.ask.strip()}")
             if step.finish.strip() and not step.actions:
-                return finish(web, step.finish, done=True)
+                return self.finish(web, step.finish, done=True)
             if not step.actions:
-                return finish(web, step.note.strip() or "Không biết làm gì tiếp trên trang này.")
-            stop = run_actions(browser, web, page, [a.model_dump() for a in step.actions[:MAX_ACTIONS]])
+                return self.finish(web, step.note.strip() or "Không biết làm gì tiếp trên trang này.")
+            stop = self.run_actions(browser, web, page, [a.model_dump() for a in step.actions[:MAX_ACTIONS]])
             if stop:
                 return stop
 
-    def play_again(browser, web: dict) -> dict | None:
+    def play_again(self, browser, web: dict) -> dict | None:
         """The steps of a saved task, without the model; None = the model takes over from here."""
         while web["replay"]:
             step, page, done = web["replay"][0], browser.look(), len(web["trace"])
@@ -294,20 +298,20 @@ def build_web_graph(llm_factory=None, opener=None, checkpointer=None):
                 web["history"].append(f"- chạy lại tới đây thì không thấy «{step.get('name')}»: trang đã đổi, làm tiếp từ đây")
                 break
             web["replay"] = web["replay"][1:]
-            stop = run_actions(browser, web, page, [{"do": step["do"], "target": element["n"] if element else 0, "text": step["text"]}])
+            stop = self.run_actions(browser, web, page, [{"do": step["do"], "target": element["n"] if element else 0, "text": step["text"]}])
             if stop:
                 return stop
             if len(web["trace"]) == done:
                 break
         finished, web["replay"] = not web["replay"], None
-        return finish(web, f"Đã chạy lại xong. Đang ở: {browser.look()['title']}.", done=True) if finished and web["sent"] else None
+        return self.finish(web, f"Đã chạy lại xong. Đang ở: {browser.look()['title']}.", done=True) if finished and web["sent"] else None
 
-    def run_actions(browser, web: dict, page: dict, actions: list[dict]) -> dict | None:
+    def run_actions(self, browser, web: dict, page: dict, actions: list[dict]) -> dict | None:
         signature = json.dumps([page["url"], len(page["text"]), page["scrolled"], actions])
         web["repeat"] = web.get("repeat", 0) + 1 if signature == web.get("last") else 0
         web["last"] = signature
         if web["repeat"] >= 2:
-            return finish(web, "Thao tác lặp lại mà trang không đổi nên tôi dừng. Trang có thể chặn tự động hoặc cần bạn làm tay.")
+            return self.finish(web, "Thao tác lặp lại mà trang không đổi nên tôi dừng. Trang có thể chặn tự động hoặc cần bạn làm tay.")
         for action in actions:
             element = next((i for i in page["items"] if i["n"] == action["target"]), None)
             if action["target"] and element is None and action["do"] not in {"goto", "scroll", "back", "wait"}:
@@ -317,13 +321,13 @@ def build_web_graph(llm_factory=None, opener=None, checkpointer=None):
             if verdict == policy.ASK and page["captcha"]:
                 verdict, why = policy.USER, "trang có CAPTCHA, cần bạn xác minh rồi tự bấm gửi"
             if verdict == policy.USER:
-                return hand_over(browser, web, why)
+                return self.hand_over(browser, web, why)
             if verdict == policy.ASK:
-                return wait_for(web, "approve", approval_text(browser, web, page, why, action["target"]),
+                return self.wait_for(web, "approve", self.approval_text(browser, web, page, why, action["target"]),
                                 action={**action, "url": page["url"], "name": (element or {}).get("name", ""), "why": why})
             progress(f"Web Agent: {action['do']} {(element or {}).get('name', '') or action['text']}"[:90])
             try:
-                line = run_action(browser, web, page, action)
+                line = self.run_action(browser, web, page, action)
             except BrowseError as exc:
                 web["history"].append(f"- {action['do']} không được: {exc}")
                 return None
@@ -339,57 +343,60 @@ def build_web_graph(llm_factory=None, opener=None, checkpointer=None):
                 return None
         return None
 
-    def hand_over(browser, web: dict, why: str) -> dict:
+    def hand_over(self, browser, web: dict, why: str) -> dict:
         if browser.headless:
             how = "Trả lời `mở` để hiện cửa sổ trình duyệt trên máy tính (form có thể phải điền lại), làm xong thì trả lời `xong`."
         else:
             how = "Hãy làm bước đó trong cửa sổ trình duyệt đang mở trên máy tính rồi trả lời `xong`."
-        return wait_for(web, "hand", f"{HAND_HEAD}: {why}.\n{how}\nHoặc `dừng` để dừng lại.")
+        return self.wait_for(web, "hand", f"{HAND_HEAD}: {why}.\n{how}\nHoặc `dừng` để dừng lại.")
 
-    def ask(state: WebState) -> dict:
+    def ask(self, state: WebState) -> dict:
         question = state["web"]["question"]
         answer = " ".join(str(interrupt(question["text"]) or "").split())    # nothing before this line has an effect
         web, short = {**state["web"], "question": None}, answer.casefold().strip(" .!")
         kind = question["kind"]
         if short in _STOP and (kind != "question" or short not in {"n", "no", "không", "khong"}):
-            return finish(web, "Đã dừng, chưa gửi gì thêm.")
+            return self.finish(web, "Đã dừng, chưa gửi gì thêm.")
         if kind == "approve":
             if short in _YES:
                 return {"web": {**web, "approved": question["action"]}}
             web["history"] = [*web["history"], "- người dùng CHƯA duyệt gửi, muốn sửa trước"]
         if kind == "hand":
             if short in {"mở", "mo", "mở cửa sổ", "open"}:
-                return reopen(web)
+                return self.reopen(web)
             web["history"] = [*web["history"], "- người dùng đã tự làm bước vừa rồi trong cửa sổ trình duyệt"]
             return {"web": {**web, "typed": False, "left": max(web["left"], 2)}}
         web["answers"] = [*web["answers"], answer]
         return {"web": {**web, "left": max(web["left"], 2)}}
 
-    def reopen(web: dict) -> dict:
+    def reopen(self, web: dict) -> dict:
         browser = drv.current()
         try:
             url = browser.look()["url"] if browser else ""
             local = browser.allow_local if browser else False
-            browser = open_browser(headless=False, allow_local=local)
+            browser = self.open_browser(headless=False, allow_local=local)
             if url.startswith("http"):
                 browser.goto(url)
         except BrowseError as exc:
-            return finish(web, f"Không mở được cửa sổ: {exc}", shot=False)
+            return self.finish(web, f"Không mở được cửa sổ: {exc}", shot=False)
         web["history"] = [*web["history"], "- đã mở lại trang trong cửa sổ hiện trên máy tính; form trống, cần điền lại nếu đã điền"]
         web["typed"] = False
         return {"web": {**web, "question": {"kind": "hand", "text":
                 f"{HAND_HEAD}: cửa sổ trình duyệt đang mở trên máy tính.\nĐăng nhập hoặc xác minh ở đó rồi trả lời `xong`, "
                 "tôi làm tiếp phần còn lại. Đã làm hết thì cũng trả lời `xong`.\nHoặc `dừng` để dừng lại."}}}
 
-    def after(state: WebState) -> str:
+    def after(self, state: WebState) -> str:
         web = state.get("web") or {}
         return END if not web else "ask" if web.get("question") else "work"
 
+
+def build_web_graph(llm_factory=None, opener=None, checkpointer=None):
+    n = WebNodes(llm_factory, opener)
     graph = StateGraph(WebState)
-    graph.add_node("prepare", prepare)
-    graph.add_node("work", work)
-    graph.add_node("ask", ask)
+    graph.add_node("prepare", n.prepare)
+    graph.add_node("work", n.work)
+    graph.add_node("ask", n.ask)
     graph.add_edge(START, "prepare")
     for name in ("prepare", "work", "ask"):
-        graph.add_conditional_edges(name, after, {END: END, "ask": "ask", "work": "work"})
+        graph.add_conditional_edges(name, n.after, {END: END, "ask": "ask", "work": "work"})
     return graph.compile(checkpointer=checkpointer)

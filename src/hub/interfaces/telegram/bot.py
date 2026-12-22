@@ -15,7 +15,7 @@ import threading
 import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from dotenv import load_dotenv
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
@@ -46,6 +46,10 @@ from .line import Line, make_processor
 from .status import run_with_status
 from ...usage import privacy_report, record_turn, usage_report
 from ...schedules import ScheduleStore, inbox_for, schedule_reply
+
+if TYPE_CHECKING:                          # optional dependency: imported when the bot starts
+    from telegram import Update
+    from telegram.ext import ContextTypes
 
 LOGGER = logging.getLogger("agent_hub.telegram")
 DATA_UPLOADS = {".xlsx", ".xlsm", ".csv", ".tsv"}   # sent to /data instead of document Q&A
@@ -875,104 +879,65 @@ def menu_commands(agent_names) -> list[tuple[str, str]]:
     return [(name, text) for name, text in [*MENU[:2], *extra, *MENU[2:]] if name not in agents or name in known]
 
 
-def main() -> None:
-    """Console entry point: `hub-telegram`."""
-    load_dotenv()
-    token = os.getenv("HUB_TELEGRAM_BOT_TOKEN", "").strip()
-    if not token:
-        raise SystemExit("Thiếu HUB_TELEGRAM_BOT_TOKEN trong file .env.")
-    allowed_user_id = _allowed_user_id()
-    # One bot per data dir: a second one polling the same token gets 409 Conflict from Telegram.
-    from .service import hold_bot_lock
-    _instance_lock = hold_bot_lock()  # noqa: F841 (held until the process exits)
+class BotHandlers:
+    """What the bot does with each kind of message; one object per running bot."""
 
-    try:
-        from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-        from telegram.ext import (
-            Application,
-            CallbackQueryHandler,
-            CommandHandler,
-            ContextTypes,
-            MessageHandler,
-            filters,
-        )
-    except ImportError as exc:
-        raise SystemExit(
-            'Chưa cài Telegram dependency. Chạy: pip install -e ".[telegram]"'
-        ) from exc
+    def __init__(self, hub: TelegramHub, store: MemoryStore, allowed_user_id: int):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup          # optional dependency: main() has checked it
+        self.InlineKeyboardButton, self.InlineKeyboardMarkup = InlineKeyboardButton, InlineKeyboardMarkup
+        self.hub, self.store, self.allowed_user_id = hub, store, allowed_user_id
+        self.schedules = ScheduleStore(store.directory / "schedules.json")
+        self.agent_names = sorted(hub.agent_names)
+        self.pad = guard.Pad()
+        self.latest_message: dict[int, int] = {}                       # chat → the user's newest message
+        self.line = Line(hub.ready)
+        hub.queued = lambda: [job.label for job in self.line.jobs]
 
-    logging.basicConfig(
-        level=os.getenv("HUB_TELEGRAM_LOG_LEVEL", "INFO").upper(),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
-
-    from .service import quiet_logs
-    quiet_logs(token)
-
-    # Match CLI startup: register built-in tools and optional MCP tools once.
-    tool_registry = register_builtin_tools()
-    if has_mcp_servers():
-        try:
-            asyncio.run(load_mcp_tools(tool_registry))
-        except Exception:
-            LOGGER.exception("MCP startup warning; bot will continue without MCP tools")
-
-    store = MemoryStore()
-    sessions = TelegramSessionStore(store.directory)
-    hub = TelegramHub(build_hub(), store, sessions)
-    schedules = ScheduleStore(store.directory / "schedules.json")
-    agent_names = sorted(hub.agent_names)
-
-    pad = guard.Pad()
-    latest_message: dict[int, int] = {}                       # chat → the user's newest message
-    line = Line(hub.ready)
-    hub.queued = lambda: [job.label for job in line.jobs]
-
-    async def authorized(update: Update, pin: str = "") -> bool:
+    async def authorized(self, update: Update, pin: str = "") -> bool:
         """The owner's account, and the bot is not locked. `pin`: what this is called when it needs the PIN first."""
         user = update.effective_user
-        if user is None or user.id != allowed_user_id:
+        if user is None or user.id != self.allowed_user_id:
             LOGGER.warning("Rejected Telegram update from user_id=%s", getattr(user, "id", None))
             return False
         if update.callback_query is None and update.effective_message is not None:
-            latest_message[update.effective_chat.id] = update.effective_message.message_id
+            self.latest_message[update.effective_chat.id] = update.effective_message.message_id
         if guard.locked():
             if update.callback_query is None and update.effective_message is not None:
-                await ask_pin(update, guard.pin_command("", quick.Context("telegram")))
+                await self.ask_pin(update, guard.pin_command("", quick.Context("telegram")))
             return False
         if pin and guard.blocks(quick.Context("telegram")):
-            await ask_pin(update, guard.Ask(pin))
+            await self.ask_pin(update, guard.Ask(pin))
             return False
         return True
 
-    async def ask_pin(update: Update, asked: str, then=None) -> None:
+    async def ask_pin(self, update: Update, asked: str, then=None) -> None:
         """The keypad; `then` runs after the right PIN (default: what `asked` says to run again)."""
         user, chat = update.effective_user, update.effective_chat
         if not isinstance(asked, guard.Ask):                  # locked and only the computer opens it, or no PIN
             await _send_text(update.effective_message, asked)
             return
         text = asked.again
-        if then is None and text.startswith("/") and not quick.find(text) and parse_agent_message(text, hub.agent_names)[0] is None:
+        if then is None and text.startswith("/") and not quick.find(text) and parse_agent_message(text, self.hub.agent_names)[0] is None:
             text = ""                                         # a command of this file (/undo): typed again by the user
         if then is None and text:
             async def then() -> None:
-                await answer_with_status(update, lambda progress: hub.run_message(user.id, chat.id, text, on_progress=progress))
+                await self.answer_with_status(update, lambda progress: self.hub.run_message(user.id, chat.id, text, on_progress=progress))
         again = "" if text or not asked.again else " Đúng mã rồi thì gửi lại lệnh này."
-        markup = InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=data) for label, data in row]
-                                       for row in pad.open(then)])
+        markup = self.InlineKeyboardMarkup([[self.InlineKeyboardButton(label, callback_data=data) for label, data in row]
+                                       for row in self.pad.open(then)])
         await update.effective_message.reply_text(f"{asked}{again}", reply_markup=markup)
 
-    async def pin_pressed(update: Update) -> None:
+    async def pin_pressed(self, update: Update) -> None:
         query = update.callback_query
-        press = await asyncio.to_thread(pad.press, query.data or "")
+        press = await asyncio.to_thread(self.pad.press, query.data or "")
         await query.answer(press.toast or None, show_alert=press.alert)
         if press.text:
             await query.edit_message_text(press.text)
         if press.run is not None:
             await press.run()
 
-    async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+    async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update) or update.effective_message is None:
             return
         await _send_text(
             update.effective_message,
@@ -982,11 +947,11 @@ def main() -> None:
             "/agents, /reset, /help",
         )
 
-    async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+    async def help_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update) or update.effective_message is None:
             return
         lines = ["Agent Hub Telegram", "Gửi câu hỏi bình thường để Supervisor tự chọn agent.", ""]
-        lines.extend(f"/{name} <nội dung>" for name in agent_names)
+        lines.extend(f"/{name} <nội dung>" for name in self.agent_names)
         lines.extend(["/agents — danh sách agent", "/usage [routes] — lượng dùng LLM hôm nay · định tuyến 7 ngày",
                       "/privacy — dữ liệu đã gửi lên LLM",
                       "/allow — thư mục agent được làm việc (xem · thêm · bỏ)",
@@ -1017,76 +982,76 @@ def main() -> None:
                       "/reset — tạo thread mới", "/help — trợ giúp", "", "Việc hằng ngày:", *quick.help_lines()])
         await _send_text(update.effective_message, "\n".join(lines))
 
-    async def agents_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+    async def agents_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update) or update.effective_message is None:
             return
         descriptions = [f"/{a.name} — {a.description}" for a in AGENTS]
         await _send_text(update.effective_message, "\n".join(descriptions))
 
-    async def usage_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+    async def usage_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update) or update.effective_message is None:
             return
         await _send_text(update.effective_message, "```\n" + usage_report(" ".join(context.args or [])) + "\n```")
 
-    async def compress_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+    async def compress_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update) or update.effective_message is None:
             return
         user, chat = update.effective_user, update.effective_chat
 
         async def do() -> None:
-            text = await asyncio.to_thread(hub.compress, user.id, chat.id, " ".join(context.args or []))
+            text = await asyncio.to_thread(self.hub.compress, user.id, chat.id, " ".join(context.args or []))
             await _send_text(update.effective_message, text)
-        await when_free(update, "/compress", do)
+        await self.when_free(update, "/compress", do)
 
-    async def open_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+    async def open_cmd(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update) or update.effective_message is None:
             return
         from ...opener import open_command
         await _send_text(update.effective_message, await asyncio.to_thread(open_command, " ".join(context.args or [])))
 
-    async def model_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+    async def model_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update) or update.effective_message is None:
             return
         from ...model_choice import model_command as model_reply
         await _send_text(update.effective_message, model_reply(" ".join(context.args or [])))
 
-    async def privacy_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+    async def privacy_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update) or update.effective_message is None:
             return
         await _send_text(update.effective_message, "```\n" + privacy_report() + "\n```")
 
-    async def allow_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update, pin="/allow") or update.effective_message is None:
+    async def allow_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update, pin="/allow") or update.effective_message is None:
             return
         from ...workspace import allow_command as allow_text
         await _send_text(update.effective_message, allow_text(" ".join(context.args or [])))
 
-    async def recall_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+    async def recall_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update) or update.effective_message is None:
             return
         query = " ".join(context.args or [])
-        await _send_text(update.effective_message, recall_report(store, query))
+        await _send_text(update.effective_message, recall_report(self.store, query))
 
-    async def schedule_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update, pin="/schedule") or update.effective_message is None:
+    async def schedule_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update, pin="/schedule") or update.effective_message is None:
             return
         args = (update.effective_message.text or "").partition(" ")[2]      # keep ":" "|" and line breaks
-        text = await asyncio.to_thread(schedule_reply, args, schedules, update.effective_chat.id,
+        text = await asyncio.to_thread(schedule_reply, args, self.schedules, update.effective_chat.id,
                                        update.effective_user.id)
         await _send_text(update.effective_message, text)
 
-    async def scheduler_loop(app) -> None:
+    async def scheduler_loop(self, app) -> None:
         while True:
             await asyncio.sleep(30)
             try:
                 if guard.locked():                         # they run once the bot is unlocked
                     continue
-                if await run_due_schedules(hub, schedules, app.bot, allowed_user_id) and line.jobs:
-                    app.create_task(line.go())
+                if await run_due_schedules(self.hub, self.schedules, app.bot, self.allowed_user_id) and self.line.jobs:
+                    app.create_task(self.line.go())
             except Exception:
                 LOGGER.exception("Scheduled run failed")
 
-    async def background_loop(app) -> None:
+    async def background_loop(self, app) -> None:
         """Reminders, timers, watched pages…: not behind the turn lock, an agent at work must not delay them."""
         held: list = []                                     # what came up while the bot was locked
         while True:
@@ -1094,72 +1059,72 @@ def main() -> None:
             try:
                 held += await asyncio.to_thread(background.collect)
                 while held and not guard.locked():
-                    await deliver_event(app.bot, held.pop(0))
+                    await self.deliver_event(app.bot, held.pop(0))
             except Exception:
                 LOGGER.exception("Background delivery failed")
 
-    async def deliver_event(bot, event) -> None:
-        chat_id = event.chat_id or allowed_user_id
+    async def deliver_event(self, bot, event) -> None:
+        chat_id = event.chat_id or self.allowed_user_id
         rows = getattr(event.text, "buttons", None)
-        markup = InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=f"q|{command}")
+        markup = self.InlineKeyboardMarkup([[self.InlineKeyboardButton(label, callback_data=f"q|{command}")
                                         for label, command in row] for row in rows]) if rows else None
         await _send_to_chat(bot, chat_id, event.text, markup)
         for path in getattr(event.text, "files", []):
             with Path(path).open("rb") as handle:
                 await bot.send_document(chat_id=chat_id, document=handle, filename=Path(path).name)
-        await asyncio.to_thread(inbox_for(schedules).add_text, event.title, background._plain(event.text))
+        await asyncio.to_thread(inbox_for(self.schedules).add_text, event.title, background._plain(event.text))
 
-    async def start_scheduler(app) -> None:
+    async def start_scheduler(self, app) -> None:
         from telegram import BotCommand
 
         from .service import mark_ready
         mark_ready(getattr(app.bot, "username", "") or "")        # Telegram accepted the token
         try:          # the "/" menu in Telegram; a failure here must not stop the bot
-            await app.bot.set_my_commands([BotCommand(name, text) for name, text in menu_commands(hub.agent_names)])
+            await app.bot.set_my_commands([BotCommand(name, text) for name, text in menu_commands(self.hub.agent_names)])
         except Exception:
             LOGGER.warning("Could not set the Telegram command menu", exc_info=True)
-        app.create_task(scheduler_loop(app))
-        app.create_task(background_loop(app))
+        app.create_task(self.scheduler_loop(app))
+        app.create_task(self.background_loop(app))
 
-    async def reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+    async def reset_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update) or update.effective_message is None:
             return
         user, chat = update.effective_user, update.effective_chat
 
         async def do() -> None:
-            hub.reset(user.id, chat.id)
-            project = hub.desk(user.id, chat.id).project
+            self.hub.reset(user.id, chat.id)
+            project = self.hub.desk(user.id, chat.id).project
             await _send_text(update.effective_message, "Đã bắt đầu hội thoại mới" + (f" trong dự án {projects.label(project)}" if project else "")
                              + ". Hội thoại cũ vẫn được giữ: /sessions")
-        await when_free(update, "/reset", do)
+        await self.when_free(update, "/reset", do)
 
-    async def put_in_line(update: Update, label: str, run) -> None:
+    async def put_in_line(self, update: Update, label: str, run) -> None:
         """This has to wait for the running work: say so, with a way out."""
         from ...agents.code import hints
-        ahead, running = len(line.jobs), hub.busy()
-        job = line.add(label, (update.effective_user.id, update.effective_chat.id), run)
+        ahead, running = len(self.line.jobs), self.hub.busy()
+        job = self.line.add(label, (update.effective_user.id, update.effective_chat.id), run)
         rows = [[("✖ Bỏ việc này", f"w|{job.id}|x")]]
         if running is not None and running.agent == "code" and hints.running() and not label.startswith("/"):
             rows.insert(0, [("💡 Đưa luôn vào việc đang làm", f"w|{job.id}|h")])
-        markup = InlineKeyboardMarkup([[InlineKeyboardButton(text, callback_data=data) for text, data in row] for row in rows])
+        markup = self.InlineKeyboardMarkup([[self.InlineKeyboardButton(text, callback_data=data) for text, data in row] for row in rows])
         await _send_text(update.effective_message, side.queued_text(label, running, ahead), markup)
-        await line.go()                                       # the work may have ended just now
+        await self.line.go()                                       # the work may have ended just now
 
-    async def when_free(update: Update, label: str, do) -> None:
+    async def when_free(self, update: Update, label: str, do) -> None:
         """Commands that change the conversation or files: right away, or in line behind the running agent."""
-        await (put_in_line(update, label, do) if hub.busy() else do())
+        await (self.put_in_line(update, label, do) if self.hub.busy() else do())
 
-    async def line_pressed(query) -> None:
+    async def line_pressed(self, query) -> None:
         from ...agents.code import hints
         _w, job_id, choice = ((query.data or "").split("|") + ["", ""])[:3]
-        job = line.take(job_id)
+        job = self.line.take(job_id)
         await query.answer(None if job else "Việc này đã được làm hoặc đã bỏ.")
         if job is None:
             text = None
         elif choice == "h" and hints.running():
             text = f"💡 «{job.label}»\n{hints.add_hint(job.label)}"
         elif choice == "h":                                   # the agent has just finished: it keeps its place
-            line.jobs.insert(0, job)
+            self.line.jobs.insert(0, job)
             text = f"Việc trước đã xong, «{job.label}» được làm ngay sau đây."
         else:
             text = f"✖ Đã bỏ «{job.label}»."
@@ -1167,66 +1132,66 @@ def main() -> None:
             await (query.edit_message_text(text) if text else query.edit_message_reply_markup(reply_markup=None))
         except Exception:
             LOGGER.debug("Could not update the queue message", exc_info=True)
-        await line.go()
+        await self.line.go()
 
-    def drop_line() -> str:
-        count = line.clear()
+    def drop_line(self) -> str:
+        count = self.line.clear()
         return f"\nĐã bỏ {count} việc đang xếp hàng." if count else ""
 
-    def question_markup(question: str | None):
+    def question_markup(self, question: str | None):
         rows = buttons_for(question or "")
         if not rows:
             return None
         token = question_token(question)
-        return InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=encode(answer, token))
+        return self.InlineKeyboardMarkup([[self.InlineKeyboardButton(label, callback_data=encode(answer, token))
                                       for label, answer in row] for row in rows])
 
-    async def answer_with_status(update: Update, work) -> None:
+    async def answer_with_status(self, update: Update, work) -> None:
         """Show a live "⏳ <bước> · Ns" status while ``work(on_progress)`` runs, then send the answer.
         When the answer is an agent question (approve patch, choose project...), buttons are attached."""
         before = update.effective_message.message_id
         reply = await run_with_status(update.effective_message, work)
-        await deliver(update, reply, quote=latest_message.get(update.effective_chat.id, before) != before and update.callback_query is None)
-        await send_memory_offer(update)
-        await line.go()
+        await self.deliver(update, reply, quote=self.latest_message.get(update.effective_chat.id, before) != before and update.callback_query is None)
+        await self.send_memory_offer(update)
+        await self.line.go()
 
-    async def deliver(update: Update, reply: str, quote: bool = False) -> None:
+    async def deliver(self, update: Update, reply: str, quote: bool = False) -> None:
         if isinstance(reply, side.Later):
             user, chat, request = update.effective_user, update.effective_chat, str(reply)
-            await put_in_line(update, reply.label, lambda: answer_with_status(
-                update, lambda progress: hub.run_message(user.id, chat.id, request, on_progress=progress, queued=True)))
+            await self.put_in_line(update, reply.label, lambda: self.answer_with_status(
+                update, lambda progress: self.hub.run_message(user.id, chat.id, request, on_progress=progress, queued=True)))
             return
-        markup = await waiting_markup(update, reply)
-        if line.jobs and not isinstance(reply, guard.Ask) and await asyncio.to_thread(hub.waiting_question, update.effective_user.id, update.effective_chat.id):      # it stands still until then
-            text = f"{reply}\n\n⏭ Bạn trả lời xong tôi làm tiếp: «{line.jobs[0].label}»"
+        markup = await self.waiting_markup(update, reply)
+        if self.line.jobs and not isinstance(reply, guard.Ask) and await asyncio.to_thread(self.hub.waiting_question, update.effective_user.id, update.effective_chat.id):      # it stands still until then
+            text = f"{reply}\n\n⏭ Bạn trả lời xong tôi làm tiếp: «{self.line.jobs[0].label}»"
             reply = reply.with_text(text) if isinstance(reply, quick.Reply) else text
-        await send_reply(update, reply, markup, quote)
+        await self.send_reply(update, reply, markup, quote)
 
-    async def waiting_markup(update: Update, reply: str):
+    async def waiting_markup(self, update: Update, reply: str):
         """Buttons of the agent's question when the reply shows it."""
         user, chat = update.effective_user, update.effective_chat
         try:
-            question = await asyncio.to_thread(hub.waiting_question, user.id, chat.id)
-            return question_markup(question) if question and question in reply else None
+            question = await asyncio.to_thread(self.hub.waiting_question, user.id, chat.id)
+            return self.question_markup(question) if question and question in reply else None
         except Exception:
             LOGGER.exception("Could not build answer buttons")
             return None
 
-    async def send_reply(update: Update, reply: str, markup=None, quote: bool = False) -> None:
+    async def send_reply(self, update: Update, reply: str, markup=None, quote: bool = False) -> None:
         """Text, then screenshots/charts named in it and the files of a quick Reply."""
         if isinstance(reply, guard.Ask):
-            await ask_pin(update, reply)
+            await self.ask_pin(update, reply)
             return
         buttons = getattr(reply, "buttons", None)
         if markup is None and buttons:
-            markup = InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=f"q|{command}")
+            markup = self.InlineKeyboardMarkup([[self.InlineKeyboardButton(label, callback_data=f"q|{command}")
                                             for label, command in row] for row in buttons])
         await _send_text(update.effective_message, reply, markup, quote)
         await _send_attachments(update.effective_message, reply)
         await _send_files(update.effective_message, getattr(reply, "files", []))
-        await send_spoken(update, reply)
+        await self.send_spoken(update, reply)
 
-    async def send_spoken(update: Update, reply: str) -> None:
+    async def send_spoken(self, update: Update, reply: str) -> None:
         """/voice: the answer read aloud after its text; a failure only goes to the log."""
         message, chat = update.effective_message, update.effective_chat
         from_voice = update.callback_query is None and bool(getattr(message, "voice", None))
@@ -1240,32 +1205,32 @@ def main() -> None:
             return
         await _send_files(message, [path])
 
-    async def send_memory_offer(update: Update) -> None:
+    async def send_memory_offer(self, update: Update) -> None:
         """The agent's suggestion of something to remember: saved only when the user taps Lưu."""
         from ...memory.suggest import offer_text
         user, chat = update.effective_user, update.effective_chat
-        item = hub.take_memory_offer(user.id, chat.id)
+        item = self.hub.take_memory_offer(user.id, chat.id)
         if not item:
             return
-        markup = InlineKeyboardMarkup([[InlineKeyboardButton("💾 Lưu", callback_data=f"m|{item['id']}|y"),
-                                        InlineKeyboardButton("Bỏ qua", callback_data=f"m|{item['id']}|n")]])
+        markup = self.InlineKeyboardMarkup([[self.InlineKeyboardButton("💾 Lưu", callback_data=f"m|{item['id']}|y"),
+                                        self.InlineKeyboardButton("Bỏ qua", callback_data=f"m|{item['id']}|n")]])
         await update.effective_message.reply_text(offer_text(item), reply_markup=markup)
 
-    async def button_pressed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def button_pressed(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         query = update.callback_query
         if query is None:
             return
         user = update.effective_user
-        if (query.data or "").startswith("p|") and user is not None and user.id == allowed_user_id:      # also when locked
-            await pin_pressed(update)
+        if (query.data or "").startswith("p|") and user is not None and user.id == self.allowed_user_id:      # also when locked
+            await self.pin_pressed(update)
             return
-        if not await authorized(update):
-            await query.answer("🔒 Bot đang khoá: /pin" if user is not None and user.id == allowed_user_id else None)
+        if not await self.authorized(update):
+            await query.answer("🔒 Bot đang khoá: /pin" if user is not None and user.id == self.allowed_user_id else None)
             return
         user, chat = update.effective_user, update.effective_chat
         if (query.data or "").startswith("m|"):                   # memory suggestion: Lưu / Bỏ qua
             _m, suggestion_id, choice = ((query.data or "").split("|") + ["", ""])[:3]
-            text = await asyncio.to_thread(hub.decide_memory, suggestion_id, choice == "y")
+            text = await asyncio.to_thread(self.hub.decide_memory, suggestion_id, choice == "y")
             await query.answer()
             try:
                 await query.edit_message_text(text)
@@ -1274,7 +1239,7 @@ def main() -> None:
                 await query.message.reply_text(text)
             return
         if (query.data or "").startswith("w|"):                   # a queued request: drop it, or hand it to the running agent
-            await line_pressed(query)
+            await self.line_pressed(query)
             return
         if (query.data or "").startswith("q|"):                   # a button of a quick command: runs that command
             await query.answer()
@@ -1282,10 +1247,10 @@ def main() -> None:
                 await query.edit_message_reply_markup(reply_markup=None)
             except Exception:
                 swallowed()
-            await run_quick_update(update, (query.data or "")[2:])
+            await self.run_quick_update(update, (query.data or "")[2:])
             return
         parsed = decode(query.data or "")
-        question = await asyncio.to_thread(hub.waiting_question, user.id, chat.id)
+        question = await asyncio.to_thread(self.hub.waiting_question, user.id, chat.id)
         stale = parsed is None or question is None or question_token(question) != parsed[0]
         await query.answer("Nút này thuộc yêu cầu đã xong hoặc đã đổi; dùng tin nhắn mới nhất." if stale else None)
         try:
@@ -1295,122 +1260,122 @@ def main() -> None:
         if stale:
             return
         answer = parsed[1]
-        await answer_with_status(update, lambda progress: hub.run_message(user.id, chat.id, answer,
+        await self.answer_with_status(update, lambda progress: self.hub.run_message(user.id, chat.id, answer,
                                                                           on_progress=progress))
 
-    async def run_quick_update(update: Update, text: str) -> None:
+    async def run_quick_update(self, update: Update, text: str) -> None:
         user, chat = update.effective_user, update.effective_chat
         found = quick.find(text)
         if found and found[0].uses_llm(found[1]):
-            await answer_with_status(update, lambda progress: hub.run_quick(user.id, chat.id, text, progress))
+            await self.answer_with_status(update, lambda progress: self.hub.run_quick(user.id, chat.id, text, progress))
             return
-        reply = await asyncio.to_thread(hub.run_quick, user.id, chat.id, text)
+        reply = await asyncio.to_thread(self.hub.run_quick, user.id, chat.id, text)
         if found and found[0].name in {"stop", "lock"}:
-            reply = str(reply) + drop_line()
-        await deliver(update, reply)
+            reply = str(reply) + self.drop_line()
+        await self.deliver(update, reply)
 
-    async def quick_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def quick_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         text = (update.effective_message.text or "") if update.effective_message is not None else ""
-        if re.match(r"/pin\S*\s", text) and update.effective_user is not None and update.effective_user.id == allowed_user_id:
+        if re.match(r"/pin\S*\s", text) and update.effective_user is not None and update.effective_user.id == self.allowed_user_id:
             try:
                 await update.effective_message.delete()       # somebody typed the PIN into the chat: do not leave it there
             except Exception:
                 LOGGER.warning("Could not delete a message that may hold the PIN")
-        if not await authorized(update) or update.effective_message is None:
+        if not await self.authorized(update) or update.effective_message is None:
             return
-        await run_quick_update(update, text)
+        await self.run_quick_update(update, text)
 
-    async def agent_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+    async def agent_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update) or update.effective_message is None:
             return
         text = update.effective_message.text or ""
         user, chat = update.effective_user, update.effective_chat
-        await answer_with_status(
-            update, lambda progress: hub.run_message(user.id, chat.id, text, on_progress=progress))
+        await self.answer_with_status(
+            update, lambda progress: self.hub.run_message(user.id, chat.id, text, on_progress=progress))
 
-    async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+    async def text_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update) or update.effective_message is None:
             return
         text = update.effective_message.text or ""
         user, chat = update.effective_user, update.effective_chat
         if is_stop_word(text, chat.id, user.id):
-            await _send_text(update.effective_message, cancel.stop_reply() + drop_line())
+            await _send_text(update.effective_message, cancel.stop_reply() + self.drop_line())
             return
         if guard.is_lock_word(text):
-            await _send_text(update.effective_message, guard.lock_command("", None) + drop_line())
+            await _send_text(update.effective_message, guard.lock_command("", None) + self.drop_line())
             return
-        await answer_with_status(
-            update, lambda progress: hub.run_message(user.id, chat.id, text, on_progress=progress))
+        await self.answer_with_status(
+            update, lambda progress: self.hub.run_message(user.id, chat.id, text, on_progress=progress))
 
-    async def undo_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update, pin="/undo") or update.effective_message is None:
+    async def undo_cmd(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update, pin="/undo") or update.effective_message is None:
             return
         user, chat = update.effective_user, update.effective_chat
         args = " ".join(context.args or [])
 
         def work() -> str:
-            return undo_command(args, hub.active_project(user.id, chat.id))
+            return undo_command(args, self.hub.active_project(user.id, chat.id))
 
         async def do() -> None:          # never restore files while a code-agent turn is writing them
-            reply = await asyncio.to_thread(lambda: hub.run_exclusive(user.id, chat.id, work, alone=True))
+            reply = await asyncio.to_thread(lambda: self.hub.run_exclusive(user.id, chat.id, work, alone=True))
             await _send_text(update.effective_message, reply)
-        await when_free(update, f"/undo {args}".strip(), do)
+        await self.when_free(update, f"/undo {args}".strip(), do)
 
-    async def doctor_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+    async def doctor_cmd(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update) or update.effective_message is None:
             return
         ping = any(arg.lower() == "ping" for arg in context.args or [])
         if ping:
             user, chat = update.effective_user, update.effective_chat
-            reply = await asyncio.to_thread(hub.run_exclusive, user.id, chat.id, lambda: run_doctor(ping=True))
+            reply = await asyncio.to_thread(self.hub.run_exclusive, user.id, chat.id, lambda: run_doctor(ping=True))
         else:
             reply = await asyncio.to_thread(run_doctor)
         await _send_text(update.effective_message, reply)
 
-    async def review_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def review_cmd(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         posts = len(context.args or []) > 2                    # /review pr 12 gửi: writes on GitHub
-        if not await authorized(update, pin="/review" if posts else "") or update.effective_message is None:
+        if not await self.authorized(update, pin="/review" if posts else "") or update.effective_message is None:
             return
         user, chat = update.effective_user, update.effective_chat
         args = " ".join(context.args or [])
 
         def work(progress) -> str:
-            return hub.run_exclusive(
-                user.id, chat.id, lambda: run_review(args, hub.active_project(user.id, chat.id)),
+            return self.hub.run_exclusive(
+                user.id, chat.id, lambda: run_review(args, self.hub.active_project(user.id, chat.id)),
                 on_progress=progress, history=(f"/review {args}".strip(), "review"))
 
-        await answer_with_status(update, work)
+        await self.answer_with_status(update, work)
 
-    def ask_document(update: Update, path: Path, question: str, name: str):
+    def ask_document(self, update: Update, path: Path, question: str, name: str):
         user, chat = update.effective_user, update.effective_chat
         label = f"[tài liệu {name}] {question or 'tóm tắt'}"
 
         def work(progress) -> str:
-            return hub.run_exclusive(user.id, chat.id, lambda: document_answer(path, question, name),
+            return self.hub.run_exclusive(user.id, chat.id, lambda: document_answer(path, question, name),
                                      on_progress=progress, history=(label, "docs"))
 
-        return answer_with_status(update, work)
+        return self.answer_with_status(update, work)
 
-    async def doc_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+    async def doc_cmd(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update) or update.effective_message is None:
             return
         chat = update.effective_chat
         args = " ".join(context.args or []).strip()
         if args.lower() in {"clear", "xoá", "xóa"}:
-            removed = clear_uploads(store, chat.id)
+            removed = clear_uploads(self.store, chat.id)
             await _send_text(update.effective_message,
                              f"Đã xoá {removed} file đã tải lên." if removed else "Không có file nào để xoá.")
             return
-        path = latest_upload(store, chat.id)
+        path = latest_upload(self.store, chat.id)
         if path is None:
             await _send_text(update.effective_message,
                              "Chưa có tài liệu nào. Gửi file PDF/DOCX/TXT (caption là câu hỏi), "
                              "sau đó dùng /doc <câu hỏi> để hỏi tiếp.")
             return
-        await ask_document(update, path, args, path.name)
+        await self.ask_document(update, path, args, path.name)
 
-    async def document_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+    async def document_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update) or update.effective_message is None:
             return
         message, chat = update.effective_message, update.effective_chat
         document = message.document
@@ -1418,7 +1383,7 @@ def main() -> None:
             return
         name = document.file_name or "document"
         if is_image_path(name):              # image sent "as file" (uncompressed): same flow as a photo
-            await image_message(update, document, name, getattr(document, "file_size", None))
+            await self.image_message(update, document, name, getattr(document, "file_size", None))
             return
         data_file = Path(name).suffix.lower() in DATA_UPLOADS     # spreadsheets go to the Data Agent
         try:
@@ -1435,7 +1400,7 @@ def main() -> None:
         if document.file_size and document.file_size > limit:
             await _send_text(message, too_big)
             return
-        folder = uploads_dir(store, chat.id)
+        folder = uploads_dir(self.store, chat.id)
         folder.mkdir(parents=True, exist_ok=True)
         target = folder / safe_upload_name(name)
         try:
@@ -1449,16 +1414,16 @@ def main() -> None:
             target.unlink(missing_ok=True)
             await _send_text(message, too_big)
             return
-        clear_uploads(store, chat.id, keep=5)       # keep only the newest few uploads per chat
+        clear_uploads(self.store, chat.id, keep=5)       # keep only the newest few uploads per chat
         if data_file:                                # 0 requests for the overview and plain questions
             request = f'/data "{target}" | {(message.caption or "").strip()}'.rstrip(" |")
             user = update.effective_user
-            await answer_with_status(update, lambda progress: hub.run_message(user.id, chat.id, request,
+            await self.answer_with_status(update, lambda progress: self.hub.run_message(user.id, chat.id, request,
                                                                               on_progress=progress))
             return
-        await ask_document(update, target, (message.caption or "").strip(), name)
+        await self.ask_document(update, target, (message.caption or "").strip(), name)
 
-    async def image_message(update: Update, telegram_object, name: str, size: int | None) -> None:
+    async def image_message(self, update: Update, telegram_object, name: str, size: int | None) -> None:
         message, chat, user = update.effective_message, update.effective_chat, update.effective_user
         if not images_enabled():
             await _send_text(message, "Gửi ảnh đang tắt (HUB_IMAGES=false).")
@@ -1470,7 +1435,7 @@ def main() -> None:
         if size and size > limit:
             await _send_text(message, f"Ảnh quá lớn. Giới hạn {limit / 1048576:.0f} MB (HUB_IMAGE_MAX_MB).")
             return
-        folder = uploads_dir(store, chat.id)
+        folder = uploads_dir(self.store, chat.id)
         folder.mkdir(parents=True, exist_ok=True)
         target = folder / safe_upload_name(name)
         try:
@@ -1480,13 +1445,13 @@ def main() -> None:
             LOGGER.exception("Telegram image download failed")
             await _send_text(message, f"Không tải được ảnh từ Telegram: {type(exc).__name__}: {exc}")
             return
-        clear_uploads(store, chat.id, keep=5)
+        clear_uploads(self.store, chat.id, keep=5)
         caption = (message.caption or "").strip()
-        await answer_with_status(update, lambda progress: hub.run_image(
+        await self.answer_with_status(update, lambda progress: self.hub.run_image(
             user.id, chat.id, target, caption, on_progress=progress, name=name))
 
-    async def voice_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+    async def voice_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update) or update.effective_message is None:
             return
         message, chat, user = update.effective_message, update.effective_chat, update.effective_user
         audio = message.voice or message.audio
@@ -1499,7 +1464,7 @@ def main() -> None:
             return
         mime = getattr(audio, "mime_type", "") or "audio/ogg"
         suffix = next((ext for ext, m in voice.AUDIO_MIME.items() if m == mime), ".ogg")
-        folder = uploads_dir(store, chat.id)
+        folder = uploads_dir(self.store, chat.id)
         folder.mkdir(parents=True, exist_ok=True)
         target = folder / f"voice-{audio.file_unique_id}{suffix}"
         try:
@@ -1509,48 +1474,92 @@ def main() -> None:
             LOGGER.exception("Telegram voice download failed")
             await _send_text(message, f"Không tải được tin nhắn thoại: {type(exc).__name__}: {exc}")
             return
-        await answer_with_status(update, lambda progress: hub.run_voice(user.id, chat.id, target, mime,
+        await self.answer_with_status(update, lambda progress: self.hub.run_voice(user.id, chat.id, target, mime,
                                                                         on_progress=progress))
 
-    async def photo_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None or not update.effective_message.photo:
+    async def photo_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update) or update.effective_message is None or not update.effective_message.photo:
             return
         photo = update.effective_message.photo[-1]          # largest size Telegram kept
-        await image_message(update, photo, f"photo-{photo.file_unique_id}.jpg", photo.file_size)
+        await self.image_message(update, photo, f"photo-{photo.file_unique_id}.jpg", photo.file_size)
 
-    async def hint_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+    async def hint_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self.authorized(update) or update.effective_message is None:
             return
         from ...agents.code.hints import add_hint
         await _send_text(update.effective_message, add_hint(" ".join(context.args or [])))
 
-    application = (Application.builder().token(token).post_init(start_scheduler)
+    def register(self, application) -> None:
+        from telegram.ext import CallbackQueryHandler, CommandHandler, MessageHandler, filters
+        application.add_handler(CommandHandler("start", self.start))
+        application.add_handler(CommandHandler("recall", self.recall_command))
+        application.add_handler(CommandHandler("schedule", self.schedule_command))
+        application.add_handler(CommandHandler("model", self.model_command))
+        application.add_handler(CommandHandler("compress", self.compress_command))
+        application.add_handler(CommandHandler("open", self.open_cmd))
+        application.add_handler(CommandHandler("help", self.help_command))
+        application.add_handler(CommandHandler("agents", self.agents_command))
+        application.add_handler(CommandHandler("reset", self.reset_command))
+        application.add_handler(CommandHandler("usage", self.usage_command))
+        application.add_handler(CommandHandler("privacy", self.privacy_command))
+        application.add_handler(CommandHandler("allow", self.allow_command))
+        application.add_handler(CommandHandler("hint", self.hint_command))
+        application.add_handler(CommandHandler("undo", self.undo_cmd))
+        application.add_handler(CommandHandler("doctor", self.doctor_cmd))
+        application.add_handler(CommandHandler("review", self.review_cmd))
+        application.add_handler(CommandHandler("doc", self.doc_cmd))
+        for name in self.agent_names:
+            application.add_handler(CommandHandler(name, self.agent_command))
+        application.add_handler(CommandHandler([c.name for c in quick.COMMANDS], self.quick_command))
+        application.add_handler(CallbackQueryHandler(self.button_pressed))
+        application.add_handler(MessageHandler(filters.PHOTO, self.photo_message))
+        application.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, self.voice_message))
+        application.add_handler(MessageHandler(filters.Document.ALL, self.document_message))
+        application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.text_message))
+
+
+def main() -> None:
+    """Console entry point: `hub-telegram`."""
+    load_dotenv()
+    token = os.getenv("HUB_TELEGRAM_BOT_TOKEN", "").strip()
+    if not token:
+        raise SystemExit("Thiếu HUB_TELEGRAM_BOT_TOKEN trong file .env.")
+    allowed_user_id = _allowed_user_id()
+    # One bot per data dir: a second one polling the same token gets 409 Conflict from Telegram.
+    from .service import hold_bot_lock
+    _instance_lock = hold_bot_lock()  # noqa: F841 (held until the process exits)
+
+    try:
+        from telegram import Update
+        from telegram.ext import Application
+    except ImportError as exc:
+        raise SystemExit(
+            'Chưa cài Telegram dependency. Chạy: pip install -e ".[telegram]"'
+        ) from exc
+
+    logging.basicConfig(
+        level=os.getenv("HUB_TELEGRAM_LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+    from .service import quiet_logs
+    quiet_logs(token)
+
+    # Match CLI startup: register built-in tools and optional MCP tools once.
+    tool_registry = register_builtin_tools()
+    if has_mcp_servers():
+        try:
+            asyncio.run(load_mcp_tools(tool_registry))
+        except Exception:
+            LOGGER.exception("MCP startup warning; bot will continue without MCP tools")
+
+    store = MemoryStore()
+    sessions = TelegramSessionStore(store.directory)
+    hub = TelegramHub(build_hub(), store, sessions)
+    handlers = BotHandlers(hub, store, allowed_user_id)
+    application = (Application.builder().token(token).post_init(handlers.start_scheduler)
                    .concurrent_updates(hint_first_processor()).build())
-    application.add_handler(CommandHandler("start", start))
-    application.add_handler(CommandHandler("recall", recall_command))
-    application.add_handler(CommandHandler("schedule", schedule_command))
-    application.add_handler(CommandHandler("model", model_command))
-    application.add_handler(CommandHandler("compress", compress_command))
-    application.add_handler(CommandHandler("open", open_cmd))
-    application.add_handler(CommandHandler("help", help_command))
-    application.add_handler(CommandHandler("agents", agents_command))
-    application.add_handler(CommandHandler("reset", reset_command))
-    application.add_handler(CommandHandler("usage", usage_command))
-    application.add_handler(CommandHandler("privacy", privacy_command))
-    application.add_handler(CommandHandler("allow", allow_command))
-    application.add_handler(CommandHandler("hint", hint_command))
-    application.add_handler(CommandHandler("undo", undo_cmd))
-    application.add_handler(CommandHandler("doctor", doctor_cmd))
-    application.add_handler(CommandHandler("review", review_cmd))
-    application.add_handler(CommandHandler("doc", doc_cmd))
-    for name in agent_names:
-        application.add_handler(CommandHandler(name, agent_command))
-    application.add_handler(CommandHandler([c.name for c in quick.COMMANDS], quick_command))
-    application.add_handler(CallbackQueryHandler(button_pressed))
-    application.add_handler(MessageHandler(filters.PHOTO, photo_message))
-    application.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, voice_message))
-    application.add_handler(MessageHandler(filters.Document.ALL, document_message))
-    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_message))
+    handlers.register(application)
 
     LOGGER.info("Starting private Agent Hub Telegram bot; allowed user_id=%s", allowed_user_id)
     from telegram.error import InvalidToken
