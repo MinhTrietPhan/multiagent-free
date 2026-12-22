@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
-from hub import backup, ledger, quick
+from hub import backup, quick
 from hub.memory.store import data_dir
 
 NOW = datetime(2026, 12, 15, 9, 0)
@@ -16,10 +16,17 @@ CTX = quick.Context("telegram", 5, 5)
 SRC = Path(backup.__file__).parent
 
 
+def keep(root, text):
+    """A line in a file of the user that a copy must hold."""
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / "notes.jsonl").open("a", encoding="utf-8") as out:
+        out.write(text + "\n")
+
+
 @pytest.fixture
 def data():
     root = data_dir()
-    ledger.note_command("wifi ở sau tủ", CTX, NOW)
+    keep(root, "wifi ở sau tủ")
     (root / "skills" / "bao-gia").mkdir(parents=True)
     (root / "skills" / "bao-gia" / "SKILL.md").write_text("cách làm", encoding="utf-8")
     for secret in ("mcp.json", ".env", "player-profile/Cookies", "web-profile/Login Data", "egress.jsonl"):
@@ -47,7 +54,7 @@ def test_copy_holds_the_data_and_no_secret(data):
 
 def test_restore_asks_then_brings_back_and_can_be_undone(data):
     backup.backup_command("", CTX, NOW)
-    ledger.note_command("ghi sau", CTX, NOW)
+    keep(data, "ghi sau")
     open_elsewhere = sqlite3.connect(data / "hub.sqlite3")                          # the running bot
     open_elsewhere.execute("insert into t values (2)")
     open_elsewhere.commit()
@@ -110,7 +117,7 @@ def test_place_is_another_drive_or_the_one_chosen(monkeypatch):
     if backup.os.name == "nt":
         assert str(backup.folder()) == "Q:\\AgentHubBackup"
     monkeypatch.setenv("HUB_BACKUP_DIR", str(data_dir() / "x"))
-    ledger.note_command("a", CTX, NOW)
+    keep(data_dir(), "a")
     assert "nằm trong chính thư mục" in backup.backup_command("", CTX, NOW)
 
 
@@ -125,7 +132,7 @@ def test_every_data_file_is_kept_or_left_out_on_purpose():
     left_out = {"activity.json", "alerts_state.json", "programs.json", "auto_pending.json", "backup_state.json", "cache.sqlite3", "checkpoints.sqlite3",
                 "chrome_tab.json", "docs_index.sqlite3", "docs_last.json", "egress.jsonl", "find_last.json",
                 "guard.json",         # the PIN: a copy could be sent to the chat, and an old one would bring back an old PIN
-                "mail_last.json", "mcp-tools.json", "mcp.json",
+                "mcp-tools.json", "mcp.json",
                 "pc_last.json", "pc_watches.json", "player_last.json", "reminders_recent.json", "research_last.json", "saved_last.json", "schedule_inbox.json", "usage.sqlite3", "web_last.json",
                 "youtube_lists.json"}
     named = set()

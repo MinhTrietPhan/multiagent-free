@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from . import cancel
 from .memory.store import data_dir
@@ -232,17 +232,10 @@ def today_lines(now: datetime) -> list[str]:
         at = item.next_at
         if at and at.date() == now.date():
             lines.append((at, f"{at:%H:%M} {_icon(item.command)} {_label(item.command)}"))
-    try:
-        from .calendar_feed import events_on
-        lines += [(event["start"], f"{'cả ngày' if event['all_day'] else format(event['start'], '%H:%M')} 📅 {event['title']}"
-                   + (f" ({event['where']})" if event.get("where") else "")) for event in events_on(now.date())]
-    except Exception:                             # no calendar set up, or it cannot be read now
-        pass
     return [text for _at, text in sorted(lines, key=lambda x: x[0])]
 
 
 def build(now: datetime | None = None, ai: bool = False, get=_get, ask=None) -> str:
-    from .ledger import summary_line
     now = now or datetime.now()
     saved = settings()
     parts = [f"☀️ **Bản tin {DAY_NAMES[now.weekday()]}, {now:%d/%m/%Y}**"]
@@ -255,8 +248,6 @@ def build(now: datetime | None = None, ai: bool = False, get=_get, ask=None) -> 
         parts.append("(Chưa có thời tiết: đặt nơi ở bằng `/brief nơi Đà Nẵng`)")
     todo = today_lines(now)
     parts.append("**Việc hôm nay**\n" + "\n".join(f"- {x}" for x in todo) if todo else "Hôm nay chưa có việc nào được hẹn.")
-    if spent := summary_line((now - timedelta(days=1)).date()):
-        parts.append(f"Hôm qua chi {spent}.")
     groups = news(saved["topics"], get)
     if not groups:
         parts.append("Tin tức: chưa lấy được.")

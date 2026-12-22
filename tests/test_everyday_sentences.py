@@ -55,7 +55,7 @@ def where(text):
     ("tắt máy sau 30 phút", "⏳"), ("nhắc tôi 5 giờ chiều đón con", "⏰"), ("đặt báo thức 6h sáng mai", "⏰"),
     ("bây giờ mấy giờ", "🕐"), ("hôm nay thứ mấy", "🕐"),
     ("thời tiết đà lạt", "weather da lat"), ("thời tiết ở huế ngày mai", "weather hue"),
-    ("ăn sáng 35k", "💸"), ("gửi tôi file báo cáo mới nhất", "find"), ("chụp màn hình", "screen"),
+    ("gửi tôi file báo cáo mới nhất", "find"), ("chụp màn hình", "screen"),
     ("màn hình đang có gì", "/look"), ("xem giúp tôi màn hình đang báo lỗi gì", "/look"),
     ("máy còn pin không", "status"), ("pin còn bao nhiêu", "status"), ("đang mở những ứng dụng gì", "status"),
     ("máy có đang mở không", "status"), ("zalo có đang chạy không", "status zalo"),

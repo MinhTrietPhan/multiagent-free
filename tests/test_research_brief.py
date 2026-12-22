@@ -104,7 +104,7 @@ def test_the_hub_is_told_to_the_writer_not_searched(monkeypatch):
     asked = "ngách faceless với rpm cao làm được với agent hub của tôi"
     node_module.research_node({"messages": [HumanMessage("reseach " + asked)], "handoff_task": "ngách hợp với AI agent"})
     query, words, about = seen[0]
-    assert query == "ngách faceless với rpm cao" and words == asked and "/video" in about
+    assert query == "ngách faceless với rpm cao" and words == asked and "/auto" in about
     assert node_module._without_hub("agent hub là gì") == "agent hub là gì"
     assert node_module._without_hub("so sánh agent hub với openclaw") == "so sánh agent hub với openclaw"
 

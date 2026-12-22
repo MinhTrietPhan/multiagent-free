@@ -89,7 +89,7 @@ def test_the_lock_stops_the_running_turn(monkeypatch):
     assert guard.locked()
 
 
-@pytest.mark.parametrize("name", ["screen", "look", "mail", "find", "save", "docs", "backup", "auto", "skill", "video"])
+@pytest.mark.parametrize("name", ["screen", "look", "find", "save", "docs", "backup", "auto", "skill"])
 def test_commands_that_show_or_change_things_ask_first(pin, name):
     command = next(c for c in quick.COMMANDS if c.name == name)
     reply = command.run("gì đó", PHONE)
@@ -103,7 +103,7 @@ def test_sentences_and_the_chat_agent_ask_too(pin):
     assert not result.ran and result.buttons == [[("🔐 Nhập mã PIN", "/screen")]]
 
 
-@pytest.mark.parametrize("name", ["youtube", "media", "remind", "weather", "status", "note", "stop", "lock"])
+@pytest.mark.parametrize("name", ["youtube", "media", "remind", "weather", "status", "stop", "lock"])
 def test_everyday_commands_never_ask(name):
     handler = quick._load(next(c for c in quick.COMMANDS if c.name == name).handler)
     assert not hasattr(handler, "__wrapped__")

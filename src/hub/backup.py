@@ -1,4 +1,4 @@
-"""A copy of what the user would miss: notes, spending, reminders, memory, skills, chat history (0 requests).
+"""A copy of what the user would miss: reminders, memory, skills, chat history (0 requests).
 
     /backup                     make one now · "sao lưu dữ liệu hub"
     /backup xem                 the copies there are
@@ -26,6 +26,7 @@ from .guard import needs_pin
 from .memory.store import data_dir
 from .schedules import _FileLock, fold
 
+# expenses.csv, notes.jsonl, watches.json: features that are gone; what they left is still the user's
 KEEP = ("hub.sqlite3", "telegram_sessions.sqlite3", "user_memory.md", "memory_suggestions.json", "workspaces.json", "schedules.json",
         "reminders.json", "expenses.csv", "notes.jsonl", "watches.json", "brief.json", "alerts.json", "voice_mode.json",
         "model_choice.json", "code-agent.json", "web_saved.json")

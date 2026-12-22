@@ -18,7 +18,7 @@ Agent Hub là nền tảng multi-agent chạy local bằng Python và LangGraph,
 
 Thêm: `/review` (thay đổi chưa commit hoặc `/review pr <số>` trên GitHub), `/doc` (PDF/DOCX/ảnh), `/undo`, `/doctor`, `/usage`, `/privacy`, `/allow` (thư mục agent được làm việc), `/schedule` (lịch bằng câu tự nhiên, kết quả về Telegram và VS Code).
 
-[Việc hằng ngày](#việc-hằng-ngày), đa số 0 request: nhắc việc, hẹn giờ, chụp màn hình, tìm và gửi file, chi tiêu, ghi chú, bản tin sáng, theo dõi trang web, gom dữ liệu ra Excel, đọc thư và lịch, giọng nói, kế hoạch nhiều bước.
+[Việc hằng ngày](#việc-hằng-ngày), đa số 0 request: nhắc việc, hẹn giờ, chụp màn hình, tìm và gửi file, bản tin sáng, giọng nói, kế hoạch nhiều bước.
 
 Cài đặt từ đầu (clone, Python, `.env`, extension VS Code): xem [Cài đặt](#cài-đặt); dùng nhanh: [Bắt đầu sử dụng](#bắt-đầu-sử-dụng).
 
@@ -528,8 +528,8 @@ hub pin set        # hoặc gõ /pin set trong cửa sổ Agent Hub; 4-12 chữ 
 ```
 
 - **Hỏi mã:** agent `/code`, `/run`, `/git`, `/web`, `/pc` (kể cả khi bạn nói tự nhiên, và khi trả lời `y` cho một patch đang chờ),
-  `/screen`, `/look`, `/mail`, `/find`, `/save`, `/docs`, `/backup`, `/auto`, `/skill`, `/video`, `/undo`, `/allow`, `/schedule`,
-  gửi góp ý lên GitHub. **Không hỏi:** trò chuyện, research, YouTube, nhắc việc, thời tiết, ghi chú… và mọi thứ gõ ngay trên máy tính.
+  `/screen`, `/look`, `/find`, `/save`, `/docs`, `/backup`, `/auto`, `/skill`, `/undo`, `/allow`, `/schedule`,
+  gửi góp ý lên GitHub. **Không hỏi:** trò chuyện, research, YouTube, nhắc việc, thời tiết… và mọi thứ gõ ngay trên máy tính.
 - Nhập bằng bàn phím nút trong Telegram, nên mã không nằm trong lịch sử chat. Đúng mã thì yêu cầu vừa rồi tự chạy tiếp, và
   dùng được 8 giờ (`HUB_PIN_HOURS`). Lỡ gõ `/pin 4821` vào chat thì bot xoá tin nhắn đó.
 - Sai 5 lần liên tiếp thì bot tự khoá, chỉ mở lại được trên máy tính: `/pin unlock` (hoặc `hub pin unlock`).
@@ -1251,7 +1251,7 @@ HUB_RESEARCH_DEBUG=false
 
 ## Việc hằng ngày
 
-Các lệnh dưới đây chạy bằng code nên đa số **không tốn request**. Dùng được ở Telegram, VS Code và CLI; hầu hết nói tự nhiên cũng được (ví dụ trong ngoặc kép). Trong nhóm Telegram, các lệnh đọc dữ liệu riêng (file, màn hình, thư, lịch, chi tiêu, ghi chú…) bị từ chối.
+Các lệnh dưới đây chạy bằng code nên đa số **không tốn request**. Dùng được ở Telegram, VS Code và CLI; hầu hết nói tự nhiên cũng được (ví dụ trong ngoặc kép). Trong nhóm Telegram, các lệnh đọc dữ liệu riêng (file, màn hình…) bị từ chối.
 
 | Lệnh | Làm gì | Request |
 |---|---|---|
@@ -1266,51 +1266,35 @@ Các lệnh dưới đây chạy bằng code nên đa số **không tốn reques
 | `/look` · "màn hình đang báo lỗi gì" | Nhìn màn hình rồi trả lời. Ảnh màn hình được gửi lên Gemini; tắt bằng `HUB_IMAGES=false` | 1 |
 | `/find` · "gửi tôi file hợp đồng trong Downloads" | Tìm file theo tên rồi gửi (tối đa 49 MB; không bao giờ gửi `.env`, khoá, kho mật khẩu) | 0 |
 | `/docs hợp đồng \| câu hỏi` · "trong thư mục Hợp đồng, cái nào hết hạn năm nay?" | Hỏi trên mọi file PDF, Word, văn bản trong một thư mục (cả thư mục con) | 1 (xem danh sách file: 0) |
-| `/chi` · "cà phê 35k" | Ghi chi tiêu, xem tổng theo nhóm, xuất Excel | 0 |
-| `/note` · "ghi chú: …" | Ghi chú nhanh, tìm lại không cần dấu | 0 |
-| `/brief` · "bản tin sáng" · `/weather` | Thời tiết, việc hôm nay, tin tức, chi tiêu hôm qua. Hằng ngày: `/schedule mỗi sáng 7h /brief` | 0 (`ai`: 1) |
-| `/watch <link> [khi giá dưới 5tr]` | Theo dõi trang web, báo khi có nội dung mới, giá giảm hoặc xuất hiện một cụm từ (ít nhất 15 phút một lần) | 0 (`tóm tắt`: 1 khi trang đổi) |
-| `/collect 20 quán cà phê ở quận 1` | Gom danh sách ra Excel. Địa điểm lấy từ OpenStreetMap; việc khác thì tìm web, **dòng nào trang nguồn không có thì bỏ** | địa điểm 0, web 1–3 |
-| `/mail` · "có thư mới không" | Đọc thư chưa đọc qua IMAP, không gửi, không đánh dấu đã đọc | 0 (`ai`: 1) |
-| `/calendar` · "hôm nay tôi có lịch gì" | Xem lịch qua link iCal bí mật, không sửa được lịch | 0 |
+| `/brief` · "bản tin sáng" · `/weather` | Thời tiết, việc hôm nay, tin tức. Hằng ngày: `/schedule mỗi sáng 7h /brief` | 0 (`ai`: 1) |
 | `/say` · `/voice on\|auto\|off` | Đọc thành tiếng; trả lời bằng tin nhắn thoại trong Telegram | 0 |
 | `/auto <việc nhiều bước>` | Lập kế hoạch, bạn duyệt rồi máy tự làm từng bước | 1 + số bước `ai` |
 | `/skill` | Skill của bạn: chạy, lưu từ cuộc trò chuyện, xem, xoá | kế hoạch đã lưu: 0 để lập lại |
-| `/alerts` · "báo tôi khi có thư từ cô Lan" · "tắt báo pin" | Chủ động báo: sắp tới giờ hẹn, thư đang chờ, pin yếu, ổ đĩa sắp đầy | 0 |
+| `/alerts` · "tắt báo pin" | Chủ động báo: pin yếu, ổ đĩa sắp đầy | 0 |
 | `/backup` · "sao lưu dữ liệu hub" | Sao lưu và khôi phục dữ liệu hub; tự làm mỗi tuần | 0 |
-| `/video <chủ đề>` | Gọi công cụ làm video **của bạn** ở nền, xong gửi file về | 0 |
 
-Nhắc việc, hẹn giờ, theo dõi trang, `/alerts`, sao lưu hằng tuần và `/video` chỉ báo về khi bot Telegram đang chạy hoặc khung chat VS Code đang mở (xem [chạy nền](#chạy-nền-tự-bật-khi-mở-máy)). Các lệnh điều khiển máy tắt bằng `HUB_PC=0`.
+Nhắc việc, hẹn giờ, `/alerts` và sao lưu hằng tuần chỉ báo về khi bot Telegram đang chạy hoặc khung chat VS Code đang mở (xem [chạy nền](#chạy-nền-tự-bật-khi-mở-máy)). Các lệnh điều khiển máy tắt bằng `HUB_PC=0`.
 
 **Nói tự do cũng được.** Câu nào không khớp sẵn một lệnh thì chat tự chọn lệnh, chạy rồi trả lời theo kết quả thật (thường 1 request; thêm 1 khi cần đọc kết quả hoặc thử cách khác). Các giới hạn là code, model không đổi được ([act.py](src/hub/act.py)):
 
 - Chỉ chạy được các lệnh có sẵn của hub; link phải do chính bạn đưa.
 - Tắt máy, cho máy ngủ, xoá, hoặc đóng cửa sổ khi bạn không nhắc tới: phải bấm đồng ý.
-- Nội dung thư, file, ghi chú, chi tiêu chỉ gửi cho bạn, không đưa lại cho model.
+- Nội dung file chỉ gửi cho bạn, không đưa lại cho model.
 - Câu trả lời nói "đã mở" mà chưa chạy lệnh nào thì bị trả lại để làm thật.
 
 **YouTube** phát trong một tab của Chrome bạn đang dùng (Windows), với tài khoản của bạn. Video sau dùng lại đúng tab mà hub đã mở; tab YouTube bạn tự mở thì không bị thay. `HUB_CHROME_PROFILE=<tên hồ sơ>`: luôn mở bằng hồ sơ Chrome đó (ví dụ hồ sơ có cài adblock); trống thì dùng hồ sơ gần nhất. Hub gõ địa chỉ và phím tắt thay bạn, và chỉ gõ khi cửa sổ Chrome đó đang ở trước, nên đừng gõ phím trong vài giây lúc video đang mở. `HUB_YOUTUBE_WINDOW=1`: phát trong một cửa sổ tách riêng, hồ sơ riêng ở `<data dir>/player-profile`.
 
-**`/alerts`.** Mỗi việc báo một lần. Lịch báo trước 30 phút (cần nối lịch), pin khi còn 20% mà chưa cắm sạc, ổ đĩa khi còn dưới 10 GB; đổi bằng `/alerts lịch 15`, `/alerts pin 15`, `/alerts ổ đĩa 20`. Thư chỉ báo khi người gửi hoặc tiêu đề có từ bạn đã chọn (`/alerts thư cô Lan, học phí`), vì báo mọi thư thì quá ồn. Từ 22h đến 7h im lặng, trừ lịch hẹn (`/alerts im 23h-6h`, `/alerts im tắt`), và tối đa 12 tin một ngày.
+**`/alerts`.** Mỗi việc báo một lần: pin khi còn 20% mà chưa cắm sạc, ổ đĩa khi còn dưới 10 GB; đổi bằng `/alerts pin 15`, `/alerts ổ đĩa 20`. Từ 22h đến 7h im lặng (`/alerts im 23h-6h`, `/alerts im tắt`), và tối đa 12 tin một ngày.
 
-**`/backup`.** Mỗi tuần hub tự nén ghi chú, chi tiêu, lịch nhắc, lịch chạy, trang đang theo dõi, bộ nhớ, skill và lịch sử chat vào `HUB_BACKUP_DIR`; không tự xoá bản cũ. File nén không có mật khẩu bảo vệ. `.env`, `mcp.json` và hồ sơ trình duyệt không nằm trong bản sao lưu vì chứa khoá và phiên đăng nhập: hãy tự giữ riêng. Để trống `HUB_BACKUP_DIR` thì lưu ở một ổ khác trong máy, thường vẫn là cùng một ổ cứng vật lý, nên hãy chọn thư mục OneDrive, Google Drive hay USB, hoặc thỉnh thoảng gõ `/backup gửi` để lấy file về Telegram. `/backup khôi phục <số>` hỏi lại trước khi ghi đè và tự sao lưu dữ liệu hiện tại trước.
+**`/backup`.** Mỗi tuần hub tự nén lịch nhắc, lịch chạy, bộ nhớ, skill và lịch sử chat vào `HUB_BACKUP_DIR`; không tự xoá bản cũ. File nén không có mật khẩu bảo vệ. `.env`, `mcp.json` và hồ sơ trình duyệt không nằm trong bản sao lưu vì chứa khoá và phiên đăng nhập: hãy tự giữ riêng. Để trống `HUB_BACKUP_DIR` thì lưu ở một ổ khác trong máy, thường vẫn là cùng một ổ cứng vật lý, nên hãy chọn thư mục OneDrive, Google Drive hay USB, hoặc thỉnh thoảng gõ `/backup gửi` để lấy file về Telegram. `/backup khôi phục <số>` hỏi lại trước khi ghi đè và tự sao lưu dữ liệu hiện tại trước.
 
 **`/docs`.** Tìm thư mục theo tên trong Desktop, Documents, Downloads… và `HUB_FILE_ROOTS`. Code đọc file, chọn các đoạn liên quan nhất (tối đa `HUB_DOCS_CHARS` ký tự, file nào cũng có phần nếu còn chỗ) rồi gửi lên model sau khi che khoá, email, số điện thoại; **tên riêng, địa chỉ, số tiền trong tài liệu vẫn được gửi**. File không đọc được (bản scan, có mật khẩu) hoặc không đủ chỗ được nêu tên trong câu trả lời. Chữ đã đọc được giữ trong `docs_index.sqlite3` trên máy để lần sau nhanh hơn. Tối đa 200 file mới nhất.
 
 **Cần cài đặt thêm** (trang Cài đặt → Việc hằng ngày trong VS Code, hoặc `.env`; đừng gửi các giá trị này qua chat):
 
-- **`/mail`:** `HUB_MAIL_USER` và `HUB_MAIL_PASSWORD` là *mật khẩu ứng dụng* ([Gmail](https://myaccount.google.com/apppasswords)), không phải mật khẩu đăng nhập.
-- **`/calendar`:** `HUB_CALENDAR_ICS`, lấy ở Google Calendar → cài đặt của lịch → "Địa chỉ bí mật ở định dạng iCal".
 - **`/say`, `/voice`:** `pip install -e ".[speech]"`. Chữ cần đọc được gửi tới dịch vụ giọng nói của Microsoft (đã che khoá, email, số điện thoại). `/voice` mặc định tắt; `HUB_TTS=off` để tắt hẳn.
-- **`/video`:** Agent Hub không tự dựng video. Trong `.env`, bọc cả lệnh trong nháy đơn:
 
-  ```dotenv
-  HUB_VIDEO_COMMAND='"D:\tools\python.exe" "D:\tools\make_video.py" --topic "{input}" --out "{output}"'
-  ```
-
-  `{input}` luôn là đúng một tham số, không chạy qua shell. Công cụ không nhận được các khoá của hub.
-
-**`/auto` và `/skill`.** Kế hoạch là một danh sách bước, không phải chương trình: chỉ chạy được các bước có sẵn (đọc trang, tìm web, model xử lý chữ, gom Excel, thời tiết, lịch, ghi chú, lưu file, nhắc việc, theo dõi, mở trang, đọc thành tiếng). Không có bước nào gửi tin, đọc thư, lấy file hay tắt máy. Nội dung trang web chỉ được chảy vào chữ, không bao giờ thành link hay lệnh, nên một trang web không đổi được kế hoạch. Chạy xong bấm **Lưu thành skill**; lần sau `/skill <tên>`, hoặc tự chạy: `/schedule mỗi sáng 8h /skill <tên>`. Skill lưu ở `<data dir>/skills/<tên>/SKILL.md`.
+**`/auto` và `/skill`.** Kế hoạch là một danh sách bước, không phải chương trình: chỉ chạy được các bước có sẵn (đọc trang, tìm web, model xử lý chữ, thời tiết, lưu file, nhắc việc, mở trang, đọc thành tiếng). Không có bước nào gửi tin, lấy file hay tắt máy. Nội dung trang web chỉ được chảy vào chữ, không bao giờ thành link hay lệnh, nên một trang web không đổi được kế hoạch. Chạy xong bấm **Lưu thành skill**; lần sau `/skill <tên>`, hoặc tự chạy: `/schedule mỗi sáng 8h /skill <tên>`. Skill lưu ở `<data dir>/skills/<tên>/SKILL.md`.
 
 ## Web Agent
 

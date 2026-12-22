@@ -21,6 +21,7 @@ import time
 from collections import Counter
 from contextlib import closing
 from datetime import date
+from html import unescape
 from pathlib import Path
 
 from . import cancel
@@ -137,11 +138,16 @@ def read_all(files: list[Path], seconds: float = MAX_SECONDS) -> tuple[dict[Path
     return texts, problems
 
 
+def _html_text(html: str) -> str:
+    html = re.sub(r"(?is)<(style|script|head)\b.*?</\1>|<!--.*?-->", " ", html)
+    html = re.sub(r"(?i)<br\s*/?>|</(?:p|div|tr|li|h\d)>", "\n", html)
+    return unescape(re.sub(r"<[^>]+>", " ", html))
+
+
 def _extract(path: Path) -> tuple[str, str]:
     try:
         text = extract_text(path)
         if path.suffix.casefold() in {".htm", ".html"}:
-            from .mailbox import _html_text
             text = "\n".join(line.strip() for line in _html_text(text).splitlines() if line.strip())
         return text, ""
     except DocumentError as exc:

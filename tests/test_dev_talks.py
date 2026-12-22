@@ -12,7 +12,7 @@ from test_code_agent import make_app as code_app
 from test_code_agent import run as run_code
 from test_handoff import ScriptedLLM
 from test_understand import chat  # noqa: F401
-from test_watch_brief import fake_get
+from test_brief import fake_get
 
 from hub import act, brief, quick, reminders, status
 from hub.agents.chat import graph as chat_graph
@@ -218,11 +218,6 @@ def test_more_ways_to_think_aloud():
 def test_nothing_to_go_on_twice_in_a_row():
     out, llm = ask([], "có", chat_graph.ASK_WHAT, "tiếp đi")
     assert out["messages"][-1].content == chat_graph.ASK_WHAT and not llm.prompts
-
-
-def test_a_sum_in_a_question_is_not_an_expense():
-    assert act.problem("/chi gửi 100 triệu", "gửi 100 triệu lãi 6% thì được nhiêu")[0]
-    assert not act.problem("/chi cà phê 35k", "ghi giùm tôi cà phê 35k")[0] and not act.problem("/chi tuần này", "tuần này tôi tiêu bao nhiêu")[0]
 
 
 def test_the_front_page_of_a_site_called_by_name():

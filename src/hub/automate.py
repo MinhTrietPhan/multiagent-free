@@ -1,6 +1,6 @@
 """Several steps in one go, and skills the user keeps (/auto, /skill).
 
-    /auto so sánh giá iPhone 15 ở 2 link này rồi ghi chú lại      1 request makes a plan, code runs it after a yes
+    /auto so sánh giá iPhone 15 ở 2 link này rồi lưu ra file      1 request makes a plan, code runs it after a yes
     /skill                                                        what is saved
     /skill <tên> [yêu cầu]                                        run one
     /skill lưu <tên>: <cách làm>                                  keep instructions (0 requests)
@@ -8,8 +8,8 @@
     /skill xem <tên> · /skill xoá <tên>
 
 The plan is data, not a program: a list of steps from ``TOOLS`` and nothing else can run. No step shuts down the
-computer, sends a message or reads mail and files. The steps and where results go are fixed before any web page is
-read, and text from a page only flows into text (a prompt, a note, a file), never into a link or a command. So a page
+computer, sends a message or reads files. The steps and where results go are fixed before any web page is
+read, and text from a page only flows into text (a prompt, a file), never into a link or a command. So a page
 cannot make the plan do something else. A saved plan runs again without the planning request.
 
 A skill is a folder ``<data dir>/skills/<tên>`` with SKILL.md (instructions) and, for a saved plan, steps.json.
@@ -36,20 +36,16 @@ TOOLS: dict[str, tuple[str, bool]] = {
     "fetch": ("đọc chữ của một trang web; arg = URL", False),
     "search": ("tìm trên web, trả về tiêu đề, đoạn trích, link; arg = từ khoá", False),
     "ai": ("model xử lý chữ: tóm tắt, so sánh, viết, dịch (tốn 1 request); arg = chỉ dẫn, chèn kết quả bước trước bằng {1}, {2}", True),
-    "collect": ("gom danh sách từ web ra file Excel; arg = cần gì, vd 20 quán cà phê ở quận 1 kèm địa chỉ", False),
     "weather": ("thời tiết 3 ngày; arg = nơi", False),
-    "calendar": ("xem lịch của người dùng; arg = hôm nay | ngày mai | tuần này", False),
-    "note": ("lưu ghi chú; arg = nội dung", True),
     "file": ("lưu chữ thành file .md; arg = nội dung", True),
     "remind": ("đặt lời nhắc; arg = khi nào + việc, vd 17h chiều nay gọi cho mẹ", False),
-    "watch": ("theo dõi trang web, báo khi đổi; arg = <link> [khi giá dưới …] [mỗi 2 tiếng]", False),
     "open": ("mở trang trên máy tính; arg = URL hoặc tên trang", False),
     "youtube": ("mở video YouTube trên máy tính; arg = từ khoá", False),
     "say": ("đọc thành tiếng; arg = chữ", True),
 }
 _PLACE = re.compile(r"\{(\d{1,2}|input)\}")
 AUTO_HELP = ("`/auto <việc gồm nhiều bước>`: lập kế hoạch (1 request), bạn duyệt rồi máy tự làm từng bước.\n"
-             "Ví dụ: `/auto đọc https://a.vn/x và https://b.vn/y, so sánh giá rồi lưu ghi chú`")
+             "Ví dụ: `/auto đọc https://a.vn/x và https://b.vn/y, so sánh giá rồi lưu ra file`")
 SKILL_HELP = ("- `/skill <tên> [yêu cầu]` chạy\n- `/skill lưu <tên>: <cách làm>` lưu cách làm (0 request)\n"
               "- `/skill lưu <tên>` viết từ cuộc trò chuyện vừa rồi (1 request)\n- `/skill xem <tên>` · `/skill xoá <tên>`\n"
               "- Lưu kế hoạch nhiều bước: sau khi `/auto` chạy xong, bấm Lưu")
@@ -102,7 +98,7 @@ def make_plan(request: str, llm=None) -> dict:
     tools = "\n".join(f"- {name}: {text}" for name, (text, _flow) in TOOLS.items())
     prompt = ("Lập kế hoạch cho yêu cầu dưới đây bằng ĐÚNG các công cụ sau, chạy lần lượt từ trên xuống:\n" + tools +
               f"\n\nQuy tắc:\n- Ít bước nhất có thể, tối đa {MAX_STEPS} bước, tối đa {MAX_AI} bước ai.\n"
-              "- {1}, {2}… là kết quả của bước 1, 2…; chỉ dùng trong arg của ai, note, file, say.\n"
+              "- {1}, {2}… là kết quả của bước 1, 2…; chỉ dùng trong arg của ai, file, say.\n"
               "- Link phải lấy từ yêu cầu, không tự đoán; không có link thì dùng search.\n"
               "- Bước cuối nên cho ra thứ người dùng cần đọc.\n"
               "- Không làm được bằng các công cụ này (gửi tin, mua hàng, sửa file, chạy lệnh) thì để steps rỗng và nêu problem.\n\n"

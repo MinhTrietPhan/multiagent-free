@@ -109,13 +109,6 @@ COMMANDS: list[Quick] = [
           private=True),
     Quick("docs", "<thư mục> | <câu hỏi>", "Hỏi trên mọi tài liệu trong một thư mục: hợp đồng nào hết hạn năm nay?",
           "library:docs_command", llm=True, private=True),
-    Quick("chi", "<món> <số tiền> | tuần này | xuất", "Ghi chi tiêu: cà phê 35k; xem tổng theo nhóm",
-          "ledger:expense_command", private=True),
-    Quick("note", "<nội dung> | tìm <từ>", "Ghi chú nhanh, xem và tìm lại", "ledger:note_command", private=True),
-    Quick("watch", "<link> [khi giá dưới 5tr | khi có chữ …] [mỗi 2 tiếng]", "Theo dõi trang web, báo khi có thay đổi",
-          "watch:watch_command"),
-    Quick("collect", "<cần gì> | <link> <cột>", "Gom dữ liệu web ra Excel: 20 quán cà phê ở quận 1, kèm địa chỉ",
-          "collect:collect_command", llm=True),
     Quick("auto", "<việc nhiều bước>", "Lập kế hoạch nhiều bước, bạn duyệt rồi máy tự chạy", "automate:auto_command", llm=True,
           private=True),
     Quick("skill", "<tên> [yêu cầu] | lưu <tên> | xoá <tên>", "Skill của bạn: chạy, lưu, xoá", "automate:skill_command", llm=True,
@@ -123,14 +116,10 @@ COMMANDS: list[Quick] = [
     Quick("brief", "[ai] | nơi <tỉnh> | chủ đề <…>", "Bản tin sáng: thời tiết, việc hôm nay, tin tức", "brief:brief_command",
           llm="ai", private=True),
     Quick("weather", "[nơi]", "Thời tiết 3 ngày", "brief:weather_command"),
-    Quick("mail", "[số | tìm <từ> | ai]", "Đọc thư chưa đọc (chỉ đọc)", "mailbox:mail_command", llm="ai", private=True),
-    Quick("calendar", "[hôm nay | ngày mai | tuần này]", "Xem lịch của bạn (chỉ đọc)", "calendar_feed:calendar_command",
-          private=True),
-    Quick("alerts", "[bật | tắt <loại>] | thư <từ> | im 22h-7h", "Chủ động báo: sắp tới giờ hẹn, thư đang chờ, pin yếu, ổ đĩa sắp đầy",
+    Quick("alerts", "[bật | tắt <loại>] | im 22h-7h", "Chủ động báo: pin yếu, ổ đĩa sắp đầy",
           "alerts:alerts_command", private=True),
-    Quick("backup", "[xem | gửi | khôi phục <số>]", "Sao lưu ghi chú, chi tiêu, lịch nhắc, bộ nhớ, skill của hub",
+    Quick("backup", "[xem | gửi | khôi phục <số>]", "Sao lưu lịch nhắc, bộ nhớ, skill của hub",
           "backup:backup_command", private=True),
-    Quick("video", "<chủ đề> | dừng", "Làm video bằng công cụ của bạn, xong gửi file về", "video:video_command", private=True),
     Quick("sources", "", "Nguồn của lần research gần nhất: từng trang, link", "agents.research.sources:sources_command"),
     Quick("memory", "[thêm <…> | quên <số>]", "Điều hub đang nhớ về bạn (nói «nhớ là …» để thêm)", "memory.about:memory_command", private=True),
     Quick("say", "<chữ>", "Đọc thành tiếng (để trống: đọc câu trả lời gần nhất)", "speak:say_command"),
@@ -142,26 +131,21 @@ NATURAL: list[str] = [
     "save_file:natural",
     "alerts:natural",
     "backup:natural",
-    "watch:natural",
     "reminders:natural",
     "memory.about:natural",
     "brief:natural",
     "brief:natural_weather",
-    "mailbox:natural",
-    "calendar_feed:natural",
     "status:natural",
     "desktop:natural_screen",
     "opener:natural_choice",
     "understand:natural",
     "window_control:natural",
     "find_files:natural",
-    "ledger:natural_note",
-    "ledger:natural_expense",
     "desktop:natural_app",
     "quick:natural_open",
 ]
-PRIVATE_READERS = {"understand:natural", "memory.about:natural", "projects:natural", "save_file:natural", "window_control:natural", "status:natural", "desktop:natural_screen", "find_files:natural", "ledger:natural_note", "ledger:natural_expense",
-                   "brief:natural", "mailbox:natural", "calendar_feed:natural", "alerts:natural", "backup:natural"}                                      # not in a Telegram group
+PRIVATE_READERS = {"understand:natural", "memory.about:natural", "projects:natural", "save_file:natural", "window_control:natural", "status:natural", "desktop:natural_screen", "find_files:natural",
+                   "brief:natural", "alerts:natural", "backup:natural"}                                      # not in a Telegram group
 
 
 def _load(path: str):
@@ -182,11 +166,11 @@ def find(text: str) -> tuple[Quick, str] | None:
 
 # Sentences for a command that calls a model: they become "/name …" so the interface runs it like a typed command
 # (turn lock, progress, cost line).
-REWRITES: list[str] = ["desktop:as_command", "automate:as_command", "collect:as_command", "library:as_command"]
+REWRITES: list[str] = ["desktop:as_command", "automate:as_command", "library:as_command"]
 
 
 def as_command(text: str, ctx: Context) -> str | None:
-    """"lấy 20 quán cà phê … ra excel" → "/collect …", or None."""
+    """"màn hình đang báo lỗi gì" → "/look …", or None."""
     if not (text or "").strip() or text.lstrip().startswith("/"):
         return None
     for path in REWRITES:

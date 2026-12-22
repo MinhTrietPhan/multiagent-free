@@ -1,10 +1,10 @@
-"""Work that happens on its own: reminders, timers, watched pages, finished videos, alerts, the weekly backup.
+"""Work that happens on its own: reminders, timers, alerts, a program that finished, the weekly backup.
 
 ``collect()`` claims and does what is due and returns the messages to deliver. The Telegram bot and the VS Code
 backend both call it every few seconds while they run; the stores claim each item under a file lock, so running both
 never delivers anything twice. Every source is independent: one that fails is logged and the others go on.
-``SLOW`` sources (mailbox, calendar, zip file) run in a thread and are handed over at a later look, so that a mail
-server that does not answer cannot make a timer late.
+``SLOW`` sources (disks, zip file, windows of a program) run in a thread and are handed over at a later look, so that a
+slow disk cannot make a timer late.
 """
 from __future__ import annotations
 
@@ -32,16 +32,6 @@ def _reminders(now) -> list[Event]:
             for item, text in due(now)]
 
 
-def _watches(now) -> list[Event]:
-    from .watch import due
-    return [Event("👀 Theo dõi web", text, watch.get("chat_id", 0)) for watch, text in due(now)]
-
-
-def _videos(now) -> list[Event]:
-    from .video import due
-    return [Event("🎬 Video", text, job.get("chat_id", 0)) for job, text in due(now)]
-
-
 def _alerts(now) -> list[Event]:
     from .alerts import due
     return [Event("🔔 Chủ động báo", text) for text in due(now)]
@@ -64,7 +54,7 @@ def _programs(now) -> list[Event]:
     return [Event("🖥 Ứng dụng", text) for text in due(now)]
 
 
-SOURCES = [_reminders, _watches, _videos]
+SOURCES = [_reminders]
 SLOW = [_alerts, _backup, _programs]
 _ready: list[Event] = []
 _slow_thread: threading.Thread | None = None
@@ -92,7 +82,7 @@ def _slow(now) -> list[Event]:
 
 
 def collect(now: datetime | None = None) -> list[Event]:
-    if not _busy.acquire(blocking=False):          # a slow look (watched pages) is still running in this process
+    if not _busy.acquire(blocking=False):          # a look is still running in this process
         return []
     try:
         events: list[Event] = []

@@ -252,10 +252,8 @@ def check_tools() -> list[tuple[str, str]]:
 
 
 def check_daily() -> list[tuple[str, str]]:
-    """Optional connections of the everyday commands; never shows an address or a key."""
-    from . import calendar_feed, mailbox
-    rows = [(OK, "/mail: đã đặt (chỉ đọc)") if mailbox.configured() else (SKIP, "/mail: chưa đặt HUB_MAIL_USER, HUB_MAIL_PASSWORD"),
-            (OK, "/calendar: đã đặt (chỉ đọc)") if calendar_feed.configured() else (SKIP, "/calendar: chưa đặt HUB_CALENDAR_ICS")]
+    """The everyday commands: copies of the data, where videos play."""
+    rows: list[tuple[str, str]] = []
     from . import backup
     where, made = backup.folder(), backup.copies()
     rows.append((SKIP, "/backup: đang tắt") if where is None else
@@ -269,16 +267,7 @@ def check_daily() -> list[tuple[str, str]]:
                 (WARN, "YouTube: không thấy Chrome, chỉ mở được tab trong trình duyệt mặc định"))
     if chrome.wanted_profile() and not player.enabled() and not chrome.profile_folder():
         rows.append((WARN, "YouTube: Chrome không có hồ sơ tên như HUB_CHROME_PROFILE, sẽ dùng hồ sơ gần nhất"))
-    command = os.getenv("HUB_VIDEO_COMMAND", "").strip()
-    if not command:
-        return [*rows, (SKIP, "/video: chưa nối công cụ (HUB_VIDEO_COMMAND)")]
-    import shutil
-    from .video import build_argv
-    try:
-        program = build_argv(command, "", Path("x"))[0]
-    except (ValueError, IndexError):
-        return [*rows, (FAIL, "HUB_VIDEO_COMMAND sai cú pháp (dấu nháy không đóng?)")]
-    return [*rows, (OK, "/video: đã nối công cụ") if shutil.which(program) else (FAIL, f"/video: không tìm thấy chương trình {program}")]
+    return rows
 
 
 SECTIONS = (

@@ -55,9 +55,10 @@ CAPABILITIES = """\
 - Cửa sổ trên máy: "đưa zalo lên màn hình", "đóng chrome", "tắt cái đang mở trên màn hình" (`/show`, `/close`), mở ứng dụng `/app`.
 - Làm việc trên web (điền form, bấm nút, chọn mục): `/web <việc>` — hỏi trước khi gửi; không nhập mật khẩu, không thanh toán, không vượt CAPTCHA.
 - Việc hằng ngày, gõ lệnh hoặc nói tự nhiên, đa số không tốn request: `/remind 30 phút nữa …`, `/timer` (tắt video, khoá, tắt máy),
-  `/screen`, `/app`, `/media`, `/find` (tìm và gửi file), `/chi` (chi tiêu), `/note`, `/brief`, `/weather`, `/watch` (theo dõi trang web),
-  `/mail` và `/calendar` (chỉ đọc), `/say` và `/voice` (đọc thành tiếng), `/stop`.
-- Gom dữ liệu web ra Excel: `/collect 20 quán cà phê ở quận 1`. Nhiều bước một lần: `/auto <việc>`; lưu cách làm: `/skill`. `/video <chủ đề>`: gọi công cụ video riêng của người dùng.
+  `/screen`, `/app`, `/media`, `/find` (tìm và gửi file), `/brief`, `/weather`,
+  `/say` và `/voice` (đọc thành tiếng), `/stop`.
+- Nhiều bước một lần: `/auto <việc>`; lưu cách làm: `/skill`.
+- KHÔNG có: ghi chi tiêu, sổ ghi chú, đọc email, xem lịch, tự làm video, gom web ra Excel, theo dõi trang web. Được hỏi thì nói thẳng là không có.
 - Mỗi dự án một phiên riêng (hội thoại và bộ nhớ riêng, như Claude Code): `/project` chọn dự án hoặc thư mục, `/new` phiên mới, `/sessions` mở phiên cũ,
   `/project đọc` đọc dự án và ghi nhớ; nói "chuyển sang dự án X", "thoát dự án".
 - Tiện ích: `/model` (đổi model), `/compress` (nén hội thoại dài), `/models`, `/usage`, `/privacy`, `/doctor`, `/memory`, `/remember`, `/recall`, `/help`.

@@ -2,7 +2,7 @@
 
 The bot answers one Telegram account and that account drives this computer. With a PIN (``/pin set`` in the terminal of
 the hub, or ``hub pin set``) the things that change or show something important ask for it: running and changing code,
-git, web and app agents, the screen, mail, files (`AGENTS`, ``needs_pin``). One entry is good for HUB_PIN_HOURS (8).
+git, web and app agents, the screen, files (`AGENTS`, ``needs_pin``). One entry is good for HUB_PIN_HOURS (8).
 Chat, research, YouTube, reminders… never ask. Without a PIN everything works as before.
 
 * The PIN is only ever set on the computer and typed on a keypad of buttons, so it is never in the chat history.

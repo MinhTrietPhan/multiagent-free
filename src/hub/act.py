@@ -53,14 +53,8 @@ ACTIONS: dict[str, tuple[str, str]] = {
              "(không có nơi: thư mục dự án đang làm, hoặc Desktop). /save mở: mở file vừa lưu", ""),
     "find": ("<tên file> [trong downloads | desktop | documents]: tìm file trên máy và gửi cho người dùng", ""),
     "docs": ("<tên thư mục> | <câu hỏi>: đọc mọi tài liệu trong một thư mục của người dùng rồi trả lời (1 request)", ""),
-    "alerts": ("thư <tên người gửi hoặc từ>, … | lịch <phút> | tắt pin | bật pin | im 22h-7h: hub tự báo khi có thư đó, sắp tới giờ hẹn, pin yếu, ổ đĩa đầy", ""),
+    "alerts": ("tắt pin | bật pin | im 22h-7h: hub tự báo khi pin yếu, ổ đĩa đầy", ""),
     "brief": (": bản tin sáng (thời tiết, việc hôm nay, tin tức)", ""),
-    "calendar": ("[hôm nay | ngày mai | tuần này]: lịch của người dùng", READ),
-    "mail": ("[tìm <từ>]: thư chưa đọc", ""),
-    "note": ("<nội dung>: lưu ghi chú. /note tìm <từ>", ""),
-    "chi": ("<món> <số tiền>: ghi chi tiêu. /chi tuần này: xem tổng", ""),
-    "watch": ("<link người dùng đưa> [khi giá dưới …] [mỗi 2 tiếng]: theo dõi trang web", ""),
-    "collect": ("<cần gì>: gom danh sách từ web ra Excel, vd 20 quán cà phê ở quận 1", ""),
     "say": ("<chữ>: đọc thành tiếng", ""),
 }
 RULES = """
@@ -88,7 +82,7 @@ _POWER = re.compile(r"\b(?:tat|shut ?down|turn off) (?:cai )?(?:may|pc|laptop|co
 _SEE = re.compile(r"\b(?:man hinh|screen|nhin|thay gi|xem giup)\b")
 _ALOUD = re.compile(r"\b(?:doc|noi|giong|tieng|nghe|phat am|say|speak|voice|loa|ke)\b")
 # Their replies hold private things: the user reads them, the model only learns whether it worked
-PRIVATE = {"mail", "find", "note", "chi", "brief", "screen"}
+PRIVATE = {"find", "brief", "screen"}
 # "Tôi đã mở YouTube cho bạn": a claim of an act, in an answer that ran nothing
 # (not "đã mở rộng hàm", "đã phát hiện lỗi")
 _CLAIM = re.compile(
@@ -194,11 +188,6 @@ def _home_of_a_named_site(link: str, wanted: str) -> bool:
     return bool(found) and any("".join(words[i:i + n]) == found.group(1).casefold() for n in (1, 2, 3) for i in range(len(words)))
 
 
-# "/chi gửi 100 triệu" for "gửi 100 triệu được bao nhiêu": a sum in a question is not money spent
-_ASKS_SUM = re.compile(r"\?|\b(?:bao nhieu|nhieu|nhiu|may|the nao|sao|gi|khong|ko)\s*[?.! ]*$")
-_WRITES = {"chi": re.compile(r"\b(?:chi|mua|an|uong|tra|tieu|het|ton|dong|nap|do xang|ghi)\b"), "note": re.compile(r"\b(?:ghi|note|luu|nho|chu)\b")}
-
-
 def problem(command: str, said: str, look: bool = False, asked: str | None = None) -> tuple[str, bool]:
     """(why this command is not run, whether a yes from the user is enough); ('', False) = run it.
     ``said``: all the user wrote (a link must be in it); ``asked``: their last messages (what they want now)."""
@@ -222,9 +211,6 @@ def problem(command: str, said: str, look: bool = False, asked: str | None = Non
         return "cần bạn bấm xác nhận", True
     if name == "close" and is_current(arg) and not _THIS_WINDOW.search(wanted.splitlines()[-1] if wanted.strip() else ""):
         return "cần bạn bấm xác nhận", True                  # "chưa đóng mà": the window in front now is another one
-    last = wanted.splitlines()[-1] if wanted.strip() else ""
-    if name in _WRITES and arg and not re.match(r"(?:tuan|thang|hom|tim|xoa|\?)", folded) and (not _WRITES[name].search(wanted) or name == "chi" and _ASKS_SUM.search(last)):
-        return "người dùng không nhờ ghi lại: hãy trả lời câu hỏi bằng chữ", False
     if name == "look" and not _SEE.search(wanted):
         return "người dùng không nhờ xem màn hình", False
     if name == "say" and not _ALOUD.search(fold(said if asked is None else asked)):

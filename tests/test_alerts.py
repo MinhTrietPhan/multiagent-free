@@ -2,66 +2,10 @@
 import time
 from datetime import datetime, timedelta
 
-import pytest
-from hub import alerts, background, calendar_feed, mailbox, quick
-from test_mail_calendar import Box, mail
+from hub import alerts, background, quick
 
 NOW = datetime(2026, 12, 15, 9, 0)
 CTX = quick.Context("telegram", 5, 5)
-
-
-def ics(start, title, extra=""):
-    return f"BEGIN:VEVENT\nUID:{title}\nSUMMARY:{title}\nDTSTART{start}\n{extra}END:VEVENT\n"
-
-
-@pytest.fixture
-def calendar(monkeypatch):
-    monkeypatch.setenv("HUB_CALENDAR_ICS", "https://x.example/secret.ics")
-    texts = []
-    monkeypatch.setattr(calendar_feed, "_texts", lambda download=None: ["\n".join(texts)])
-    return texts
-
-
-def only(kind):
-    return {kind: alerts.LOOKS[kind]}
-
-
-def test_event_is_announced_once_before_it_starts(calendar):
-    calendar += [ics(":20261215T092500", "Họp phòng"), ics(":20261215T110000", "Ăn trưa"), ics(";VALUE=DATE:20261215", "Sinh nhật")]
-    said = alerts.due(NOW, only("lich"))
-    assert len(said) == 1 and "Còn 25 phút" in said[0] and "Họp phòng" in said[0]
-    assert alerts.due(NOW + timedelta(minutes=2), only("lich")) == []
-    assert "Ăn trưa" in alerts.due(NOW + timedelta(minutes=95), only("lich"))[0]
-
-
-def test_event_is_announced_in_quiet_hours(calendar):
-    calendar.append(ics(":20261215T062000", "Ra sân bay"))
-    assert "Ra sân bay" in alerts.due(NOW.replace(hour=6), only("lich"))[0]
-
-
-def test_only_mail_the_user_waits_for(monkeypatch):
-    box = Box({b"7": mail("Cũ", "x")})
-    monkeypatch.setattr(mailbox, "_connect", lambda: box)
-    monkeypatch.setattr(mailbox, "configured", lambda: True)
-    assert alerts.due(NOW, only("thu")) == [] and not box.calls                    # no word chosen: the mailbox is not opened
-    alerts.alerts_command("thư cô lan, học phí", CTX)
-    later = [NOW + timedelta(minutes=10 * i) for i in range(1, 6)]
-    assert alerts.due(later[0], only("thu")) == []                                 # what was there before is not news
-    box.mails |= {b"8": mail("Thực đơn", "x"), b"9": mail("Giảm giá", "x", "shop@x.example"),
-                  b"10": mail("Nộp HỌC PHÍ tháng 12", "x", "ketoan@x.example")}
-    said = alerts.due(later[1], only("thu"))
-    assert len(said) == 1 and "Thực đơn" in said[0] and "HỌC PHÍ" in said[0] and "Giảm giá" not in said[0]
-    assert alerts.due(later[2], only("thu")) == []
-
-
-def test_mail_trouble_is_said_once(monkeypatch):
-    def refuse():
-        raise mailbox.MailError("từ chối đăng nhập")
-    monkeypatch.setattr(mailbox, "_connect", refuse)
-    monkeypatch.setattr(mailbox, "configured", lambda: True)
-    alerts.alerts_command("thư cô Lan", CTX)
-    assert "từ chối" in alerts.due(NOW, only("thu"))[0]
-    assert alerts.due(NOW + timedelta(minutes=10), only("thu")) == []
 
 
 def test_battery_once_until_charged():
@@ -105,7 +49,7 @@ def test_quiet_hours_daily_limit_and_interval():
 def test_one_broken_look_does_not_stop_the_others():
     def broken(*_a):
         raise RuntimeError("boom")
-    assert alerts.due(NOW, {"lich": broken, "pin": lambda *_a: (["còn lại"], {})}) == ["còn lại"]
+    assert alerts.due(NOW, {"o dia": broken, "pin": lambda *_a: (["còn lại"], {})}) == ["còn lại"]
 
 
 def test_command_and_sentences():
@@ -113,17 +57,14 @@ def test_command_and_sentences():
     assert "Giờ im lặng: 22h–7h" in text and text.buttons
     assert all(len(f"q|{command}".encode()) <= 64 for row in text.buttons for _label, command in row)
     assert "🔕 Pin" in alerts.alerts_command("tắt pin", CTX) and "✅ Pin" in alerts.alerts_command("bật pin", CTX)
-    alerts.alerts_command("lịch 15", CTX)
+    alerts.alerts_command("pin 15", CTX)
     alerts.alerts_command("ổ đĩa 20", CTX)
     alerts.alerts_command("im 23h-6h", CTX)
     kept = alerts.settings()
-    assert (kept["minutes"], kept["free_gb"], kept["quiet"]) == (15, 20, [23, 6])
+    assert (kept["battery"], kept["free_gb"], kept["quiet"]) == (15, 20, [23, 6])
     assert alerts.alerts_command("im tắt", CTX) and alerts.settings()["quiet"] == []
     assert alerts.alerts_command("linh tinh", CTX) == alerts.HELP
     assert "🔕 Pin" in quick.natural("tắt báo pin đi", CTX)
-    quick.natural("báo tôi khi có thư từ cô Lan", CTX)
-    assert "cô Lan" in quick.natural("báo cho tôi khi có mail về Học phí.", CTX)
-    assert alerts.settings()["words"] == ["cô Lan", "Học phí"]
     assert alerts.natural("báo tôi khi có kết quả", CTX) is None
     group = quick.Context("telegram", -100, 5)
     assert "chat riêng" in next(c for c in quick.COMMANDS if c.name == "alerts").run("", group)

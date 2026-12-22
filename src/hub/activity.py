@@ -2,7 +2,7 @@
 
 Quick commands run without a model and without the conversation, so the chat agent knew nothing about them. The last few
 (opening, playing, reminders…) are kept in ``<data dir>/activity.json`` for two hours and shown to the chat agent as
-facts. Commands about private things (mail, files, spending, notes, calendar) are never written here.
+facts. Commands about private things (files, memory, the day's plan) are never written here.
 """
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ import time
 from .memory.store import data_dir
 
 KEEP, HOURS = 8, 2
-COMMANDS = {"youtube", "app", "media", "screen", "remind", "timer", "watch", "weather", "status", "say", "open", "close", "show"}
+COMMANDS = {"youtube", "app", "media", "screen", "remind", "timer", "weather", "status", "say", "open", "close", "show"}
 READERS = {"quick:natural_open", "opener:natural_choice", "desktop:natural_app", "desktop:natural_screen", "window_control:natural", "reminders:natural",
-           "watch:natural", "brief:natural_weather", "status:natural", "understand:natural"}
+           "brief:natural_weather", "status:natural", "understand:natural"}
 _lock = threading.Lock()
 
 
