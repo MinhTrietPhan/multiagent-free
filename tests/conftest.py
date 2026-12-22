@@ -3,6 +3,8 @@
 `hub.config` loads `.env` on import, so settings such as HUB_WORKSPACE_ROOTS (several projects) would
 otherwise leak into tests that expect "the current directory is the only project".
 """
+import os
+
 import pytest
 
 from hub.evals.fake_pc import forbid
@@ -29,3 +31,12 @@ def _no_installed_apps(monkeypatch):
     monkeypatch.setattr("hub.desktop.installed_apps", lambda **_k: [])
     monkeypatch.setattr("hub.player.available", lambda: False)
     monkeypatch.setattr("hub.windows.supported", lambda: False)
+
+
+def pytest_terminal_summary(terminalreporter):
+    """On GitHub: name the failed tests in the annotations of the run, which can be read without signing in."""
+    if os.getenv("GITHUB_ACTIONS") != "true":
+        return
+    for report in (terminalreporter.stats.get("failed", []) + terminalreporter.stats.get("error", []))[:9]:
+        text = str(report.longrepr)[-1500:].replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+        terminalreporter.write_line(f"::error title={report.nodeid.replace('::', ' > ')}::{text}")
