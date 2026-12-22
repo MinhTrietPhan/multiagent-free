@@ -5,80 +5,98 @@ Agents call ``report("Đang tìm: ...")`` at their slow steps; the LLM gateway a
 the Telegram status message) installs a listener with ``listening(fn)`` and receives the
 combined text, e.g. ``"Tóm tắt kết quả… · chờ Gemini (gemini-2.5-flash)"``.
 
-One process-wide listener is enough and works from worker threads (research fetches run in a
-ThreadPool): the CLI has one user, and the Telegram bot already runs one graph invocation at a
-time. Reporting never raises (except ``cancel.Stopped`` after /stop) and costs nothing when nobody listens. The text is only shown to
+Every turn has its own listener (a context variable: a question may be answered while the Code Agent
+works). Worker threads started with ``cancel.Pool`` share it; a thread that knows none uses the only one there is. Reporting never raises (except ``cancel.Stopped`` after /stop) and costs nothing when nobody listens. The text is only shown to
 the user, never sent to an LLM.
 """
 from __future__ import annotations
 
 import threading
 from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Callable
 
 from . import cancel
 
 _lock = threading.Lock()
-_listener: Callable[[str], None] | None = None
-_stage = ""
-_detail = ""
+
+
+@dataclass(eq=False)
+class _Shown:
+    fn: Callable[[str], None] | None = None
+    stage: str = ""
+    detail: str = ""
+
+    def text(self) -> str:
+        return " · ".join(part for part in (self.stage, self.detail) if part)
+
+
+_here: ContextVar[_Shown | None] = ContextVar("hub_progress", default=None)
+_open: list[_Shown] = []
+
+
+def _mine() -> _Shown | None:
+    here = _here.get()
+    with _lock:
+        if here in _open:
+            return here
+        return _open[0] if len(_open) == 1 else None
 
 
 def _clean(text: str, limit: int) -> str:
     return " ".join(str(text or "").split())[:limit]
 
 
-def _emit() -> None:
-    with _lock:
-        listener = _listener
-        text = " · ".join(part for part in (_stage, _detail) if part)
-    if listener is None or not text:
+def _emit(here: _Shown) -> None:
+    text = here.text()
+    if here.fn is None or not text:
         return
     try:
-        listener(text)
+        here.fn(text)
     except Exception:          # a broken display must never break the agent
         pass
 
 
 def report(stage: str) -> None:
     """Announce the step that is running now (short text); clears the previous detail. Also a safe point for /stop."""
-    global _stage, _detail
     cancel.check()
     stage = _clean(stage, 120)
     if not stage:
         return
-    with _lock:
-        if _listener is None:      # nobody shows progress: keep no state between turns
-            return
-        _stage, _detail = stage, ""
-    _emit()
+    if turn := cancel.mine():
+        turn.step = stage
+    here = _mine()
+    if here is None or here.fn is None:      # nobody shows progress: keep no state between turns
+        return
+    here.stage, here.detail = stage, ""
+    _emit(here)
 
 
 def detail(text: str) -> None:
     """Add a sub-status to the current step (used by the LLM gateway: which model, RPM wait)."""
-    global _detail
-    with _lock:
-        if _listener is None:
-            return
-        _detail = _clean(text, 80)
-    _emit()
+    here = _mine()
+    if here is None or here.fn is None:
+        return
+    here.detail = _clean(text, 80)
+    _emit(here)
 
 
 def current() -> str:
-    with _lock:
-        return " · ".join(part for part in (_stage, _detail) if part)
+    here = _mine()
+    return here.text() if here else ""
 
 
 @contextmanager
 def listening(fn: Callable[[str], None] | None):
     """Install ``fn`` as the progress listener for the duration of one turn."""
-    global _listener, _stage, _detail
+    here = _Shown(fn)
     with _lock:
-        previous = _listener
-        _listener, _stage, _detail = fn, "", ""
+        _open.append(here)
+    token = _here.set(here)
     try:
         yield
     finally:
+        _here.reset(token)
         with _lock:
-            _listener = previous
-            _stage, _detail = "", ""
+            _open.remove(here)

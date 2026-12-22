@@ -601,8 +601,8 @@ def read_paper(url: str, *, get_json=None, fulltext=None, openalex=None) -> tupl
     article, note = {}, ""
     if kind == "pmc":
         # Both requests are slow: ask for the record and the full text at the same time.
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        from ....cancel import Pool
+        with Pool(max_workers=2) as pool:
             record_job, article_job = pool.submit(record_or_error), pool.submit(article_or_note, ident)
             (record, record_error), (article, note) = record_job.result(), article_job.result()
         pmcid = ident

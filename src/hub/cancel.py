@@ -7,6 +7,10 @@ sets a flag, and the running agent leaves at its next safe point:
 * an LLM call that is already on its way: the hub stops waiting for it (the request itself is already spent),
 * a command the agent started (tests, build): killed with its children, see ``commands.run_process``.
 
+Several turns may run at the same time (a question answered while the Code Agent works): each has its own ``Turn``, found
+through a context variable, so ``check()`` only leaves the turn it is called in. Threads of a turn get the context from
+``Pool`` / ``waiting``; a thread without one belongs to the running turn when there is exactly one.
+
 ``Stopped`` is a BaseException on purpose: agents catch ``Exception`` around many steps to carry on with less, and a
 stop must not be mistaken for a failed step. Writing files is never interrupted half way: there is no safe point inside.
 """
@@ -15,7 +19,9 @@ from __future__ import annotations
 import contextvars
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 
 POLL = 0.15                      # seconds between looks at the flag while waiting for something
 
@@ -24,45 +30,108 @@ class Stopped(BaseException):
     """The user asked to stop this turn."""
 
 
+QUICK = {"", "chat", "search"}   # agents that answer in seconds
+SLOW_AFTER = 6.0                 # any other turn counts as long after this many seconds
+
+
+@dataclass(eq=False)
+class Turn:
+    """One running request: what it is, how far it is, whether it was asked to stop."""
+
+    label: str = ""
+    flag: threading.Event = field(default_factory=threading.Event)
+    changed: bool = False                       # files were written during this turn (the stop message mentions /undo)
+    started: float = field(default_factory=time.time)
+    agent: str = ""                             # who works on it, once known
+    step: str = ""                              # the last progress line
+    owner: object = None                        # who started it (see OWNER)
+
+    @property
+    def seconds(self) -> float:
+        return time.time() - self.started
+
+    @property
+    def long(self) -> bool:
+        """Nobody should have to wait behind it."""
+        return self.agent not in QUICK or self.seconds > SLOW_AFTER
+
+
+OWNER: contextvars.ContextVar = contextvars.ContextVar("hub_turn_owner", default=None)
+_mine: contextvars.ContextVar[Turn | None] = contextvars.ContextVar("hub_turn", default=None)
 _lock = threading.Lock()
-_flag: threading.Event | None = None            # of the running turn; None: nothing runs
-_label = ""
-_changed = False                                # files were written during this turn (the stop message mentions /undo)
+_turns: list[Turn] = []                         # running now, oldest first
+_over = Turn()                                  # the turn that ended last
 
 
 @contextmanager
 def turn(label: str = ""):
     """One running turn. Nested calls join the outer one (a command that runs a graph turn)."""
-    global _flag, _label, _changed
+    global _over
+    outer = _mine.get()
+    if outer is not None and outer in _turns:
+        yield outer
+        return
+    here = Turn(" ".join(str(label or "").split())[:80], owner=OWNER.get())
     with _lock:
-        outer = _flag
-        if outer is None:
-            _flag, _label, _changed = threading.Event(), " ".join(str(label or "").split())[:80], False
+        _turns.append(here)
+    token = _mine.set(here)
     try:
-        yield
+        yield here
     finally:
-        if outer is None:
-            with _lock:
-                _flag, _label = None, ""
+        _mine.reset(token)
+        with _lock:
+            _turns.remove(here)
+            _over = here
+
+
+def mine() -> Turn | None:
+    """The turn this code runs for."""
+    here = _mine.get()
+    with _lock:
+        if here in _turns:
+            return here
+        return _turns[0] if len(_turns) == 1 else None
+
+
+def inside(turn: Turn) -> bool:
+    """Is this code part of that very turn (no guessing for threads that do not say)?"""
+    return _mine.get() is turn
+
+
+def running() -> list[Turn]:
+    with _lock:
+        return list(_turns)
 
 
 def active() -> bool:
-    with _lock:
-        return _flag is not None
+    return bool(running())
+
+
+def working(agent: str) -> None:
+    """The turn was given to this agent (the supervisor, a hand-over, an answer to an agent's question)."""
+    here = mine()
+    if here is not None:
+        here.agent = agent or ""
 
 
 def stop() -> str | None:
-    """Ask the running turn to stop. Returns what was running ('' when it has no label), None when nothing runs."""
-    with _lock:
-        if _flag is None:
-            return None
-        _flag.set()
-        return _label
+    """Ask every running turn to stop. Returns what was running ('' when it has no label), None when nothing runs."""
+    turns = running()
+    for one in turns:
+        one.flag.set()
+    return "», «".join(t.label for t in turns if t.label) if turns else None
 
 
 def requested() -> bool:
-    with _lock:
-        return _flag is not None and _flag.is_set()
+    here = mine()
+    return here is not None and here.flag.is_set()
+
+
+class Pool(ThreadPoolExecutor):
+    """Threads that work for the turn that started them: /stop, progress and the cost line reach them."""
+
+    def submit(self, fn, /, *args, **kwargs):
+        return super().submit(contextvars.copy_context().run, fn, *args, **kwargs)
 
 
 def check() -> None:
@@ -85,7 +154,7 @@ def sleep(seconds: float) -> None:
 def waiting(fn, *args, **kwargs):
     """Run a blocking call that cannot be interrupted (an HTTP request) and stop waiting for it on /stop.
     Outside a turn it is a plain call."""
-    if not active():
+    if mine() is None:
         return fn(*args, **kwargs)
     check()
     box: dict = {}
@@ -139,14 +208,12 @@ def interruptible(fn, *args, **kwargs):
 
 def note_change() -> None:
     """The running turn wrote files (the patch was approved and applied)."""
-    global _changed
-    with _lock:
-        _changed = True
+    if here := mine():
+        here.changed = True
 
 
 def stopped_text() -> str:
-    with _lock:
-        changed = _changed
+    changed = (mine() or _over).changed
     return "⏹ Đã dừng." + (" File đã sửa trước lúc dừng vẫn giữ nguyên: gõ /undo nếu muốn hoàn tác." if changed else "")
 
 

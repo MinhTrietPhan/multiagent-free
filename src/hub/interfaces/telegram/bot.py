@@ -13,7 +13,7 @@ import re
 import os
 import threading
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +27,7 @@ from ...model_router import TRACKER
 from ...registry import AGENTS
 from ...tools.builtin import register_builtin_tools
 from ...tools.mcp import has_mcp_servers, load_mcp_tools
-from ... import act, background, cancel, guard, projects, quick
+from ... import act, activity, background, cancel, guard, projects, quick, side
 from ...checkpoint import compact_thread, delete_thread, drop_pending, has_state, pending_interrupt
 from ...questions import _SHORT_NO, FOLDER, TOOL, cancel_answer, classify, looks_like_answer
 from ...memory.store import recall_report
@@ -41,6 +41,7 @@ from ...privacy import is_secret_name
 from ... import speak, voice
 from ...review import run_review
 from .buttons import buttons_for, decode, encode, question_token
+from .line import Line, make_processor
 from .status import run_with_status
 from ...usage import privacy_report, record_turn, usage_report
 from ...schedules import ScheduleStore, inbox_for, schedule_reply
@@ -216,14 +217,35 @@ class TelegramHub:
         self.agent_names = {agent.name for agent in AGENTS}
         # Original question per thread while an agent waits for an answer (for the saved history).
         self._pending_questions: dict[str, str] = {}
-        # One graph invocation at a time avoids overlapping checkpoint writes.
+        # One turn of a conversation (and one agent that changes things) at a time; questions are answered beside it.
         self._invoke_lock = threading.Lock()
+        self._main: cancel.Turn | None = None          # the turn that holds the lock
+        self._main_thread = ""
+        self._talked: dict[str, list[tuple[str, str]]] = {}       # thread → answered beside a turn, not in its graph state yet
         # Memory suggestion of the last finished turn per chat, sent under the answer with Lưu / Bỏ qua.
         self._memory_offers: dict[str, dict] = {}
 
     @staticmethod
     def _chat_key(user_id: int, chat_id: int) -> str:
         return f"{user_id}:{chat_id}"
+
+    @contextmanager
+    def _alone(self, label: str, on_progress=None, thread: str = ""):
+        with self._invoke_lock, listening(on_progress), cancel.turn(label) as turn:
+            self._main, self._main_thread = turn, thread
+            try:
+                yield turn
+            finally:
+                self._main, self._main_thread = None, ""
+
+    def busy(self) -> cancel.Turn | None:
+        """The turn that is running now, unless that is the one asking."""
+        main = self._main
+        return main if main is not None and not cancel.inside(main) else None
+
+    def ready(self, user_id: int, chat_id: int) -> bool:
+        """May a queued request start: nothing runs, and no agent waits for an answer (a new request would drop it)."""
+        return self.busy() is None and not guard.locked() and self.waiting_question(user_id, chat_id) is None
 
     def reset(self, user_id: int, chat_id: int) -> None:
         """A new conversation; the project of the old one stays chosen."""
@@ -233,12 +255,13 @@ class TelegramHub:
         delete_thread(getattr(self.app, "checkpointer", None), old)
         desk.open(self.sessions.reset_thread(key), project or "")
         self._pending_questions.pop(old, None)
+        self._talked.pop(old, None)
 
     def desk(self, user_id: int, chat_id: int) -> projects.Desk:
         """The project sessions of this chat (/project, /new, /sessions)."""
         key = self._chat_key(user_id, chat_id)
         return projects.Desk(f"telegram:{key}", self.store, lambda: self.sessions.get_thread(key),
-                             lambda thread: self.sessions.set_thread(key, thread), "telegram")
+                             lambda thread: self.sessions.set_thread(key, thread), "telegram", self.busy)
 
     def _restore_messages(self, thread_id: str):
         messages = []
@@ -265,7 +288,7 @@ class TelegramHub:
         """/compress for this chat's thread (under the invoke lock: never during a running turn)."""
         from ...compress import compress_thread
         thread_id = self.sessions.get_thread(self._chat_key(user_id, chat_id))
-        with self._invoke_lock:
+        with self._alone("/compress"):
             TRACKER.begin_turn()
             return compress_thread(self.app, {"configurable": {"thread_id": thread_id}}, arg)
 
@@ -293,10 +316,11 @@ class TelegramHub:
         return root or self.store.get_active_project(thread_id)
 
     def run_exclusive(self, user_id: int, chat_id: int, work, on_progress=None,
-                      history: tuple[str, str] | None = None) -> str:
-        """Run non-graph LLM work (documents, review, doctor ping) under the same lock and progress
-        channel as graph turns; optionally save it to the chat history as ``(question, agent)``."""
-        with self._invoke_lock, listening(on_progress), cancel.turn(history[0] if history else ""):
+                      history: tuple[str, str] | None = None, alone: bool = False) -> str:
+        """Run non-graph LLM work (documents, review, doctor ping) as a turn: progress, /stop, cost line; optionally
+        save it to the chat history as ``(question, agent)``. ``alone``: it changes files or runs agents, so never while
+        another agent works."""
+        with self._alone(history[0] if history else "", on_progress) if alone else self._beside_turn(history[0] if history else "", on_progress):
             TRACKER.begin_turn()
             try:
                 reply = work()
@@ -313,6 +337,11 @@ class TelegramHub:
                 record_turn(history[0], history[1], "telegram", source="command")
             return _with_cost(reply)
 
+    @contextmanager
+    def _beside_turn(self, label: str, on_progress=None):
+        with listening(on_progress), cancel.turn(label) as turn:
+            yield turn
+
     def quick_context(self, user_id: int, chat_id: int, interface: str = "telegram") -> quick.Context:
         key = self._chat_key(user_id, chat_id)
         thread = self.sessions.get_thread(key)
@@ -327,11 +356,16 @@ class TelegramHub:
         command, arg = found
         ctx = self.quick_context(user_id, chat_id, interface)
         if command.uses_llm(arg):
+            alone = command.name in _ALONE
+            if alone and interface == "telegram" and self.busy():
+                return side.Later(text)
             return self.run_exclusive(user_id, chat_id, lambda: command.run(arg, ctx), on_progress,
-                                      history=(text.strip(), command.name))
+                                      history=(text.strip(), command.name), alone=alone)
         try:
             reply = command.run(arg, ctx)
             return reply if interface != "telegram" else self._still_asked(user_id, chat_id, ctx.thread, reply)
+        except quick.Busy:
+            return side.Later(text)
         except Exception as exc:
             LOGGER.exception("Quick command /%s failed", command.name)
             return f"/{command.name} gặp lỗi: {type(exc).__name__}: {exc}"
@@ -389,7 +423,9 @@ class TelegramHub:
         return reply
 
     def run_message(self, user_id: int, chat_id: int, text: str, session_key: str | None = None,
-                    on_progress=None, allow_resume: bool = True, new_turn: bool = True) -> str:
+                    on_progress=None, allow_resume: bool = True, new_turn: bool = True, queued: bool = False) -> str:
+        """Answer one message. While another turn runs: beside it, or ``side.Later`` when it has to wait.
+        ``queued``: it waited in line, so it never cuts in on a running turn or on a question."""
         key = session_key or self._chat_key(user_id, chat_id)
         thread_id = self.sessions.get_thread(key)
         config = {"configurable": {"thread_id": thread_id}}
@@ -400,6 +436,10 @@ class TelegramHub:
                                       "telegram" if session_key is None else "schedule")
             return "Không nhận diện được agent. Dùng /help để xem lệnh hỗ trợ."
         scheduled = session_key is not None and not allow_resume
+        if session_key is None and allow_resume and (running := self.busy()):
+            return side.Later(text, body) if queued else self._answer_beside(user_id, chat_id, text, running, on_progress, new_turn)
+        if queued and pending_interrupt(self.app, config) is not None:
+            return side.Later(text, body)
         if forced is None and session_key is None and allow_resume:
             self._drop_if_new(thread_id, config, body)
         if forced is None and (scheduled or session_key is None and allow_resume and thread_id not in self._pending_questions
@@ -418,7 +458,7 @@ class TelegramHub:
 
         ctx = self.quick_context(user_id, chat_id, "schedule" if scheduled else "telegram")
         bound = ctx.extra.get("bound")
-        with self._invoke_lock, listening(on_progress), cancel.turn(text), act.acting(ctx):
+        with self._alone(body or text, on_progress, thread_id) as turn, act.acting(ctx):
             if new_turn:        # run_image already began the turn (its vision call is counted too)
                 TRACKER.begin_turn()
             try:
@@ -430,6 +470,8 @@ class TelegramHub:
                     return guard.Ask(text, "🔐 Cần mã PIN trước khi trả lời câu hỏi này.")
                 if waiting:
                     original_question = self._pending_questions.get(thread_id) or f"(trả lời yêu cầu đang chờ) {body}"
+                    values = self.app.get_state(config).values
+                    turn.label, turn.agent = original_question[:80], values.get("handoff") or values.get("next") or ""
                     result = self.app.invoke(Command(resume=body), config)
                 else:
                     original_question = body
@@ -439,6 +481,9 @@ class TelegramHub:
                         # Empty checkpoint (new bot database, HUB_CHECKPOINT=memory): replay the
                         # durable SQLite history once so the agents keep the conversation context.
                         messages = self._restore_messages(thread_id) + messages
+                        self._talked.pop(thread_id, None)            # the saved history has them
+                    else:
+                        messages = [m for q, a in self._talked.pop(thread_id, []) for m in (HumanMessage(q), AIMessage(a))] + messages
                     payload = {"messages": messages, "forced": forced}
                     if bound:                # back in the session's project, also after a turn about another folder
                         payload["active_project_root"] = bound
@@ -476,6 +521,62 @@ class TelegramHub:
                 LOGGER.exception("Agent Hub Telegram turn failed")
                 return f"Agent Hub gặp lỗi: {type(exc).__name__}: {exc}"
 
+    def _answer_beside(self, user_id: int, chat_id: int, text: str, running: cancel.Turn, on_progress, new_turn: bool) -> str:
+        """Answer while ``running`` goes on, in a throw-away graph thread that starts from the saved conversation."""
+        forced, body = parse_agent_message(text, self.agent_names)
+        if forced is None and side.asks_progress(body):
+            return side.progress_text(running, self.queued())
+        thread_id = self.sessions.get_thread(self._chat_key(user_id, chat_id))
+        same = thread_id == self._main_thread
+        if forced and forced not in side.ALLOWED or not same and self.waiting_question(user_id, chat_id) is not None:
+            return side.Later(text, body)
+        ctx = self.quick_context(user_id, chat_id)
+        if forced and not body:
+            return f"Thêm nội dung sau /{forced}. Ví dụ: /{forced} ..."
+        own = {"configurable": {"thread_id": f"{thread_id}:beside:{uuid.uuid4().hex}"}}
+        with self._beside_turn(text, on_progress), act.acting(ctx), side.beside(running):
+            if new_turn:
+                TRACKER.begin_turn()
+            try:
+                if forced is None:
+                    if command := quick.as_command(text, ctx):
+                        return self.run_quick(user_id, chat_id, command, on_progress)
+                    if done := quick.natural(text, ctx):
+                        return done
+                messages = self._restore_messages(thread_id)
+                if same and running.label:
+                    messages += [HumanMessage(running.label), AIMessage("(đang làm, chưa xong)", name=running.agent or None)]
+                payload = {"messages": [*messages, HumanMessage(body)], "forced": forced}
+                if root := ctx.extra.get("bound") or ctx.project:
+                    payload["active_project_root"] = root
+                result = self.app.invoke(payload, own)
+                last = (result.get("messages") or [AIMessage("")])[-1]
+                if "__interrupt__" in result:                 # it has to ask something: in its turn, not in between
+                    return side.Later(text, body)
+                if "hub_later" in (last.additional_kwargs or {}):
+                    name = last.additional_kwargs["hub_later"]
+                    return side.Later(f"/{name} {body}" if name in self.agent_names else text, body)
+                made = act.unpack(last)
+                reply = clean_agent_output(str(made))
+                agent = result.get("handoff") or result.get("next") or forced
+                self.store.save_turn(thread_id, body, reply, agent)
+                record_turn(body, agent, "telegram")
+                self._talked.setdefault(thread_id, []).append((body, reply[:2000]))
+                return _with_cost(made.with_text(reply) if isinstance(made, quick.Reply) else reply, projects.where_line(ctx.extra.get("bound")))
+            except quick.Busy:
+                return side.Later(text, body)
+            except cancel.Stopped:
+                return cancel.stopped_text()
+            except Exception as exc:
+                LOGGER.exception("Agent Hub Telegram turn beside another failed")
+                return f"Agent Hub gặp lỗi: {type(exc).__name__}: {exc}"
+            finally:
+                delete_thread(getattr(self.app, "checkpointer", None), own["configurable"]["thread_id"])
+
+    def queued(self) -> list[str]:
+        """What waits in line (the bot fills it in)."""
+        return []
+
     def run_image(self, user_id: int, chat_id: int, path: Path, caption: str = "", on_progress=None,
                   name: str | None = None) -> str:
         """Photo / image file with an optional caption.
@@ -496,7 +597,7 @@ class TelegramHub:
         if forced is None:
             return self.run_exclusive(user_id, chat_id, lambda: answer_images(images, caption), on_progress,
                                       history=(f"[ảnh {label}] {caption or 'ảnh này có gì?'}", "vision"))
-        with self._invoke_lock, listening(on_progress), cancel.turn(f"đọc ảnh {label}"):
+        with self._beside_turn(f"đọc ảnh {label}", on_progress):
             TRACKER.begin_turn()
             try:
                 description = describe_images(images, body)
@@ -507,13 +608,13 @@ class TelegramHub:
                 return f"Không đọc được nội dung ảnh: {type(exc).__name__}: {exc}"
         request = with_image_text(body or "Xem nội dung ảnh đính kèm và xử lý.", images, description)
         reply = self.run_message(user_id, chat_id, f"/{forced} {request}", on_progress=on_progress, new_turn=False)
-        return reply if isinstance(reply, guard.Ask) else f"{reply}\n\n{PRIVACY_NOTE}"
+        return reply if isinstance(reply, (guard.Ask, side.Later)) else f"{reply}\n\n{PRIVACY_NOTE}"
 
     def run_voice(self, user_id: int, chat_id: int, path: Path, mime: str = "", on_progress=None,
                   transcriber=None) -> str:
         """Voice message: speech -> text (local Whisper or one Gemini request), then a normal message.
         The transcript is shown first so a mishearing is visible; it also answers a waiting question ("có")."""
-        with self._invoke_lock, listening(on_progress), cancel.turn("tin nhắn thoại"):
+        with self._beside_turn("tin nhắn thoại", on_progress):
             TRACKER.begin_turn()
             try:
                 text, engine = (transcriber or voice.transcribe)(path, mime)
@@ -527,6 +628,8 @@ class TelegramHub:
             finally:
                 path.unlink(missing_ok=True)          # the audio is not kept once it is text
         reply = self.run_message(user_id, chat_id, text, on_progress=on_progress, new_turn=False)
+        if isinstance(reply, side.Later):
+            return reply
         note = f"\n\n_{voice.PRIVACY_NOTE}_" if engine == "gemini" else ""
         shown = f"🎤 «{text}»\n\n{reply}{note}"
         return reply.with_text(shown) if isinstance(reply, quick.Reply) else shown
@@ -636,22 +739,23 @@ async def run_due_schedules(hub, schedules: ScheduleStore, bot, allowed_user_id:
     return ran
 
 
-async def _send_text(message, text: str, reply_markup=None) -> None:
+async def _send_text(message, text: str, reply_markup=None, quote: bool = False) -> None:
     # Split before formatting so Telegram never receives a partial HTML tag.
     chunks = split_telegram_text(clean_agent_output(text))
     for index, chunk in enumerate(chunks):
         markup = reply_markup if index == len(chunks) - 1 else None   # buttons under the last part
         rendered = render_telegram_html(chunk)
+        extra = {"do_quote": True} if quote and index == 0 else {}      # other messages stand in between: show what it answers
         try:
             await message.reply_text(
-                rendered, parse_mode="HTML", disable_web_page_preview=True, reply_markup=markup
+                rendered, parse_mode="HTML", disable_web_page_preview=True, reply_markup=markup, **extra
             )
         except Exception as exc:
             # A malformed/unsupported entity must not make the whole reply disappear.
             if exc.__class__.__name__ not in {"BadRequest", "TelegramError"}:
                 raise
             LOGGER.warning("Telegram HTML rendering failed; sending plain text: %s", exc)
-            await message.reply_text(chunk, disable_web_page_preview=True, reply_markup=markup)
+            await message.reply_text(chunk, disable_web_page_preview=True, reply_markup=markup, **extra)
 
 
 _ATTACHMENT = re.compile(r"^(?:Ảnh chụp|Biểu đồ): (.+\.(?:png|svg|jpe?g))\s*$", re.MULTILINE)
@@ -697,45 +801,31 @@ async def _send_files(message, paths) -> None:
             LOGGER.warning("Could not send attachment %s: %s", path.name, exc)
 
 
+_ALONE = {"auto", "skill", "project"}          # commands that run agents or change the session while they work
 _STOP_WORDS = {"stop", "dừng", "dừng lại", "dung", "dung lai", "huỷ", "hủy", "huy", "thôi", "thoi", "ngưng"}
 
 
-def is_stop_word(text: str) -> bool:
-    """A bare "dừng" while an agent works means /stop; with nothing running it stays the media key."""
-    return cancel.active() and " ".join((text or "").casefold().split()).strip(" .!") in _STOP_WORDS
+def is_stop_word(text: str, chat_id: int = 0, user_id: int = 0) -> bool:
+    """A bare "dừng" while an agent works means /stop; with nothing running it stays the media key. So it does for music
+    put on in this chat after the work had started."""
+    turns = cancel.running()
+    if not turns or " ".join((text or "").casefold().split()).strip(" .!") not in _STOP_WORDS:
+        return False
+    played = activity.latest(quick.Context("telegram", chat_id, user_id), 7200)
+    return not (played and played["at"] > turns[0].started and played["done"].startswith(("▶️", "⏸")))
 
 
 def is_hint_update(update) -> bool:
     """Messages about the running turn, which must not wait behind it: /hint, /stop, /lock, a bare "dừng"."""
     message = getattr(update, "effective_message", None)
     text = (getattr(message, "text", None) or "").lstrip()
-    return text.casefold().startswith(("/hint", "/stop", "/lock")) or is_stop_word(text) or guard.is_lock_word(text)
+    return text.casefold().startswith(("/hint", "/stop", "/lock")) or guard.is_lock_word(text) \
+        or is_stop_word(text, *(getattr(getattr(update, name, None), "id", 0) for name in ("effective_chat", "effective_user")))
 
 
 def hint_first_processor():
-    """Updates are handled one at a time, in order, as before; only `/hint …` and `/stop` skip the queue, so they reach
-    the agent while it is still working on the previous message."""
-    from telegram.ext import BaseUpdateProcessor
-
-    class HintFirst(BaseUpdateProcessor):
-        def __init__(self):
-            super().__init__(max_concurrent_updates=16)
-            self._ordered = asyncio.Lock()          # FIFO: every other update keeps its turn
-
-        async def do_process_update(self, update, coroutine) -> None:
-            if is_hint_update(update):
-                await coroutine
-                return
-            async with self._ordered:
-                await coroutine
-
-        async def initialize(self) -> None:
-            pass
-
-        async def shutdown(self) -> None:
-            pass
-
-    return HintFirst()
+    """In order, but nobody waits behind a long turn (see line.py); `/hint …`, `/stop`, `/lock` never wait."""
+    return make_processor(is_hint_update)
 
 
 # The menu Telegram shows when you type "/" (setMyCommands), most used first.
@@ -831,6 +921,9 @@ def main() -> None:
     agent_names = sorted(hub.agent_names)
 
     pad = guard.Pad()
+    latest_message: dict[int, int] = {}                       # chat → the user's newest message
+    line = Line(hub.ready)
+    hub.queued = lambda: [job.label for job in line.jobs]
 
     async def authorized(update: Update, pin: str = "") -> bool:
         """The owner's account, and the bot is not locked. `pin`: what this is called when it needs the PIN first."""
@@ -838,6 +931,8 @@ def main() -> None:
         if user is None or user.id != allowed_user_id:
             LOGGER.warning("Rejected Telegram update from user_id=%s", getattr(user, "id", None))
             return False
+        if update.callback_query is None and update.effective_message is not None:
+            latest_message[update.effective_chat.id] = update.effective_message.message_id
         if guard.locked():
             if update.callback_query is None and update.effective_message is not None:
                 await ask_pin(update, guard.pin_command("", quick.Context("telegram")))
@@ -934,8 +1029,11 @@ def main() -> None:
         if not await authorized(update) or update.effective_message is None:
             return
         user, chat = update.effective_user, update.effective_chat
-        text = await asyncio.to_thread(hub.compress, user.id, chat.id, " ".join(context.args or []))
-        await _send_text(update.effective_message, text)
+
+        async def do() -> None:
+            text = await asyncio.to_thread(hub.compress, user.id, chat.id, " ".join(context.args or []))
+            await _send_text(update.effective_message, text)
+        await when_free(update, "/compress", do)
 
     async def open_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None:
@@ -980,7 +1078,8 @@ def main() -> None:
             try:
                 if guard.locked():                         # they run once the bot is unlocked
                     continue
-                await run_due_schedules(hub, schedules, app.bot, allowed_user_id)
+                if await run_due_schedules(hub, schedules, app.bot, allowed_user_id) and line.jobs:
+                    app.create_task(line.go())
             except Exception:
                 LOGGER.exception("Scheduled run failed")
 
@@ -1023,10 +1122,53 @@ def main() -> None:
         if not await authorized(update) or update.effective_message is None:
             return
         user, chat = update.effective_user, update.effective_chat
-        hub.reset(user.id, chat.id)
-        project = hub.desk(user.id, chat.id).project
-        await _send_text(update.effective_message, "Đã bắt đầu hội thoại mới" + (f" trong dự án {projects.label(project)}" if project else "")
-                         + ". Hội thoại cũ vẫn được giữ: /sessions")
+
+        async def do() -> None:
+            hub.reset(user.id, chat.id)
+            project = hub.desk(user.id, chat.id).project
+            await _send_text(update.effective_message, "Đã bắt đầu hội thoại mới" + (f" trong dự án {projects.label(project)}" if project else "")
+                             + ". Hội thoại cũ vẫn được giữ: /sessions")
+        await when_free(update, "/reset", do)
+
+    async def put_in_line(update: Update, label: str, run) -> None:
+        """This has to wait for the running work: say so, with a way out."""
+        from ...agents.code import hints
+        ahead, running = len(line.jobs), hub.busy()
+        job = line.add(label, (update.effective_user.id, update.effective_chat.id), run)
+        rows = [[("✖ Bỏ việc này", f"w|{job.id}|x")]]
+        if running is not None and running.agent == "code" and hints.running() and not label.startswith("/"):
+            rows.insert(0, [("💡 Đưa luôn vào việc đang làm", f"w|{job.id}|h")])
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton(text, callback_data=data) for text, data in row] for row in rows])
+        await _send_text(update.effective_message, side.queued_text(label, running, ahead), markup)
+        await line.go()                                       # the work may have ended just now
+
+    async def when_free(update: Update, label: str, do) -> None:
+        """Commands that change the conversation or files: right away, or in line behind the running agent."""
+        await (put_in_line(update, label, do) if hub.busy() else do())
+
+    async def line_pressed(query) -> None:
+        from ...agents.code import hints
+        _w, job_id, choice = ((query.data or "").split("|") + ["", ""])[:3]
+        job = line.take(job_id)
+        await query.answer(None if job else "Việc này đã được làm hoặc đã bỏ.")
+        if job is None:
+            text = None
+        elif choice == "h" and hints.running():
+            text = f"💡 «{job.label}»\n{hints.add_hint(job.label)}"
+        elif choice == "h":                                   # the agent has just finished: it keeps its place
+            line.jobs.insert(0, job)
+            text = f"Việc trước đã xong, «{job.label}» được làm ngay sau đây."
+        else:
+            text = f"✖ Đã bỏ «{job.label}»."
+        try:
+            await (query.edit_message_text(text) if text else query.edit_message_reply_markup(reply_markup=None))
+        except Exception:
+            LOGGER.debug("Could not update the queue message", exc_info=True)
+        await line.go()
+
+    def drop_line() -> str:
+        count = line.clear()
+        return f"\nĐã bỏ {count} việc đang xếp hàng." if count else ""
 
     def question_markup(question: str | None):
         rows = buttons_for(question or "")
@@ -1039,9 +1181,23 @@ def main() -> None:
     async def answer_with_status(update: Update, work) -> None:
         """Show a live "⏳ <bước> · Ns" status while ``work(on_progress)`` runs, then send the answer.
         When the answer is an agent question (approve patch, choose project...), buttons are attached."""
+        before = update.effective_message.message_id
         reply = await run_with_status(update.effective_message, work)
-        await send_reply(update, reply, await waiting_markup(update, reply))
+        await deliver(update, reply, quote=latest_message.get(update.effective_chat.id, before) != before and update.callback_query is None)
         await send_memory_offer(update)
+        await line.go()
+
+    async def deliver(update: Update, reply: str, quote: bool = False) -> None:
+        if isinstance(reply, side.Later):
+            user, chat, request = update.effective_user, update.effective_chat, str(reply)
+            await put_in_line(update, reply.label, lambda: answer_with_status(
+                update, lambda progress: hub.run_message(user.id, chat.id, request, on_progress=progress, queued=True)))
+            return
+        markup = await waiting_markup(update, reply)
+        if line.jobs and not isinstance(reply, guard.Ask) and await asyncio.to_thread(hub.waiting_question, update.effective_user.id, update.effective_chat.id):      # it stands still until then
+            text = f"{reply}\n\n⏭ Bạn trả lời xong tôi làm tiếp: «{line.jobs[0].label}»"
+            reply = reply.with_text(text) if isinstance(reply, quick.Reply) else text
+        await send_reply(update, reply, markup, quote)
 
     async def waiting_markup(update: Update, reply: str):
         """Buttons of the agent's question when the reply shows it."""
@@ -1053,7 +1209,7 @@ def main() -> None:
             LOGGER.exception("Could not build answer buttons")
             return None
 
-    async def send_reply(update: Update, reply: str, markup=None) -> None:
+    async def send_reply(update: Update, reply: str, markup=None, quote: bool = False) -> None:
         """Text, then screenshots/charts named in it and the files of a quick Reply."""
         if isinstance(reply, guard.Ask):
             await ask_pin(update, reply)
@@ -1062,7 +1218,7 @@ def main() -> None:
         if markup is None and buttons:
             markup = InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=f"q|{command}")
                                             for label, command in row] for row in buttons])
-        await _send_text(update.effective_message, reply, markup)
+        await _send_text(update.effective_message, reply, markup, quote)
         await _send_attachments(update.effective_message, reply)
         await _send_files(update.effective_message, getattr(reply, "files", []))
         await send_spoken(update, reply)
@@ -1113,6 +1269,9 @@ def main() -> None:
             except Exception:
                 await query.message.reply_text(text)
             return
+        if (query.data or "").startswith("w|"):                   # a queued request: drop it, or hand it to the running agent
+            await line_pressed(query)
+            return
         if (query.data or "").startswith("q|"):                   # a button of a quick command: runs that command
             await query.answer()
             try:
@@ -1142,7 +1301,9 @@ def main() -> None:
             await answer_with_status(update, lambda progress: hub.run_quick(user.id, chat.id, text, progress))
             return
         reply = await asyncio.to_thread(hub.run_quick, user.id, chat.id, text)
-        await send_reply(update, reply, await waiting_markup(update, reply))
+        if found and found[0].name in {"stop", "lock"}:
+            reply = str(reply) + drop_line()
+        await deliver(update, reply)
 
     async def quick_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         text = (update.effective_message.text or "") if update.effective_message is not None else ""
@@ -1168,11 +1329,11 @@ def main() -> None:
             return
         text = update.effective_message.text or ""
         user, chat = update.effective_user, update.effective_chat
-        if is_stop_word(text):
-            await _send_text(update.effective_message, cancel.stop_reply())
+        if is_stop_word(text, chat.id, user.id):
+            await _send_text(update.effective_message, cancel.stop_reply() + drop_line())
             return
         if guard.is_lock_word(text):
-            await _send_text(update.effective_message, guard.lock_command("", None))
+            await _send_text(update.effective_message, guard.lock_command("", None) + drop_line())
             return
         await answer_with_status(
             update, lambda progress: hub.run_message(user.id, chat.id, text, on_progress=progress))
@@ -1186,9 +1347,10 @@ def main() -> None:
         def work() -> str:
             return undo_command(args, hub.active_project(user.id, chat.id))
 
-        # Under the hub lock: never restore files while a code-agent turn is writing them.
-        reply = await asyncio.to_thread(hub.run_exclusive, user.id, chat.id, work)
-        await _send_text(update.effective_message, reply)
+        async def do() -> None:          # never restore files while a code-agent turn is writing them
+            reply = await asyncio.to_thread(lambda: hub.run_exclusive(user.id, chat.id, work, alone=True))
+            await _send_text(update.effective_message, reply)
+        await when_free(update, f"/undo {args}".strip(), do)
 
     async def doctor_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None:

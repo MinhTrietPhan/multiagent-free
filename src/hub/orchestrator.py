@@ -1,6 +1,7 @@
 """Runs independent, explicitly parallel-safe agents concurrently and synthesizes their outputs."""
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from langchain_core.messages import AIMessage
+from .cancel import Pool
 
 
 def make_orchestrator(agents):
@@ -11,7 +12,7 @@ def make_orchestrator(agents):
         if len(selected) < 2:
             return {"messages": [AIMessage("Không đủ agent an toàn để chạy song song. Hãy chọn một agent cụ thể.", name="orchestrator")]}
         outputs = {}
-        with ThreadPoolExecutor(max_workers=min(4, len(selected))) as pool:
+        with Pool(max_workers=min(4, len(selected))) as pool:
             futures = {pool.submit(a.parallel_node or a.node, {**state, "_parallel_execution": True}): a.name for a in selected}
             for future in as_completed(futures):
                 name = futures[future]

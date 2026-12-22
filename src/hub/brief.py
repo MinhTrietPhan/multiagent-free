@@ -13,9 +13,9 @@ from __future__ import annotations
 
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
+from . import cancel
 from .memory.store import data_dir
 from .schedules import DAY_NAMES, fold
 
@@ -194,7 +194,7 @@ def news(topics: list[str], get=_get) -> list[tuple[str, list[dict]]]:
             return job[0], _parse_rss(get(job[1], job[2])), job[3]
         except Exception:
             return job[0], [], job[3]
-    with ThreadPoolExecutor(len(jobs)) as pool:
+    with cancel.Pool(len(jobs)) as pool:
         results = list(pool.map(read, jobs))
     seen, out = set(), []
     for name, rows, limit in results:

@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from . import activity, guard, quick
@@ -100,23 +101,22 @@ _CLAIM = re.compile(
 
 
 # --------------------------------------------------------------------------- who is asking
-_current: quick.Context | None = None
+_current: ContextVar[quick.Context | None] = ContextVar("hub_acting", default=None)
 
 
 @contextmanager
 def acting(ctx: quick.Context | None):
-    """The turn that runs now belongs to this chat. Turns run one at a time (same as hub.progress)."""
-    global _current
-    outer, _current, started = _current, ctx, time.time()
+    """The turn that runs here belongs to this chat (a context variable: another turn may run at the same time)."""
+    token, started = _current.set(ctx), time.time()
     try:
         yield
     finally:
-        _current = outer
+        _current.reset(token)
         activity.talked(ctx, started)
 
 
 def current() -> quick.Context | None:
-    return _current
+    return _current.get()
 
 
 # --------------------------------------------------------------------------- reading the model's answer

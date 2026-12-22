@@ -37,6 +37,10 @@ class Reply(str):
         return Reply(text, self.files, self.buttons, self.ok)
 
 
+class Busy(Exception):
+    """This has to wait until the running agent is done (moving to another session, a new conversation)."""
+
+
 @dataclass
 class Context:
     """Who asks, from where."""
@@ -207,6 +211,8 @@ def natural(text: str, ctx: Context) -> str | None:
             continue
         try:
             reply = _load(path)(asked, ctx)
+        except Busy:
+            raise
         except Exception:                     # a reader that breaks must not cost the user their message
             LOGGER.exception("Quick reader %s failed", path)
             continue

@@ -336,6 +336,7 @@ kèm. Code Agent đề xuất sửa thì diff mở trong trình diff của VS Co
 | Việc lớn nhiều bước | `/code plan thêm đăng nhập và phân quyền`, rồi `/code tiếp` |
 | Tạo dự án mới | `/code tạo game rắn săn mồi bằng pygame` |
 | Nhắc thêm khi agent đang làm | `/hint lỗi nằm ở hàm update` (Telegram) · gõ vào ô chat (VS Code) |
+| Hỏi chuyện khác khi agent đang làm (Telegram) | Cứ nhắn: câu hỏi, mở nhạc, nhắc việc được trả lời ngay. "Tới đâu rồi" xem tiến độ. Việc sửa code tiếp theo tự xếp hàng, có nút bỏ |
 | Hoàn tác lần sửa | `/undo` |
 | Xem / đổi cấu hình | `/code config` · `/code config max_llm_calls 12` |
 

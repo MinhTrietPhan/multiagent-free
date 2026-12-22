@@ -23,7 +23,6 @@ import inspect
 import os
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 
 from ..collectors.fetch import fetch_page
@@ -46,6 +45,7 @@ from ..processors.synthesize import ArticleSummarizer, SummaryItem
 from ..ranking.engine import coverage, query_terms, rank_articles, rank_search_rows, tokens
 from ..reporting.formatter import _debug, format_compact, format_report, format_sources
 from ..state import Article, ResearchState
+from ....cancel import Pool
 from ....progress import report
 from ....usage import TTLCache, cache_key
 from .planner import MAX_QUERIES as MAX_PLAN_QUERIES
@@ -498,7 +498,7 @@ class ResearchPipeline:
         if workers == 1:
             results = [self._fetch_one(row) for row in rows]
         else:
-            with ThreadPoolExecutor(max_workers=workers) as pool:
+            with Pool(max_workers=workers) as pool:
                 results = list(pool.map(self._fetch_one, rows))
         for article, warnings, failure in results:
             state.articles.append(article)

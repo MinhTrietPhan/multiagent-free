@@ -28,6 +28,7 @@ from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
 
 from ... import act as hands
+from ... import side
 from ...model_router import get_llm
 from ...progress import report
 from ...memory import about
@@ -334,6 +335,8 @@ def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, chec
             messages.append(HumanMessage(known))
         if facts := render_facts(ctx):
             messages.append(HumanMessage(facts))
+        if going_on := side.facts():
+            messages.append(HumanMessage(going_on))
         messages.append(HumanMessage(question or "Xin chào"))
         if done:
             messages.append(HumanMessage(render_done(done, last=acts >= hands.MAX_ROUNDS)))
@@ -354,8 +357,7 @@ def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, chec
                 target, task = name, rest.strip()[:500] if name == "research" else ""
         if target:
             from ...model_router import TRACKER
-            TRACKER.mark_routing()            # this request decided who answers: show it as routing in /usage
-            TRACKER.handoff = target          # turns log: chat → target (hub.usage.record_turn)
+            TRACKER.note_handoff(target)      # this request decided who answers: routing in /usage and the turns log
             report(f"Chuyển sang agent {target}…")
             return {"handoff": target, "handoff_task": task, "mcp_pending": [], "mcp_next": "end"}
         reply = _HANDOFF.sub("", _STRAY.sub("", reply)).strip()

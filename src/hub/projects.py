@@ -26,7 +26,7 @@ from typing import Callable
 from . import pc
 from .agents.qa.project import _IGNORE_DIRS, _is_project_dir, _squash, add_workspace_root, discover_projects
 from .memory.store import MemoryStore, data_dir
-from .quick import Context, Reply
+from .quick import Busy, Context, Reply
 from .schedules import fold
 from .workspace import allowed, too_broad
 
@@ -52,12 +52,15 @@ class Desk:
     current: Callable[[], str]
     use: Callable[[str], object]
     prefix: str = "cli"
+    busy: Callable[[], object] = lambda: None             # an agent works in the open session: do not leave it now
 
     @property
     def project(self) -> str | None:
         return project_of(self.store, self.current())
 
     def open(self, thread: str, project: str) -> None:
+        if self.busy():
+            raise Busy("Agent đang làm việc trong phiên này, xong mới đổi phiên được.")
         self.store.keep_session(thread, self.owner, project)
         if project:
             self.store.set_active_project(thread, project)

@@ -10,11 +10,11 @@ the file never holds something the model made up. Each row keeps its source link
 from __future__ import annotations
 
 import re
-from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
 
+from .cancel import Pool
 from .progress import report as progress
 from .schedules import fold
 
@@ -65,7 +65,7 @@ def read_pages(urls: list[str], read=None) -> list[dict]:
             return {"url": url, "text": (read or _read)(url)[:PAGE_CHARS]}
         except Exception:
             return {"url": url, "text": ""}
-    with ThreadPoolExecutor(4) as pool:
+    with Pool(4) as pool:
         pages = list(pool.map(one, urls))
     return [p for p in pages if len(p["text"]) >= 80][:MAX_PAGES]
 

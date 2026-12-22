@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -27,7 +28,7 @@ from .config import MODEL_POOL, fallback_models
 from .llm import get_llm_models
 from .privacy import Redactor, redact_text
 from .providers import has_audio, has_images, provider_of
-from . import cancel
+from . import cancel, side
 from .progress import detail as progress_detail
 from .usage import (LIMITER, TTLCache, UsageLedger, cache_key, estimate_tokens, llm_cache_ttl, log_egress,
                     max_wait_seconds, seconds_until_quota_reset)
@@ -183,15 +184,9 @@ def _check_truncated(model, raw, usage: dict) -> None:
         raise OutputTruncated(getattr(model, "model", "?"), int((usage or {}).get("output_tokens") or 0))
 
 
-@dataclass
-class UsageTracker:
-    """Per-process counters: requests per model, cooldowns, and what happened in the current turn.
-
-    Durable per-day accounting lives in ``hub.usage.UsageLedger`` (see ``/usage``).
-    """
-    calls: dict[str, int] = field(default_factory=dict)
-    failures: dict[str, int] = field(default_factory=dict)
-    cooldowns: dict[str, float] = field(default_factory=dict)
+@dataclass(eq=False)
+class TurnUse:
+    """What one turn used."""
     turn_models: list[str] = field(default_factory=list)
     route_models: list[str] = field(default_factory=list)
     turn_events: list[str] = field(default_factory=list)
@@ -206,15 +201,38 @@ class UsageTracker:
     handoff: str = ""
     turn_started: float = field(default_factory=time.time)
 
+
+@dataclass(eq=False)
+class UsageTracker:
+    """Per-process counters: requests per model, cooldowns, and what happened in the current turn (``turn_calls`` and the
+    other fields of TurnUse; turns that run at the same time do not mix: each thread context has its own).
+
+    Durable per-day accounting lives in ``hub.usage.UsageLedger`` (see ``/usage``).
+    """
+    calls: dict[str, int] = field(default_factory=dict)
+    failures: dict[str, int] = field(default_factory=dict)
+    cooldowns: dict[str, float] = field(default_factory=dict)
+    _latest: TurnUse = field(default_factory=TurnUse, repr=False)
+    _here: ContextVar = field(default_factory=lambda: ContextVar("hub_turn_use", default=None), repr=False)
+
+    @property
+    def turn(self) -> TurnUse:
+        return self._here.get() or self._latest
+
     def begin_turn(self):
-        self.turn_models, self.route_models, self.turn_events = [], [], []
-        self.turn_calls = self.turn_cached = self.turn_input_tokens = self.turn_output_tokens = 0
-        self.route_source = self.route_agent = self.handoff = ""
-        self.turn_started = time.time()
+        self._latest = TurnUse(last_model=self.last_model)
+        self._here.set(self._latest)
 
     def note_route(self, source: str, agent: str):
         """Supervisor: forced | prefix | keyword | follow_up | chat | llm | single."""
         self.route_source, self.route_agent = source, agent
+        cancel.working(agent)
+
+    def note_handoff(self, agent: str):
+        """The chat agent gave the turn to another agent: its request counts as routing."""
+        self.mark_routing()
+        self.handoff = agent
+        cancel.working(agent)
 
     def mark_routing(self):
         """Supervisor gọi sau khi route xong: các model đã dùng tới giờ là để điều phối, không phải để trả lời."""
@@ -265,6 +283,13 @@ class UsageTracker:
             text += f" · nhờ {', '.join(dict.fromkeys(others))}"       # the user should know who read the message
         return text
 
+
+def _of_the_turn(name: str) -> property:
+    return property(lambda self: getattr(self.turn, name), lambda self, value: setattr(self.turn, name, value))
+
+
+for _name in TurnUse.__dataclass_fields__:
+    setattr(UsageTracker, _name, _of_the_turn(_name))
 
 TRACKER = UsageTracker()
 
@@ -422,7 +447,8 @@ class ModelRouter:
         images = has_images(safe_input)
         audio = has_audio(safe_input)
         others_only = False             # Gemini's shared input quota is used up: only other providers are left
-        for model in self.models:
+        pool = list(self.models)
+        for place, model in enumerate(pool):
             model_name = model.model
             if self.tracker.is_cooling(model_name):
                 continue
@@ -436,7 +462,8 @@ class ModelRouter:
             if wait is None:
                 self.tracker.park(model_name, seconds_until_quota_reset(), "đã dùng hết RPD đặt trong HUB_LIMITS")
                 continue
-            if wait > max_wait_seconds():
+            hurry = side.during() is not None and any(not self.tracker.is_cooling(m.model) for m in pool[place + 1:])
+            if wait > (min(1.0, max_wait_seconds()) if hurry else max_wait_seconds()):      # the working agent used up the minute
                 self.tracker.turn_events.append(
                     f"{model_name}: cần chờ {wait:.0f}s cho RPM/TPM (> HUB_RATE_MAX_WAIT) → chuyển model kế tiếp")
                 continue
