@@ -1047,6 +1047,7 @@ Research chạy như một người tra cứu: **lập kế hoạch → tìm →
   - LLM lỗi thì trích **2 câu hoàn chỉnh** mỗi nguồn, không cắt giữa câu.
 - **Report** (≤7000 ký tự): câu hỏi có "Trả lời" + "Nguồn"; tin tức có "Tổng quan" + "Tin chính". Cuối báo cáo: phần còn thiếu, trang không đọc được, số trang/vòng/ghi chú/link đã mở/lần gọi LLM, lý do dừng. Đặt `HUB_RESEARCH_DEBUG=true` để xem truy vấn, ghi chú và link từng vòng.
 - **Cache mạng**: trang đã tải lưu 24 giờ, kết quả tìm kiếm 30 phút.
+- **Trả lời ngắn, nguồn xem sau:** câu đầu là đáp án, độ dài theo lời bạn hỏi ("ngắn gọn" ~80 từ, thường ~130, "chi tiết" hoặc `deep` ~500). Nguồn chỉ hiện một dòng; bấm **📚 Xem thêm nguồn** hoặc gõ `/sources` để xem từng trang, link và số liệu tìm kiếm (0 request, giữ 30 lần gần nhất). `HUB_RESEARCH_DEBUG=true` hiện báo cáo đầy đủ như cũ.
 - **Chế độ sâu** `/research deep <câu hỏi>` (hoặc `sâu <câu hỏi>`): luôn dùng kế hoạch Gemini, thêm 3 vòng, 10 trang, nhiều bước đọc hơn và ngân sách trả lời ×1,5.
 
 Chi phí (request Gemini):

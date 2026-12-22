@@ -44,7 +44,7 @@ from ..processors.stories import (
 )
 from ..processors.synthesize import ArticleSummarizer, SummaryItem
 from ..ranking.engine import coverage, query_terms, rank_articles, rank_search_rows, tokens
-from ..reporting.formatter import format_report
+from ..reporting.formatter import _debug, format_compact, format_report, format_sources
 from ..state import Article, ResearchState
 from ....progress import report
 from ....usage import TTLCache, cache_key
@@ -633,13 +633,14 @@ class ResearchPipeline:
         for note in state.notes:
             if 0 <= note.article < len(state.articles):
                 notes.setdefault(state.articles[note.article].url, []).append(note.fact)
-        options = {"deep": state.deep, "intent": state.intent, "notes": notes, "missing": state.missing}
+        options = {"deep": state.deep, "intent": state.intent, "notes": notes, "missing": state.missing,
+                   "asked": state.asked, "about": state.about}
         kwargs = {key: value for key, value in options.items()
                   if _accepts(self.summarizer.summarize, key) and (value or key == "deep")}
         return self.summarizer.summarize(state.question or state.query, ranked, **kwargs)
 
     def run(self, query: str, deep: bool = False, history: str = "",
-            lite: bool = False) -> tuple[ResearchState, list[SummaryItem], list[dict]]:
+            lite: bool = False, asked: str = "", about: str = "") -> tuple[ResearchState, list[SummaryItem], list[dict]]:
         """`lite`: a quick look-up for another agent (Code Agent checking docs or an error message):
         Python plan, one reading step, fewer pages: at most 2 LLM requests."""
         query = " ".join((query or "").split())
@@ -656,6 +657,8 @@ class ResearchPipeline:
             intent=intent,
             question=plan.question or query,
             history=history,
+            asked=" ".join((asked or query).split()),
+            about=about,
             max_search_rounds=self.max_rounds + extra_rounds + (self.deep_extra_rounds if deep else 0),
             max_pages=max(2, self.max_pages + extra_pages + (self.deep_extra_pages if deep else 0)),
             pages_per_round=self.pages_per_round,
@@ -748,6 +751,8 @@ class ResearchPipeline:
         report("Tổng hợp câu trả lời…" if intent != "digest" else f"Tóm tắt {min(len(ranked), 10)} bài…")
         items, dropped = self._summarize(state, ranked)
         state.answer = str(getattr(self.summarizer, "answer", "") or "")
+        if error := getattr(self.summarizer, "error", ""):
+            state.warnings.append(f"Bước viết câu trả lời lỗi: {error}")
         if getattr(self.summarizer, "used_llm", False):
             state.llm_calls += 1
         for client in (self.searcher, self.fetcher):
@@ -773,8 +778,28 @@ def quick_research(query: str, max_chars: int = 5000) -> tuple[str, int]:
     return text[:max_chars], int(getattr(state, "llm_calls", 0) or 0)
 
 
-def run_research(query: str, deep: bool | None = None, history: str = "") -> str:
+def run_research(query: str, deep: bool | None = None, history: str = "", asked: str = "", about: str = "") -> str:
+    """The answer for the chat, as a ``quick.Reply`` whose button opens the sources."""
+    from ....act import current
+    from ....quick import Reply
+    from ..sources import remember
+
     text, prefixed = split_deep(query)
     pipeline = ResearchPipeline()
-    state, items, dropped = pipeline.run(text, deep=prefixed if deep is None else deep, history=history)
-    return format_report(state, items, dropped)
+    state, items, dropped = pipeline.run(text, deep=prefixed if deep is None else deep, history=history,
+                                         asked=asked, about=about)
+    if _debug():
+        return format_report(state, items, dropped)
+    ctx = current()
+    chat_app = ctx is not None and ctx.interface in {"telegram", "schedule"}
+    answer = format_compact(state, items, linked=chat_app)
+    if not items:
+        return answer
+    try:
+        key = remember(format_sources(state, items, dropped), getattr(ctx, "thread", "") or "")
+    except OSError:                          # a full disk must not lose the answer
+        return answer
+    if chat_app:
+        what = "thêm nguồn" if "\nNguồn: " in answer else "trang đã đọc"
+        return Reply(answer, buttons=[[(f"📚 Xem {what} ({len(items)})", f"/sources {key}")]])
+    return f"{answer}\n(link và chi tiết: `/sources`)"

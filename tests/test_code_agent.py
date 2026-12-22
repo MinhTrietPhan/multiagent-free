@@ -601,7 +601,7 @@ def test_simple_task_costs_one_llm_call(project, tmp_path):
     llm = FakeLLM([proposal(ADD_SUB)])
     reply, _ = run(make_app(llm, tmp_path), "thêm hàm sub vào src/calc.py", ["y"])
     assert llm.calls == 1 and llm.explore_calls == 0 and llm.review_calls == 0
-    assert "Gemini: 1/8 lần gọi" in reply
+    assert "Gemini:" not in reply and "/undo" in reply             # all went well: no internals, only how to undo
 
 
 def test_explore_can_be_switched_off(project, tmp_path):

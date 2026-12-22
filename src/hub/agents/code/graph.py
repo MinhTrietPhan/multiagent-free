@@ -52,7 +52,7 @@ from .newproject import NewProject, check_new_root, desktop_dir, detect_new_proj
 from .loop import (MAX_RESEARCH, MAX_TEST_RUNS, RESEARCH_COST, RUNS, Scratchpad, call_signature, check_research_query,
                    default_researcher, describe_call, normalize_calls, research_query, run_tool)
 from .prompts import AgentStep, Review, SecondOpinion, build_prompt, build_review_prompt, build_second_opinion_prompt
-from .report import parse_approval, render_approval_prompt, render_diff_page, render_report
+from .report import parse_approval, render_approval_prompt, render_diff_page, render_report, went_well
 from ...workspace import confirm as confirm_workspace
 from .security import normalize_rel
 from .settings import CodeSettings, handle_config_command, load_settings_checked
@@ -1165,8 +1165,8 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         if diag.get("shots"):
             body += "\n\n" + "\n".join(f"Ảnh chụp: {p}" for p in diag["shots"])
         journal = state.get("journal") or []
-        if len(journal) >= 2 and (state.get("repair_attempts") or diag or len(state.get("summary_log") or []) > 1):
-            body += "\n\n**Nhật ký điều tra:**\n" + "\n".join(f"- {line}" for line in journal[-10:])
+        if len(journal) >= 2 and not went_well(state) and (state.get("repair_attempts") or diag or len(state.get("summary_log") or []) > 1):
+            body += "\n\n**Nhật ký điều tra:**\n" + "\n".join(f"- {line}" for line in journal[-5:])
         update["messages"] = [AIMessage(content=f"{header}\n\n{body}" if header else body, name="code")]
         if root and Path(root).is_dir():
             update["active_project_root"] = root

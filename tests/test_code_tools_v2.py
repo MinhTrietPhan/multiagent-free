@@ -285,7 +285,7 @@ def test_broken_draft_is_repaired_before_you_are_asked(project, tmp_path):
     assert "Đã chạy thử bản nháp" in pages[0] and "pytest" in pages[0]
     text = (project / "src" / "calc.py").read_text()
     assert "return a + b" in text and "def sub" in text and "hoàn tất" in reply
-    assert "Nhật ký điều tra" in reply and "chạy thử LỖI" in reply
+    assert "Nhật ký điều tra" not in reply                      # it ended well: how it got there is not shown
 
 
 def test_your_files_are_untouched_while_the_draft_is_checked(project, tmp_path, monkeypatch):
@@ -324,7 +324,7 @@ def test_stuck_repairs_switch_to_another_model(project, tmp_path):
     reply, _ = run_pages(make_app(llm, tmp_path), "đổi add trong src/calc.py", ["y"])
     assert llm.proposal_keys == ["code", "code", "code_strong"]      # same error twice: the strong model takes over
     assert "hoàn tất" in reply and "return a + b" in (project / "src" / "calc.py").read_text()
-    assert "đổi sang code_strong" in reply
+    assert "Gemini:" not in reply
 
 
 def test_second_opinion_on_a_large_draft(project, tmp_path):

@@ -125,6 +125,7 @@ COMMANDS: list[Quick] = [
     Quick("backup", "[xem | gửi | khôi phục <số>]", "Sao lưu ghi chú, chi tiêu, lịch nhắc, bộ nhớ, skill của hub",
           "backup:backup_command", private=True),
     Quick("video", "<chủ đề> | dừng", "Làm video bằng công cụ của bạn, xong gửi file về", "video:video_command", private=True),
+    Quick("sources", "", "Nguồn của lần research gần nhất: từng trang, link", "agents.research.sources:sources_command"),
     Quick("say", "<chữ>", "Đọc thành tiếng (để trống: đọc câu trả lời gần nhất)", "speak:say_command"),
     Quick("voice", "on | auto | off", "Trả lời bằng giọng nói trong Telegram", "speak:voice_command"),
 ]

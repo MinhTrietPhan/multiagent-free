@@ -38,6 +38,8 @@ class ResearchState:
     intent: str = "digest"
     question: str = ""                    # standalone question (follow-ups rewritten with the conversation)
     history: str = ""                     # recent conversation, for the planner only
+    asked: str = ""                       # the user's own words: how long, which form ("liệt kê ngắn gọn")
+    about: str = ""                       # what this hub can do, when the question is about using it
     terms: list[str] = field(default_factory=list)          # ranking: question + planner keywords
     core_terms: list[str] = field(default_factory=list)     # the user's own topic words (relevance gate)
     extra_terms: list[str] = field(default_factory=list)    # planner keywords, e.g. the English names

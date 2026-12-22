@@ -93,7 +93,9 @@ Hệ thống sẽ chuyển nguyên tin nhắn cho agent đó. Riêng research: t
 không cần hội thoại (vd {{"agent": "research", "task": "giá iPhone 17 Pro Max chính hãng tại Việt Nam"}}). Agent có thể nhận việc:
 {agents}
 Tự trả lời (KHÔNG chuyển) khi: trò chuyện, kiến thức/lập trình chung, code mẫu trong câu trả lời, hỏi về Agent Hub,
-hoặc cuộc trò chuyện đã đủ thông tin để trả lời."""
+hoặc cuộc trò chuyện đã đủ thông tin để trả lời. Người dùng muốn câu trả lời TRƯỚC ngắn hơn, rõ hơn, liệt kê lại, giải thích lại,
+chọn giúp một cái trong đó ("ngắn gọn thôi", "liệt kê cụ thể", "ý 2 là sao"): viết lại từ lịch sử, đúng thứ họ cần, không tra web lại;
+chỉ chuyển research khi lịch sử thật sự không có điều được hỏi, và khi đó "task" giữ nguyên yêu cầu của họ (ngắn gọn, số lượng, phạm vi)."""
 
 
 class ChatState(TypedDict, total=False):

@@ -124,7 +124,7 @@ def test_every_data_file_is_kept_or_left_out_on_purpose():
     """A new store must be added to KEEP, or here when losing it does not matter."""
     left_out = {"activity.json", "alerts_state.json", "programs.json", "auto_pending.json", "backup_state.json", "cache.sqlite3", "checkpoints.sqlite3",
                 "chrome_tab.json", "docs_index.sqlite3", "docs_last.json", "egress.jsonl", "find_last.json", "mail_last.json", "mcp-tools.json", "mcp.json",
-                "pc_last.json", "pc_watches.json", "player_last.json", "reminders_recent.json", "saved_last.json", "schedule_inbox.json", "usage.sqlite3", "web_last.json",
+                "pc_last.json", "pc_watches.json", "player_last.json", "reminders_recent.json", "research_last.json", "saved_last.json", "schedule_inbox.json", "usage.sqlite3", "web_last.json",
                 "youtube_lists.json"}
     named = set()
     for path in SRC.rglob("*.py"):

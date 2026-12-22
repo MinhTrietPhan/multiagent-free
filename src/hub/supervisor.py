@@ -46,6 +46,10 @@ _RESEARCH_MARKERS = (
     "có thật không", "trên mạng", "trên internet", "news", "fact check", "fact-check",
     "đang hot", "hot nhất", "hot hiện nay",
 )
+# "tin AI hôm nay", "cho tôi tin bóng đá tuần này"; "so sánh X và Y trên web", "tra giá … trên google"
+_NEWS = re.compile(r"^(?:(?:cho (?:tôi|mình|xem)|xem|đọc|có|cập nhật)\s+)*(?:các |những )?tin\b(?! nhắn| học| tưởng| cậy).*"
+                   r"\b(?:hôm nay|hôm qua|sáng nay|tối nay|tuần này|tháng này|mới nhất|gần đây|hiện nay|nóng|hot)\b")
+_ASKS_WEB = re.compile(r"\b(?:tìm|tra|tra cứu|so sánh|tìm hiểu|search)\b.*\btrên (?:web|google)\b")
 _QUESTION_MARKERS = (
     "giải thích", "tại sao", "vì sao", "là gì", "như thế nào", "thế nào", "làm sao", "hoạt động",
     "dùng để", "có tác dụng", "ý nghĩa", "luồng", "kiến trúc", "explain", "how does", "what is", "why ",
@@ -151,7 +155,7 @@ _ABOUT_HUB = ("bạn là ai", "bạn làm được", "bạn có thể", "bạn b
 _PROJECT_WORDS = ("dự án", "project", "repo", "codebase", "mã nguồn", "source code", "trong code", "của tôi",
                   "của mình", "này", "đang mở", "file ")
 _IDENTIFIER = re.compile(r"`[^`]+`|\b[A-Za-z]+_\w+\b|\b[a-z]+[A-Z]\w*\b|\b\w+\(\)"
-                         r"|\b(?:hàm|class|function|method|module|biến)\s+[A-Za-z_][A-Za-z0-9_]*\b(?![À-ỹ])")
+                         r"|\b(?:hàm|class|function|method|module|biến)\s+(?!(?i:python|javascript|js|typescript|ts|java|kotlin|swift|go|golang|rust|php|ruby|sql|bash|c|cpp|csharp|excel|vba|react)\b)[A-Za-z_][A-Za-z0-9_]*\b(?![À-ỹ])")
 # Data the interfaces append after the user's words (editor context, attachments, image text).
 _APPENDED = re.compile(r"\n\s*\n\[(?:VS Code\]|Tệp đính kèm|Nội dung ảnh đính kèm)")
 
@@ -242,7 +246,8 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
         if wants_diagnosis(text) and not re.match(r"\s*(?:tại sao|vì sao|sao)\b", text):
             return "code"               # ("tại sao import này lỗi?" stays a question: QA explains it)               # "kiểm tra xem game bị lỗi gì": find the real errors, then fix (not /run)
     kinds: set[str] = set()
-    if "research" in names and (_has(text, _RESEARCH_MARKERS) or _URL.search(text)):
+    if "research" in names and (_has(text, _RESEARCH_MARKERS) or _URL.search(text) or _NEWS.search(text)
+                                or _ASKS_WEB.search(text)):
         kinds.add("research")           # a pasted link is read and summarized by the research agent
     if "search" in names and text.startswith(_SEARCH_PREFIXES):
         kinds.add("search")
@@ -322,7 +327,7 @@ def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
         if "search" in names and request.startswith(("search ", "tìm trong source", "tìm kiếm trong code", "grep ")):
             return "prefix", {"next": "search", "delegated": []}
         if "research" in names and request.startswith((
-            "research ", "web research", "tìm kiếm web", "tìm tin tức",
+            "research ", "reseach ", "reserch ", "web research", "tìm kiếm web", "tìm tin tức",
             "tin tức ", "tìm thông tin trên internet", "tìm kiếm trên internet"
         )):
             return "prefix", {"next": "research", "delegated": []}

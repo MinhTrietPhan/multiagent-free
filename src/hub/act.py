@@ -167,6 +167,16 @@ def _find(command: str):
     return name, arg.strip(), next((c.run for c in quick.COMMANDS if c.name == name), None)
 
 
+# Words that mean the user is talking about what is playing. Without one, a model that answers "tin AI hôm nay" with
+# "/media next" would skip the video somebody is watching.
+_PLAYING = re.compile(r"\b(?:video|nhac|youtube|yt|phat|bai|phim|clip|tap|kenh|am luong|am thanh|volume|vol|tieng|loa|on|to|nho|lon|im|tat|dung|"
+                      r"ngung|ngat|pause|stop|play|next|skip|back|mute|full|tiep|ke|chuyen|qua|bo|lai|man hinh|thu nho|phong|tua|lui|dau|nghe|hat|"
+                      r"bat|mo|dong|thoat|chay|hien|xem no|cai nay|cai khac|khong thay|chua thay|khong duoc)\b")
+
+
+_WATCH = re.compile(r"\b(?:xem|coi|ca nhac|ca si|karaoke|trailer|mv|remix|lofi|podcast|hoat hinh|cartoon|ru ngu|giai tri|thu gian|buon|chan|song|music|watch)\b")
+
+
 def problem(command: str, said: str, look: bool = False, asked: str | None = None) -> tuple[str, bool]:
     """(why this command is not run, whether a yes from the user is enough); ('', False) = run it.
     ``said``: all the user wrote (a link must be in it); ``asked``: their last messages (what they want now)."""
@@ -180,6 +190,10 @@ def problem(command: str, said: str, look: bool = False, asked: str | None = Non
         host = re.sub(r"^(?:https?://)?(?:www\.)?", "", link.lower()).split("/")[0]
         if link.lower().rstrip(".,/") not in said.lower() and not (host in said.lower() and "?" not in link and "/" not in link.split("//")[-1].rstrip("/")):
             return f"link {link[:80]} không do người dùng đưa", False
+    if name == "youtube" and arg and not (_PLAYING.search(wanted) or _WATCH.search(wanted)):
+        return "cần bạn bấm xác nhận", True                  # "tìm ngách faceless" is a question, not "play something"
+    if name == "media" and folded != "status" and not _PLAYING.search(wanted):
+        return "người dùng không nói gì tới video đang phát", False
     if (name == "close" or name == "media" and folded == "close") and not re.search(r"\b(?:dong|tat|thoat|close)\b", wanted):
         return "cần bạn bấm xác nhận", True
     if name == "look" and not _SEE.search(wanted):

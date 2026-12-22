@@ -52,8 +52,8 @@ def build_link_prompt(question: str, domain: str, published: str | None, body: s
         "<page>\n" + body + "\n</page>\n\n"
         "Trả lời tiếng Việt:\n"
         "- Dòng đầu: tiêu đề ngắn của trang, in đậm.\n"
-        "- Nếu người dùng hỏi điều cụ thể: trả lời thẳng điều đó trước; nói rõ nếu trang không có thông tin.\n"
-        "- Sau đó 3-6 gạch đầu dòng ý chính; giữ số liệu, tên riêng, ngày tháng.\n"
+        "- Nếu người dùng hỏi điều cụ thể: CHỈ trả lời điều đó, 1-4 câu; nói rõ nếu trang không có thông tin.\n"
+        "- Nếu chỉ nhờ đọc/tóm tắt: 3-5 gạch đầu dòng ngắn, mỗi dòng một ý chính; giữ số liệu, tên riêng, ngày tháng.\n"
         "- Không chép lại URL."
     )
 
@@ -84,7 +84,7 @@ def summarize_link(text: str, *, fetcher=None, llm_factory=None, enabled: bool |
     terms = query_terms(question) or query_terms(body[:400])
     excerpt = key_sentences(body, list(terms), _link_chars())
     header = [f"## 🔗 {domain}", ""]
-    meta = " · ".join(part for part in ((published or "")[:10], f"{len(body):,} ký tự đã đọc") if part)
+    meta = (published or "")[:10]
     answer = ""
     if llm_enabled(enabled):
         report("Tóm tắt trang…")
@@ -93,10 +93,10 @@ def summarize_link(text: str, *, fetcher=None, llm_factory=None, enabled: bool |
                 build_link_prompt(question, domain, published, excerpt))
             answer = _text(getattr(response, "content", response)).strip()
         except Exception as exc:
-            meta += f" · LLM lỗi ({type(exc).__name__}), dùng trích đoạn"
+            meta += (" · " if meta else "") + f"LLM lỗi ({type(exc).__name__}), dùng trích đoạn"
     if not answer:
         answer = first_sentences(body, count=4, max_chars=700)
-    return "\n".join(header + [f"*{meta}*", "", answer, "", "---", final_url])
+    return "\n".join(header + ([f"*{meta}*", ""] if meta else []) + [answer, "", final_url])
 
 
 def _cache_ttl() -> int:

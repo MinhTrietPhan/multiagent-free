@@ -30,7 +30,10 @@ def parse_approval(answer) -> tuple[str, int | None]:
 
 def _clip(text: str, limit: int) -> str:
     text = " ".join(str(text).split())
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+    if len(text) <= limit:
+        return text
+    cut = text.rfind(" ", 0, limit)                      # never in the middle of a word
+    return text[: cut if cut > limit // 2 else limit - 1].rstrip(" ,;:") + "…"
 
 
 def _fence(text: str) -> str:
@@ -178,7 +181,16 @@ def render_diff_page(state: dict, number: int | None) -> str:
             "Trả lời: y = áp dụng · n = huỷ · diff <số> = xem file khác. Nội dung khác = huỷ.")
 
 
+def went_well(state: dict) -> bool:
+    """Applied, checks green, nothing left open: the user needs the result, not how it was reached."""
+    results = [*(state.get("check_results") or []), *(state.get("command_results") or [])]
+    return bool(state.get("applied_all")) and all(r["ok"] or r.get("skipped") for r in results) and not any(
+        state.get(key) for key in ("error", "need_repair", "cancelled", "stalled", "stopped"))
+
+
 def render_report(state: dict, git_stat: str | None = None) -> str:
+    """Short when all went well (what changed, checks, how to undo); the details only when something needs a look."""
+    clean = went_well(state)
     applied = state.get("applied_all") or []
     results = state.get("check_results") or []
     commands = state.get("command_results") or []
@@ -228,12 +240,14 @@ def render_report(state: dict, git_stat: str | None = None) -> str:
     log = state.get("summary_log") or []
     plan = (state.get("proposal") or {}).get("plan") or []
     if log and applied:
-        lines += ["Các bước đã làm:"] + [f"- Vòng {e['round']}: {_clip(e['summary'], 200)} ({', '.join(e['files'])})"
-                                         for e in log] + [""]
+        lines += [_clip(log[0]["summary"], 300), ""] if len(log) == 1 else [
+            "Các bước đã làm:", *(f"- Vòng {e['round']}: {_clip(e['summary'], 160)}" for e in log), ""]
     elif plan and applied:
-        lines += ["Thay đổi chính:"] + [f"- {_clip(p, 160)}" for p in plan[:6]] + [""]
+        lines += ["Thay đổi chính:"] + [f"- {_clip(p, 160)}" for p in plan[:4]] + [""]
     lines += auto_repair_lines(state)
-    if results:
+    if results and all(r["ok"] and not r.get("skipped") and not r.get("note") for r in results):
+        lines += ["Kiểm tra: " + " · ".join(f"[OK] {r['cmd']}" for r in results), ""]
+    elif results:
         lines.append("Kiểm tra:")
         for r in results:
             status = "bỏ qua" if r.get("skipped") else ("OK" if r["ok"] else "LỖI")
@@ -256,22 +270,23 @@ def render_report(state: dict, git_stat: str | None = None) -> str:
             break
     if failed:
         lines += ["Vấn đề còn tồn tại:", _clip(failed[0]["output"][-700:], 700), ""]
-    if git_stat:
+    if git_stat and not clean:
         lines += ["Git diff --stat:", git_stat, ""]
-    if applied and not state.get("new_project"):
+    if git_stat and applied and not state.get("new_project"):         # no stat: not a git folder, the hint would not work
         lines.append("Xem chi tiết: git diff -- " + " ".join((created + modified)[:6]))
     if state.get("new_project") and applied:
         lines.append("Muốn xoá dự án vừa tạo: /undo")
-    else:
-        for backup in (state.get("backup_dirs") or [])[-1:]:
-            lines.append(f"Bản gốc đã backup tại: {backup}")
+    elif state.get("backup_dirs"):
+        lines.append("Hoàn tác: /undo")
     notes = state.get("notes") or []
     for note in notes[:4]:
         lines.append(f"Lưu ý: {_clip(note, 240)}")
-    for finding in (state.get("findings") or [])[:3]:
+    for finding in [] if clean else (state.get("findings") or [])[:3]:
         lines.append(f"Python nhận thấy: {_clip(finding, 240)}")
     if state.get("learned"):
-        lines.append(f"Đã lưu công thức cho lần sau: {state['learned']} (sửa/xoá tuỳ ý)")
+        lines.append(f"Đã lưu công thức cho lần sau: {state['learned']}")
+    if clean:                                # the hub adds the cost line; how it searched matters only after a failure
+        return "\n".join(lines).strip()
     if explored := explored_line(state, 300):
         lines.append(explored)
     settings = state.get("settings") or {}

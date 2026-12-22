@@ -567,6 +567,15 @@ def document_answer(path: Path, question: str, name: str | None = None) -> str:
         return f"Không đọc được tài liệu: {exc}"
 
 
+def _quick_markup(reply):
+    """The buttons of a quick Reply (each runs its command), or None."""
+    rows = getattr(reply, "buttons", None)
+    if not rows:
+        return None
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    return InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=f"q|{command}") for label, command in row] for row in rows])
+
+
 async def _send_to_chat(bot, chat_id: int, text: str, reply_markup=None) -> None:
     """Like ``_send_text`` but without a message to reply to (scheduled runs, reminders)."""
     chunks = split_telegram_text(clean_agent_output(text))
@@ -596,7 +605,7 @@ async def run_due_schedules(hub, schedules: ScheduleStore, bot, allowed_user_id:
             inbox.add(item, reply, now)
         except Exception:
             LOGGER.exception("Could not keep the result for VS Code")
-        await _send_to_chat(bot, chat_id, f"⏰ {item.when} · {item.command}\n\n{reply}")
+        await _send_to_chat(bot, chat_id, f"⏰ {item.when} · {item.command}\n\n{reply}", _quick_markup(reply))
         ran += 1
     return ran
 

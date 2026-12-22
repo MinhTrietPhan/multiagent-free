@@ -240,13 +240,14 @@ def test_research_node_uses_handoff_task_history_and_strips_prefixes(monkeypatch
 
     calls = []
     monkeypatch.setattr(node_module, "run_research",
-                        lambda question, history="": calls.append((question, history)) or "ok")
+                        lambda question, history="", **more: calls.append((question, history, more)) or "ok")
     state = {"messages": [HumanMessage("iPhone 17 Pro có gì mới"), AIMessage("Chip A19…", name="research"),
                           HumanMessage("thế còn giá của nó?")],
              "handoff_task": "giá iPhone 17 Pro tại Việt Nam"}
     node_module.research_node(state)
     assert calls[0][0] == "giá iPhone 17 Pro tại Việt Nam"
     assert "iPhone 17 Pro có gì mới" in calls[0][1]
+    assert calls[0][2] == {"asked": "thế còn giá của nó?", "about": ""}         # the writer also gets the user's own words
 
     node_module.research_node({"messages": [HumanMessage("research so sánh FastAPI và Django")]})
     assert calls[1][0] == "so sánh FastAPI và Django"

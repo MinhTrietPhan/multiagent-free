@@ -1,5 +1,9 @@
 """Render the final research report.
 
+Two forms. The chat gets ``format_compact``: the answer and one line of sites. Everything about where it came from
+(``format_sources``: each page, what it said, link, statistics) waits behind ``/sources`` and its button.
+``format_report`` is the two in one text, for other agents and for ``HUB_RESEARCH_DEBUG=true``.
+
 Reader-first: the question, then the cited answer (questions and claims) or the overview and
 the clean stories (news). Sources are numbered so every [n] in the answer leads to a link.
 Technical diagnostics (pages read, blocked sites, filtered items, reading rounds) live in a
@@ -12,6 +16,7 @@ short "… còn N tin" note instead.
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime, timezone
 
 from ..processors.synthesize import SummaryItem
@@ -188,6 +193,65 @@ def _footer(state: ResearchState, dropped: list[dict]) -> list[str]:
         stats += f" · dừng: {_clip_words(state.stop_reason, 110)}"
     footer.append(stats)
     return footer
+
+
+_CITED = re.compile(r"\[(\d{1,2})\]")
+LINE_SITES = 4                       # sites named under the answer; the others are behind the button
+
+
+def _link(label: str, url: str, linked: bool) -> str:
+    return f"[{label}]({url.replace('(', '%28').replace(')', '%29').replace(' ', '%20')})" if linked else label
+
+
+def _nothing(question_like: bool) -> str:
+    if question_like:
+        return ("Chưa tìm được trang nào trả lời câu này: trang tìm thấy bị chặn, quá ngắn hoặc lạc đề.\n\n"
+                "Thử nêu cụ thể hơn (tên sản phẩm, phiên bản, năm) hoặc dùng `/research deep …` để tìm rộng hơn.")
+    return ("Chưa tìm được tin phù hợp: nguồn bị chặn, quá ngắn hoặc trùng nhau.\n\n"
+            "Thử cụ thể hơn, ví dụ: “AI ở Việt Nam tuần này”.")
+
+
+def format_compact(state: ResearchState, items: list[SummaryItem], linked: bool = False) -> str:
+    """What the user asked for and nothing else. ``linked``: site names are links (chat apps), else plain names."""
+    question_like = state.intent in {"answer", "verify"}
+    answer = (getattr(state, "answer", "") or "").strip()
+    if not items:
+        return _nothing(question_like)
+    if question_like and answer:
+        cited = [int(n) for n in dict.fromkeys(_CITED.findall(answer)) if 0 < int(n) <= len(items)]
+        if not cited:                        # nothing in the answer comes from these pages: do not dress it up with them
+            return answer
+        shown = cited[:LINE_SITES]
+        names = [_link(f"{n} {items[n - 1].domain or 'link'}", items[n - 1].url, linked) for n in shown]
+        rest = len(items) - len(shown)
+        return f"{answer}\n\nNguồn: " + " · ".join(names) + (f" · +{rest}" if rest else "")
+    lines = [f"**{(state.question or state.query).strip()}**", ""]
+    if question_like:
+        lines = ["Chưa viết được câu trả lời (Gemini lỗi hoặc hết lượt). Các trang liên quan nhất:", ""]
+        items = items[:3]
+    elif answer and getattr(state, "deep", False):
+        lines += [answer, ""]
+    for index, item in enumerate(items, 1):
+        meta = " · ".join(part for part in (_link(item.domain or "link", item.url, linked), _when(item.published_at)) if part)
+        lines += [f"**{index}. {item.headline}**", *([item.summary] if item.summary else []), meta, ""]
+    return "\n".join(lines).strip()
+
+
+def format_sources(state: ResearchState, items: list[SummaryItem], dropped: list[dict] | None = None) -> str:
+    """Behind "Xem thêm nguồn": every page with its link, then how the search went."""
+    lines = [f"**📚 Nguồn: {(state.question or state.query).strip()}**", ""]
+    budget = _report_chars()
+    for index, item in enumerate(items, 1):
+        block = [*_source_block(index, state, item), ""]
+        if len("\n".join(lines + block)) > budget:
+            lines += [f"… còn {len(items) - index + 1} nguồn.", ""]
+            break
+        lines += block
+    missing = (getattr(state, "missing", "") or "").strip()
+    if missing and not getattr(state, "reader_done", False):
+        lines.append(f"Chưa tìm được: {_clip_words(missing, 200)}")
+    lines += [_clip_words(w, 200) for w in state.warnings if w.startswith("Bước")]
+    return "\n".join(lines + _footer(state, dropped or [])).strip()
 
 
 def format_report(state: ResearchState, items: list[SummaryItem],
