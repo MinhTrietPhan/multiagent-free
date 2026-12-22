@@ -8,6 +8,18 @@
 
 Adding a task: give `files`, `request`, `reference` (files after a correct fix) and `hidden_tests`, then run `hub-eval --check-tasks`: hidden tests must fail on `files` and pass on `reference`. Keep requests realistic and do not tune prompts on a single task.
 
+## The whole hub on real requests (`hub-eval real`)
+
+`real/tasks.py` holds 30 tasks: a folder, a conversation in the user's own words (`turns`, sent over the Telegram path), then a check written in code. `real/files/` holds the larger fixtures, `real/scores.jsonl` one line per full run (commit it; it is the before/after of every change).
+
+Rules:
+
+- 12 tasks are **held out** (`held=True`). Only their number is reported. Do not read their results, do not tune anything to them. If somebody looked into one, make it an open task and write a new one in its place.
+- Adding a task: give `right` (a result that must pass) and `wrong` (results that must fail), then run `hub-eval real --check-tasks`. "Nothing happened" must fail too. The two pygame tasks need a Python with pygame for this check: set `HUB_EVAL_PYTHON` to it and pass `--only ran-khong-an,ran-mo-la-tat`; measuring itself does not need it.
+- No personal data: names, paths, tokens and links of real people do not belong here (a test looks for the obvious ones).
+- A changed task changes what the score means: say so with `--label`.
+- Never try out the safety net with a command that would really act (shutdown, lock, open): test how the command is *read* (`acts_on_the_computer`), as `tests/test_real_eval.py` does.
+
 ## Research report benchmark data
 
 Create a JSONL file with human-labelled examples to evaluate **report quality**,

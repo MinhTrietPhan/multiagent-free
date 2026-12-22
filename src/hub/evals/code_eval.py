@@ -12,6 +12,7 @@ Results are written as JSONL (one line per run) so runs with different settings 
     hub-eval --only add-function --repeat 3    # flakiness of one task
     hub-eval --hard                            # harder set: big projects, decoys, bug only visible in tests
     hub-eval --check-tasks                     # validate the task set itself (no LLM call)
+    hub-eval real                              # the whole hub on 30 real requests (see real_eval.py)
 
 Everything is local: projects live in a temp folder, the data dir (ledger, egress log, backups) is a
 separate temp folder, and only the code agent's own Gemini calls leave the machine.
@@ -209,6 +210,10 @@ def _parse_set(values: list[str]) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["real"]:                       # the whole hub on real requests, not only the code agent
+        from .real_eval import main as real
+        return real(argv[1:])
     parser = argparse.ArgumentParser(prog="hub-eval", description="Chấm Code Agent trên bộ task cố định.")
     parser.add_argument("--tasks", default=None, help="file task JSON (mặc định benchmarks/code_tasks.json)")
     parser.add_argument("--hard", action="store_true", help="dùng bộ task khó (benchmarks/code_tasks_hard.json)")

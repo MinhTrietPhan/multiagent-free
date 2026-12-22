@@ -3,31 +3,12 @@
 `hub.config` loads `.env` on import, so settings such as HUB_WORKSPACE_ROOTS (several projects) would
 otherwise leak into tests that expect "the current directory is the only project".
 """
-import ntpath
-import re
-import sys
-
 import pytest
 
+from hub.evals.fake_pc import forbid
+
 # Tests must never act on the developer's computer: open a page or a program, press a key, lock it, shut it down.
-# An audit hook sees every route to these, also a function kept as a default argument, which monkeypatch misses.
-_PROGRAMS = {"explorer", "shutdown", "rundll32", "gtk-launch", "xdg-open", "playerctl", "loginctl", "pmset", "osascript", "chrome", "msedge"}
-_SCRIPTS = re.compile(r"AppsFolder|MediaTransport|SetSuspendState|LockWorkStation", re.IGNORECASE)
-
-
-def _leave_the_computer_alone(event: str, args: tuple) -> None:
-    if event in {"webbrowser.open", "os.startfile"}:
-        raise RuntimeError(f"a test tried to open {args[0]} for real")
-    if event == "ctypes.dlsym" and args[1] in {"keybd_event", "SendInput", "LockWorkStation", "SetSuspendState", "SetForegroundWindow", "mouse_event"}:
-        raise RuntimeError(f"a test tried to call {args[1]} for real")
-    if event == "subprocess.Popen":
-        argv = [args[1]] if isinstance(args[1], str) else [str(a) for a in args[1] or [args[0]]]
-        program = ntpath.splitext(ntpath.basename(argv[0].split('" ')[0].strip('"')))[0].lower()
-        if program in _PROGRAMS or program == "systemctl" and "suspend" in argv or program in {"powershell", "pwsh"} and _SCRIPTS.search(" ".join(argv)):
-            raise RuntimeError(f"a test tried to run {argv} for real")
-
-
-sys.addaudithook(_leave_the_computer_alone)
+forbid()
 
 
 @pytest.fixture(autouse=True)

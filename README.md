@@ -688,6 +688,27 @@ hub-eval --only fix-failing-test-unnamed-file --repeat 3
 
 Mỗi lần chạy tốn request thật của bạn; dùng `--only` khi chỉ cần đo một thay đổi.
 
+### Đo cả hub bằng 30 việc thật (`hub-eval real`)
+
+Bộ trên chỉ đo Code Agent với yêu cầu viết gọn gàng. `hub-eval real` đo **cả hub** bằng câu thật của người dùng (viết tắt, không dấu, đổi ý, hỏi nối), đi đúng đường của Telegram: hiểu câu → chọn việc → làm → xin duyệt (máy trả lời "đồng ý").
+
+- 30 bài trong `benchmarks/real/tasks.py`: 16 bài code, 7 bài điều khiển máy, 3 bài trò chuyện, 4 bài tra cứu.
+- **Code chấm, không nhờ model chấm**: chơi thử game, bấm nút trên trang, chạy chương trình, xem máy tính đã được bảo làm gì.
+- **12 bài giữ riêng**: báo cáo chỉ cho biết đạt bao nhiêu bài, không nói bài nào hay vì sao. Đừng sửa hub theo các bài này: con số đó cho biết hub có khôn lên thật hay chỉ thuộc bài.
+- An toàn: "máy tính" trong bài đo là giả, chỉ ghi lại lệnh (`fake_pc.py`), không đụng tới máy, Chrome hay dữ liệu của bạn. Code AI viết chỉ chạy trong Docker; không có Docker thì không đo.
+- Mỗi lần đo đủ 30 bài được ghi một dòng vào `benchmarks/real/scores.jsonl` (có commit) và so với lần trước.
+
+```powershell
+hub-eval real                             # đo đủ 30 bài (vài chục request, khoảng 10 phút)
+hub-eval real --resume                    # hết lượt model giữa chừng: hôm sau đo tiếp
+hub-eval real --group pc                  # chỉ một nhóm: code, chat, pc, research (không ghi điểm)
+hub-eval real --only am-luong --repeat 3
+hub-eval real --history                   # điểm các lần trước (0 request)
+hub-eval real --check-tasks               # kiểm tra chính các bài đo (0 request)
+```
+
+Model miễn phí mỗi lần trả lời một khác: chênh 1–2 bài giữa hai lần đo chưa nói lên điều gì; dùng `--repeat 3` khi cần chắc.
+
 ## Code Agent
 
 Code Agent thao tác trực tiếp trên source code của một dự án theo yêu cầu bằng ngôn ngữ tự nhiên. Nguyên tắc: **Python xử lý tối đa, Gemini chỉ suy luận phần cần thiết.**

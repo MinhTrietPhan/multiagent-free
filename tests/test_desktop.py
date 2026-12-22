@@ -154,10 +154,10 @@ def test_find_sentences(monkeypatch, text, ours):
 ])
 def test_the_suite_cannot_touch_this_computer(event, args):
     """Only made-up events here: if the guard broke, calling the real thing would lock or switch off the computer."""
-    from conftest import _leave_the_computer_alone
+    from hub.evals.fake_pc import leave_the_computer_alone
     with pytest.raises(RuntimeError, match="for real"):
-        _leave_the_computer_alone(event, args)
-    _leave_the_computer_alone("subprocess.Popen", ("git", ["git", "status"]))
+        leave_the_computer_alone(event, args)
+    leave_the_computer_alone("subprocess.Popen", ("git", ["git", "status"]))
 
 
 def test_usual_folders_open_and_others_do_not(tmp_path, monkeypatch):

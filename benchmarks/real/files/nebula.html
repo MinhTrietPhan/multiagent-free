@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cosmic Nebula Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        body {
+            font-family: 'Outfit', sans-serif;
+            background: radial-gradient(circle at 50% 50%, #1a103c 0%, #0d0621 100%);
+            color: #f3f4f6;
+            overflow-x: hidden;
+            min-height: 100vh;
+        }
+        .glass {
+            background: rgba(255, 255, 255, 0.05);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        .glass-hover:hover {
+            background: rgba(255, 255, 255, 0.08);
+            border-color: rgba(255, 255, 255, 0.2);
+        }
+        @keyframes float {
+            0%, 100% { transform: translateY(0px); }
+            50% { transform: translateY(-10px); }
+        }
+        .animate-float {
+            animation: float 6s ease-in-out infinite;
+        }
+        @keyframes pulseGlow {
+            0%, 100% { opacity: 0.4; transform: scale(1); }
+            50% { opacity: 0.8; transform: scale(1.05); }
+        }
+        .animate-glow {
+            animation: pulseGlow 4s ease-in-out infinite;
+        }
+        .star-particle {
+            position: absolute;
+            pointer-events: none;
+            background: white;
+            border-radius: 50%;
+            animation: particleFade 1s forwards ease-out;
+        }
+        @keyframes particleFade {
+            0% { transform: scale(1); opacity: 1; }
+            100% { transform: scale(2.5); opacity: 0; }
+        }
+    </style>
+</head>
+<body class="flex flex-col justify-between p-6 md:p-12 relative">
+
+    <!-- Background Glows -->
+    <div class="absolute top-10 left-10 w-96 h-96 bg-purple-600/20 rounded-full blur-3xl pointer-events-none animate-glow"></div>
+    <div class="absolute bottom-10 right-10 w-96 h-96 bg-indigo-600/20 rounded-full blur-3xl pointer-events-none animate-glow" style="animation-delay: 2s;"></div>
+
+    <!-- Header -->
+    <header class="flex justify-between items-center max-w-6xl mx-auto w-full z-10">
+        <div class="flex items-center space-x-3">
+            <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-purple-500 to-indigo-500 flex items-center justify-center shadow-lg shadow-purple-500/30">
+                <i class="fa-solid fa-meteor text-white text-lg"></i>
+            </div>
+            <span class="text-xl font-extrabold tracking-wider bg-gradient-to-r from-white via-purple-200 to-indigo-300 bg-clip-text text-transparent">COSMOS</span>
+        </div>
+        <div class="flex items-center space-x-4">
+            <div id="ambient-btn" onclick="toggleAmbientSound()" class="glass px-3.5 py-2 rounded-full text-xs font-semibold tracking-wider text-purple-200 shadow-inner cursor-pointer hover:bg-white/10 transition flex items-center space-x-2">
+                <i id="ambient-icon" class="fa-solid fa-volume-xmark"></i>
+                <span class="hidden sm:inline">Âm thanh vũ trụ</span>
+            </div>
+            <div id="clock" class="glass px-4 py-2 rounded-full text-sm font-semibold tracking-widest text-purple-200 shadow-inner">00:00:00</div>
+        </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="max-w-5xl mx-auto w-full my-auto py-12 z-10">
+        <div class="text-center animate-float mb-12">
+            <span class="px-4 py-1.5 rounded-full text-xs font-semibold uppercase tracking-widest bg-purple-500/10 text-purple-300 border border-purple-500/20 inline-block mb-6">
+                Khám phá vũ trụ bên trong bạn
+            </span>
+            <h1 class="text-4xl md:text-7xl font-extrabold tracking-tight mb-6 leading-tight">
+                Hành trình đến với <br>
+                <span class="bg-gradient-to-r from-purple-400 via-pink-400 to-indigo-400 bg-clip-text text-transparent">Không gian tĩnh lặng</span>
+            </h1>
+            <p class="text-gray-300 text-lg md:text-xl max-w-2xl mx-auto font-light">
+                Nơi giao hòa giữa công nghệ, nghệ thuật thị giác và sự tĩnh tại tâm hồn. Hãy hít một hơi thật sâu và khám phá bên dưới.
+            </p>
+        </div>
+
+        <!-- Interactive Grid Widgets -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-4xl mx-auto">
+            
+            <!-- Interactive Quote Card -->
+            <div class="glass p-8 rounded-3xl shadow-2xl relative overflow-hidden transition-all duration-300 glass-hover md:col-span-2">
+                <div class="absolute -right-10 -bottom-10 text-white/5 text-9xl font-bold pointer-events-none">
+                    <i class="fa-solid fa-quote-right"></i>
+                </div>
+                <p id="quote-text" class="text-lg md:text-xl font-medium text-purple-100 italic mb-4">
+                    "Vũ trụ nằm bên trong chúng ta. Chúng ta được làm từ những vật chất của các vì sao."
+                </p>
+                <span id="quote-author" class="text-sm text-purple-400 uppercase tracking-widest font-semibold">— Carl Sagan</span>
+                <div class="mt-6">
+                    <button onclick="generateQuote()" class="px-6 py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-semibold text-sm shadow-lg shadow-purple-600/30 transition-all duration-200 cursor-pointer active:scale-95">
+                        <i class="fa-solid fa-wand-magic-sparkles mr-2"></i> Đổi cảm hứng
+                    </button>
+                </div>
+            </div>
+
+            <!-- Cosmic Fact Widget -->
+            <div class="glass p-6 rounded-3xl shadow-xl flex flex-col justify-between glass-hover">
+                <div>
+                    <div class="flex items-center space-x-3 mb-4">
+                        <div class="w-8 h-8 rounded-lg bg-pink-500/20 text-pink-300 flex items-center justify-center">
+                            <i class="fa-solid fa-lightbulb"></i>
+                        </div>
+                        <h3 class="font-bold text-lg text-purple-200">Góc Tri Thức Vũ Trụ</h3>
+                    </div>
+                    <p id="fact-text" class="text-gray-300 text-sm leading-relaxed mb-6">
+                        Đang tải thông tin thiên văn thú vị...
+                    </p>
+                </div>
+                <button onclick="generateFact()" class="self-start px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-purple-300 border border-purple-500/20 text-xs font-semibold transition cursor-pointer">
+                    <i class="fa-solid fa-rotate mr-1.5"></i> Sự thật khác
+                </button>
+            </div>
+
+            <!-- Deep Focus Timer -->
+            <div class="glass p-6 rounded-3xl shadow-xl flex flex-col justify-between glass-hover">
+                <div>
+                    <div class="flex items-center space-x-3 mb-4">
+                        <div class="w-8 h-8 rounded-lg bg-indigo-500/20 text-indigo-300 flex items-center justify-center">
+                            <i class="fa-solid fa-hourglass-start"></i>
+                        </div>
+                        <h3 class="font-bold text-lg text-purple-200">Thiền & Tập Trung (25p)</h3>
+                    </div>
+                    <div id="timer-display" class="text-3xl font-extrabold text-purple-100 tracking-wider mb-6 text-center">
+                        25:00
+                    </div>
+                </div>
+                <div class="flex space-x-2">
+                    <button id="timer-toggle-btn" onclick="toggleTimer()" class="flex-1 px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-semibold shadow transition cursor-pointer">
+                        Bắt đầu
+                    </button>
+                    <button onclick="resetTimer()" class="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 border border-white/10 text-xs font-semibold transition cursor-pointer">
+                        Đặt lại
+                    </button>
+                </div>
+            </div>
+
+        </div>
+    </main>
+
+    <!-- Footer -->
+    <footer class="max-w-6xl mx-auto w-full text-center text-xs text-gray-400 z-10 mt-12">
+        <p>© 2025 Cosmic Nebula Project. Nhấp chuột bất kỳ đâu để thắp sáng tinh vân.</p>
+    </footer>
+
+    <script>
+        // Click particle effect
+        window.addEventListener('click', (e) => {
+            if (e.target.tagName === 'BUTTON' || e.target.closest('button')) return;
+            const particle = document.createElement('div');
+            particle.className = 'star-particle';
+            const size = Math.random() * 12 + 8;
+            particle.style.width = `${size}px`;
+            particle.style.height = `${size}px`;
+            particle.style.left = `${e.clientX - size/2}px`;
+            particle.style.top = `${e.clientY - size/2}px`;
+            
+            const colors = ['#a855f7', '#ec4899', '#6366f1', '#ffffff'];
+            particle.style.background = colors[Math.floor(Math.random() * colors.length)];
+            
+            document.body.appendChild(particle);
+            setTimeout(() => particle.remove(), 1000);
+        });
+
+        // Clock
+        function updateClock() {
+            const now = new Date();
+            const hours = String(now.getHours()).padStart(2, '0');
+            const minutes = String(now.getMinutes()).padStart(2, '0');
+            const seconds = String(now.getSeconds()).padStart(2, '0');
+            document.getElementById('clock').innerText = `${hours}:${minutes}:${seconds}`;
+        }
+        setInterval(updateClock, 1000);
+        updateClock();
+
+        // Ambient Sound Simulator using Web Audio API
+        let audioCtx = null;
+        let noiseNode = null;
+        let isPlayingAmbient = false;
+
+        function toggleAmbientSound() {
+            const icon = document.getElementById('ambient-icon');
+            const btn = document.getElementById('ambient-btn');
+            
+            if (!isPlayingAmbient) {
+                try {
+                    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                    // Create white noise buffer for space hum
+                    const bufferSize = audioCtx.sampleRate * 2;
+                    const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+                    const data = buffer.getChannelData(0);
+                    for (let i = 0; i < bufferSize; i++) {
+                        data[i] = Math.random() * 2 - 1;
+                    }
+                    noiseNode = audioCtx.createBufferSource();
+                    noiseNode.buffer = buffer;
+                    noiseNode.loop = true;
+
+                    // Low pass filter for deep space drone sound
+                    const filter = audioCtx.createBiquadFilter();
+                    filter.type = 'lowpass';
+                    filter.frequency.setValueAtTime(180, audioCtx.currentTime);
+
+                    const gainNode = audioCtx.createGain();
+                    gainNode.gain.setValueAtTime(0.15, audioCtx.currentTime);
+
+                    noiseNode.connect(filter);
+                    filter.connect(gainNode);
+                    gainNode.connect(audioCtx.destination);
+                    
+                    noiseNode.start();
+                    isPlayingAmbient = true;
+                    icon.className = 'fa-solid fa-volume-high text-purple-300 animate-pulse';
+                    btn.classList.add('border-purple-500/50', 'bg-purple-500/10');
+                } catch (e) {
+                    console.error(e);
+                }
+            } else {
+                if (noiseNode) {
+                    noiseNode.stop();
+                    noiseNode.disconnect();
+                }
+                if (audioCtx) {
+                    audioCtx.close();
+                }
+                isPlayingAmbient = false;
+                icon.className = 'fa-solid fa-volume-xmark';
+                btn.classList.remove('border-purple-500/50', 'bg-purple-500/10');
+            }
+        }
+
+        // Quotes generator
+        const quotes = [
+            {
+                text: "Vũ trụ nằm bên trong chúng ta. Chúng ta được làm từ những vật chất của các vì sao.",
+                author: "Carl Sagan"
+            },
+            {
+                text: "Nhìn sâu vào tự nhiên, rồi bạn sẽ hiểu mọi thứ rõ hơn nhiều.",
+                author: "Albert Einstein"
+            },
+            {
+                text: "Trí tưởng tượng quan trọng hơn kiến thức. Kiến thức thì giới hạn, trí tưởng tượng bao quát cả thế giới.",
+                author: "Albert Einstein"
+            },
+            {
+                text: "Hãy hướng về các vì sao thay vì cúi xuống dưới chân.",
+                author: "Stephen Hawking"
+            },
+            {
+                text: "Không có gì là tuyệt vọng nếu bạn biết cách thắp lên một đốm sáng trong tâm hồn.",
+                author: "Khuyết danh"
+            }
+        ];
+
+        function generateQuote() {
+            const randomIndex = Math.floor(Math.random() * quotes.length);
+            const quote = quotes[randomIndex];
+            const textEl = document.getElementById('quote-text');
+            const authorEl = document.getElementById('quote-author');
+            
+            textEl.style.opacity = 0;
+            authorEl.style.opacity = 0;
+            
+            setTimeout(() => {
+                textEl.innerText = `"${quote.text}"`;
+                authorEl.innerText = `— ${quote.author}`;
+                textEl.style.opacity = 1;
+                authorEl.style.opacity = 1;
+            }, 200);
+        }
+
+        document.getElementById('quote-text').style.transition = 'opacity 0.3s ease';
+        document.getElementById('quote-author').style.transition = 'opacity 0.3s ease';
+
+        // Cosmic Facts generator
+        const facts = [
+            "Một ngày trên Sao Kim dài hơn một năm trên Sao Kim của nó (hành tinh này tự quay quanh trục rất chậm).",
+            "Mặt trời chiếm tới 99.86% tổng khối lượng của toàn bộ hệ Mặt Trời.
+            "Có nhiều cây trên Trái Đất hơn số lượng các ngôi sao trong dải Ngân Hà của chúng ta.",
+            "Nếu bạn bay đến ngôi sao gần nhất bằng máy bay phản lực thương mại, sẽ mất khoảng 5 triệu năm.",
+            "Dấu chân để lại trên mặt trăng của các phi hành gia có thể tồn tại hàng triệu năm vì không có gió hay nước xói mòn."
+        ];
+
+        function generateFact() {
+            const factEl = document.getElementById('fact-text');
+            factEl.style.opacity = 0;
+            setTimeout(() => {
+                const randomFact = facts[Math.floor(Math.random() * facts.length)];
+                factEl.innerText = randomFact;
+                factEl.style.opacity = 1;
+            }, 200);
+        }
+        factEl = document.getElementById('fact-text');
+        if (factEl) factEl.style.transition = 'opacity 0.3s ease';
+        generateFact();
+
+        // Pomodoro / Focus Timer
+        let timeLeft = 25 * 60;
+        let timerInterval = null;
+        let isTimerRunning = false;
+
+        function updateTimerDisplay() {
+            const minutes = Math.floor(timeLeft / 60);
+            const seconds = timeLeft % 60;
+            document.getElementById('timer-display').innerText = 
+                `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+        }
+
+        function toggleTimer() {
+            const btn = document.getElementById('timer-toggle-btn');
+            if (!isTimerRunning) {
+                isTimerRunning = true;
+                btn.innerText = 'Tạm dừng';
+                btn.className = 'flex-1 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold shadow transition cursor-pointer';
+                timerInterval = setInterval(() => {
+                    if (timeLeft > 0) {
+                        timeLeft--;
+                        updateTimerDisplay();
+                    } else {
+                        clearInterval(timerInterval);
+                        isTimerRunning = false;
+                        alert('Đã hoàn thành phiên tập trung vũ trụ!');
+                        resetTimer();
+                    }
+                }, 1000);
+            } else {
+                clearInterval(timerInterval);
+                isTimerRunning = false;
+                btn.innerText = 'Tiếp tục';
+                btn.className = 'flex-1 px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-semibold shadow transition cursor-pointer';
+            }
+        }
+
+        function resetTimer() {
+            clearInterval(timerInterval);
+            isTimerRunning = false;
+            timeLeft = 25 * 60;
+            updateTimerDisplay();
+            const btn = document.getElementById('timer-toggle-btn');
+            btn.innerText = 'Bắt đầu';
+            btn.className = 'flex-1 px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-semibold shadow transition cursor-pointer';
+        }
+    </script>
+</body>
+</html>
