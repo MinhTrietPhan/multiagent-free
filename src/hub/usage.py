@@ -70,6 +70,9 @@ TURN_COLUMNS = {"interface": "TEXT", "source": "TEXT", "first_agent": "TEXT", "h
                 "requests": "INTEGER", "cached": "INTEGER", "input_tokens": "INTEGER", "output_tokens": "INTEGER",
                 "seconds": "REAL", "words": "TEXT", "paused": "INTEGER DEFAULT 0"}
 
+# seconds: how long the model took; problem: why the call was no use ("" = it was fine)
+CALL_COLUMNS = {"seconds": "REAL", "problem": "TEXT DEFAULT ''"}
+
 
 def _add_missing_columns(db, table: str, columns: dict[str, str]) -> None:
     have = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
@@ -86,6 +89,7 @@ class UsageLedger:
                 "CREATE TABLE IF NOT EXISTS calls (id INTEGER PRIMARY KEY, ts REAL NOT NULL, day TEXT NOT NULL, "
                 "agent TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER, cached INTEGER DEFAULT 0, "
                 "ok INTEGER DEFAULT 1)")
+            _add_missing_columns(db, "calls", CALL_COLUMNS)
             db.execute("CREATE INDEX IF NOT EXISTS idx_calls_day ON calls(day, model)")
             db.execute(
                 "CREATE TABLE IF NOT EXISTS turns (id INTEGER PRIMARY KEY, ts REAL NOT NULL, day TEXT NOT NULL, "
@@ -99,12 +103,20 @@ class UsageLedger:
         return sqlite3.connect(self.path, timeout=15)
 
     def record(self, agent: str | None, model: str, input_tokens: int, output_tokens: int,
-               *, cached: bool = False, ok: bool = True) -> None:
+               *, cached: bool = False, ok: bool = True, seconds: float | None = None, problem: str = "") -> None:
+        """`ok=False`: the model gave an error (not counted as a request)."""
         with closing(self._connect()) as db, db:
-            db.execute("INSERT INTO calls(ts, day, agent, model, input_tokens, output_tokens, cached, ok) "
-                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            db.execute("INSERT INTO calls(ts, day, agent, model, input_tokens, output_tokens, cached, ok, seconds, problem) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        (time.time(), quota_day(), agent or "-", model, int(input_tokens), int(output_tokens),
-                        int(cached), int(ok)))
+                        int(cached), int(ok), None if seconds is None else round(seconds, 2), problem))
+
+    def problems(self, days: int = 1) -> list[dict]:
+        """Calls that failed or came back empty, oldest first."""
+        since = (_pacific_now().date() - timedelta(days=max(0, days - 1))).isoformat()
+        with closing(self._connect()) as db:
+            db.row_factory = sqlite3.Row
+            return [dict(r) for r in db.execute("SELECT * FROM calls WHERE day >= ? AND problem <> '' ORDER BY id", (since,))]
 
     def record_turn(self, row: dict) -> None:
         cols = ("interface", "source", "first_agent", "handoff", "agent", "requests", "cached", "input_tokens",
@@ -379,9 +391,31 @@ def routes_report(days: int = 7) -> str:
 
 
 # --------------------------------------------------------------------------- reports
+def errors_report(days: int = 7) -> str:
+    """Which models failed, why, and how long they were waited for."""
+    rows = UsageLedger().problems(days)
+    if not rows:
+        return f"Không có lỗi model nào được ghi trong {days} ngày qua."
+    groups: dict[tuple, list[dict]] = {}
+    for r in rows:
+        groups.setdefault((r["model"], r["problem"].split(" · ")[0]), []).append(r)
+    lines = [f"Lỗi model {days} ngày qua · {len(rows)} lần:"]
+    for (model, reason), items in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        waited = sum(float(i["seconds"] or 0) for i in items)
+        lines.append(f"  {model:<28} {len(items):>4} lần · {reason} · chờ tổng {waited:.0f}s")
+    lines.append("Gần nhất:")
+    for r in reversed(rows[-10:]):
+        when = datetime.fromtimestamp(r["ts"]).strftime("%d/%m %H:%M")
+        lines.append(f"  {when} {r['agent']} · {r['model']} · {float(r['seconds'] or 0):.0f}s · {r['problem']}")
+    return "\n".join(lines)
+
+
 def usage_report(arg: str = "") -> str:
-    """`/usage` = today's requests; `/usage routes [ngày]` = routing log (routes_report)."""
+    """`/usage` = today's requests; `/usage routes [ngày]` = routing log; `/usage errors [ngày]` = model errors."""
     words = (arg or "").split()
+    if words and words[0].lower() in {"errors", "error", "lỗi", "loi"}:
+        days = int(words[1]) if len(words) > 1 and words[1].isdigit() else 7
+        return errors_report(max(1, min(days, 90)))
     if words and words[0].lower() in {"routes", "route", "định-tuyến"}:
         days = int(words[1]) if len(words) > 1 and words[1].isdigit() else 7
         return routes_report(max(1, min(days, 90)))
@@ -400,6 +434,8 @@ def usage_report(arg: str = "") -> str:
     if rows:
         lines.append(f"  {'TỔNG':<12} {'':<28} {total_req:>4} request · {total_in:>7} in / {total_out:>6} out"
                      + (f" · {total_cached} cache" if total_cached else ""))
+    if failed := len(UsageLedger().problems(1)):
+        lines.append(f"  ⚠ {failed} lần model lỗi hoặc trả lời rỗng hôm nay: /usage errors")
     limits = parse_limits()
     if limits:
         ledger = UsageLedger()

@@ -25,7 +25,7 @@ from functools import lru_cache
 
 from .config import MODEL_POOL
 from .llm import get_llm_models
-from .privacy import Redactor
+from .privacy import Redactor, redact_text
 from .providers import has_audio, has_images, provider_of
 from . import cancel
 from .progress import detail as progress_detail
@@ -134,6 +134,27 @@ def _reason(error: Exception) -> str:
     if is_overloaded_error(error):
         return 'Gemini đang quá tải'
     return 'lỗi tạm thời'
+
+
+EMPTY = "trả lời rỗng"
+PROBLEM_CHARS = 200
+
+
+def _problem(error: Exception) -> str:
+    """One line for the ledger: the reason, then the start of the error itself without secrets."""
+    reason = "câu trả lời bị cắt" if isinstance(error, OutputTruncated) else \
+        _reason(error) if is_retryable_error(error) else "lỗi không thử lại được"
+    detail, _ = redact_text(" ".join(f"{type(error).__name__}: {error}".split()))
+    return f"{reason} · {detail[:PROBLEM_CHARS]}"
+
+
+def _is_empty(result, schema) -> bool:
+    """The model answered nothing at all (a tool call without text is an answer)."""
+    if result is None:
+        return True
+    if schema is not None or getattr(result, "tool_calls", None):
+        return False
+    return not _content_text(getattr(result, "content", result)).strip()
 
 
 def _fmt_wait(seconds: int) -> str:
@@ -395,6 +416,7 @@ class ModelRouter:
 
         errors = []
         attempted = False
+        empty = None                    # (result,) of a model that answered nothing: the next one is asked, once
         images = has_images(safe_input)
         audio = has_audio(safe_input)
         for model in self.models:
@@ -419,6 +441,7 @@ class ModelRouter:
             who = provider_of(model_name).capitalize() or "Gemini"
             progress_detail(f"đổi sang {model_name}, chờ {who}" if attempted else f"chờ {who} ({model_name})")
             attempted = True
+            started = time.monotonic()
             try:
                 logger.info('Trying model: %s', model_name)
                 try:
@@ -433,6 +456,8 @@ class ModelRouter:
                     result, usage = cancel.waiting(self._call, model, safe_input, structured_schema, **kwargs)
                 logger.info('Model succeeded: %s', model_name)
             except Exception as error:
+                _quiet(_store("ledger").record, self.agent, model_name, 0, 0, ok=False,
+                       problem=_quiet(_problem, error) or "không rõ", seconds=time.monotonic() - started)
                 if not is_retryable_error(error):
                     raise
                 logger.warning('Model %s failed: %s', model_name, error)
@@ -450,14 +475,25 @@ class ModelRouter:
             tokens_out = int(usage.get("output_tokens") or estimate_tokens(_output_text(result)))
             LIMITER.record(model_name, tokens_in + tokens_out)
             self.tracker.success(model_name, tokens_in, tokens_out)
-            _quiet(_store("ledger").record, self.agent, model_name, tokens_in, tokens_out)
+            nothing = _is_empty(result, structured_schema)
+            _quiet(_store("ledger").record, self.agent, model_name, tokens_in, tokens_out,
+                   seconds=time.monotonic() - started, problem=EMPTY if nothing else "")
             _quiet(log_egress, agent=self.agent, model=model_name, prompt=prompt, input_tokens=tokens_in,
                    output_tokens=tokens_out, redactions=redactor.counts)
+            if nothing:
+                logger.warning('Model %s answered nothing', model_name)
+                if empty is None:
+                    empty = (result,)
+                    self.tracker.turn_events.append(f"{model_name}: {EMPTY} → chuyển model kế tiếp")
+                    continue
+                break
             if ttl:
                 payload = _encode(result)
                 if payload is not None:
                     _quiet(_store("cache").set, key, payload, ttl)
             return redactor.restore_obj(result)
+        if empty is not None:
+            return redactor.restore_obj(empty[0])       # the caller says so to the user
         if errors:
             raise RuntimeError('Tất cả model trong MODEL_POOL đều không khả dụng.') from errors[-1]
         raise RuntimeError('Không còn model khả dụng trong MODEL_POOL (đang nghỉ do quota/rate limit; xem /models).')

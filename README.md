@@ -442,6 +442,7 @@ Muốn chắc chắn dùng Code Agent thì cứ gọi `/code`.
 Các lệnh khác trong CLI:
 
 - `/usage`: request và token hôm nay, so với `HUB_LIMITS`.
+- `/usage errors [số ngày]` (mặc định 7): model nào lỗi hoặc trả lời rỗng, vì sao, mất bao lâu. Trả lời rỗng thì hub tự hỏi model kế tiếp một lần.
 - `/usage routes [số ngày]` (mặc định 7) đọc log định tuyến. Mỗi lượt ghi: cách định tuyến (`forced`, `keyword`, `chat`…), Chat có chuyển việc không và chuyển cho ai, agent trả lời, số request, token, thời gian, 160 ký tự đầu câu (đã che secret). Báo cáo gồm:
   - tỉ lệ Chat tự trả lời so với chuyển việc;
   - chi phí trung bình theo từng đường đi;
@@ -520,7 +521,7 @@ cần mở terminal hay VS Code, bị lỗi thì tự chạy lại (chờ 5 giâ
 hub telegram start            # bật chạy nền; báo ✅ khi Telegram đã nhận token
 hub telegram status           # đang chạy không, tên bot, có tự bật khi đăng nhập không
 hub telegram stop             # dừng · hub telegram restart sau khi đổi .env
-hub telegram log              # 40 dòng log cuối (log ở <HUB_DATA_DIR>/logs/telegram.log)
+hub telegram log              # 40 dòng log cuối (log ở <HUB_DATA_DIR>/logs/telegram.log, giữ thêm 5 lần chạy trước)
 hub telegram autostart on     # tự bật mỗi khi đăng nhập máy · autostart off để thôi
 ```
 

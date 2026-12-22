@@ -61,6 +61,10 @@ _CODE_VERBS = (
 )
 # Verbs that produce NEW code: without a reference to the user's project, the answer is example code in chat.
 _NEW_CODE_VERBS = ("viết", "tạo", "write ", "create ", "generate", "code giúp", "code cho", "cho tôi code", "ví dụ code")
+# "sửa lại tọa độ … để va chạm hoạt động đúng" is an order even with a question word inside; "sửa lỗi này thế nào" asks
+_ORDER = re.compile(r"^(?:(?:hãy|bạn|giúp|cho|tôi|mình|ok|oke)\s+)*(?:sửa|fix|thêm|đổi tên|xoá|xóa|bổ sung|cập nhật|refactor)\b")
+# "tôi chưa tạo file đó", "đã sửa rồi": tells what was (not) done, asks for nothing
+_TOLD = re.compile(r"\b(?:chưa|đã|vừa)\s+(?:được\s+)?(?:" + "|".join(v.strip() for v in _CODE_VERBS) + r")\b")
 _CODE_NOUNS = (
     "hàm", "function", "class", "method", "phương thức", "test", "module", "endpoint", "api",
     "lỗi", "bug", "code", "source", "script", "decorator", "biến", "tham số", "argument", "import",
@@ -148,7 +152,7 @@ _FOLLOW_UPS = {"tiếp", "tiếp tục", "làm tiếp", "sửa tiếp", "thêm n
 _SMALL_TALK = re.compile(
     r"^(?:xin\s+)?(?:chào|chao|hello|hi|hey|alo|yo)\b|^(?:cảm\s*ơn|cám\s*ơn|thanks?|thank\s+you|tks|ok|oke|okay|"
     r"tuyệt|hay\s+quá|good|great|bye|tạm\s+biệt)\b", re.IGNORECASE)
-_ABOUT_HUB = ("bạn là ai", "bạn làm được", "bạn có thể", "bạn biết", "bạn giúp", "giúp được gì", "làm được gì",
+_ABOUT_HUB = ("bạn là ai", "bạn làm được", "bạn có thể", "bạn có khả năng", "bạn biết", "bạn giúp", "giúp được gì", "làm được gì",
               "dùng thế nào", "sử dụng thế nào", "hướng dẫn sử dụng", "có những lệnh", "lệnh nào", "agent hub là gì",
               "agent hub làm", "who are you", "what can you", "can you ")
 # The message is about the user's own code: a project word, "this", a file name or an identifier.
@@ -253,6 +257,8 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
         kinds.add("search")
     code_like = _has(text, _CODE_NOUNS) or bool(_CODE_FILE.search(text))
     question = "?" in text or _has(text, _QUESTION_MARKERS)
+    if question and "?" not in text and _ORDER.search(text) and not _ASKS.search(text):
+        question = False
     about_project = in_project or file_or_ident or _has(text, _PROJECT_WORDS)
     if "qa" in names and _PROJECT_REF.search(text) \
             and (question or _ASKS.search(text) or _has(text, _READ_VERBS)) \
@@ -260,7 +266,7 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
         kinds.add("qa")                 # a question about the project itself, even without code words
     elif "code" in names and not question and _has(text, _UPGRADE_VERBS) and _has(text, _APP_NOUNS):
         kinds.add("code")               # "cải thiện game thành 3D": a feature request on a project
-    elif "code" in names and code_like and not question and _has(text, _CODE_VERBS):
+    elif "code" in names and code_like and not question and _has(_TOLD.sub(" ", text), _CODE_VERBS):
         if chat and not about_project and _has(text, _NEW_CODE_VERBS):
             kinds.add("chat")           # "viết hàm đảo ngược chuỗi": example code, not an edit of a project
         else:

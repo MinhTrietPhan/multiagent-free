@@ -5,7 +5,7 @@
 
 * ``start`` launches a small supervisor with no window (``pythonw`` on Windows). It runs the bot as a child process
   and starts it again after a crash (waits 5 s, 10 s, … up to 5 min). Output goes to ``<data dir>/logs/telegram.log``
-  (the previous run's log is kept as ``telegram.log.1``).
+  (the logs of the previous runs are kept as ``telegram.log.1`` (newest) … ``.5``).
 * Only one bot runs at a time: two bots polling the same token make Telegram answer 409 Conflict. The bot holds
   ``<data dir>/telegram.lock`` (``hub-telegram`` in a terminal too) and the supervisor ``telegram-service.lock``;
   the OS frees both when the process dies, so a crash never leaves a stale lock behind.
@@ -251,9 +251,15 @@ def status() -> Status:
 
 
 # ------------------------------------------------------------------ supervisor
+KEEP_LOGS = 5
+
+
 def _rotate(path: Path) -> None:
     try:
         if path.exists() and path.stat().st_size > 0:
+            for n in range(KEEP_LOGS - 1, 0, -1):
+                if (old := path.with_suffix(f".log.{n}")).exists():
+                    old.replace(path.with_suffix(f".log.{n + 1}"))
             path.replace(path.with_suffix(".log.1"))
     except OSError:
         pass
