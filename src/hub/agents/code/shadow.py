@@ -125,11 +125,22 @@ def _walk(root: Path):
             yield "file", (here / name).relative_to(root)
 
 
-class Shadow:
-    """`with Shadow(root) as sh: sh.write("a.py", text); sh.root`  — run commands with cwd=sh.root, env=sh.env()."""
+def inside(path: Path) -> bool:
+    """`path` is (in) one of the copies."""
+    try:
+        Path(path).resolve().relative_to(_base().resolve())
+        return True
+    except (ValueError, OSError):
+        return False
 
-    def __init__(self, root: Path):
+
+class Shadow:
+    """`with Shadow(root) as sh: sh.write("a.py", text); sh.root`  — run commands with cwd=sh.root, env=sh.env().
+    `link=False`: without node_modules/.venv, for a container that has its own."""
+
+    def __init__(self, root: Path, link: bool = True):
         self.source = Path(root).resolve()
+        self.link = link
         self.root: Path = Path()
         self.links: list[Path] = []
 
@@ -155,7 +166,7 @@ class Shadow:
                 target = self.root / rel
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(self.source / rel, target)
-            for rel in links:
+            for rel in links if self.link else []:
                 link = self.root / rel
                 if _link_dir(self.source / rel, link):
                     self.links.append(link)

@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import pc
+from .guard import needs_pin
 from .memory.store import data_dir
 from .schedules import fold
 
@@ -45,6 +46,7 @@ def take_screenshot(grab=None) -> Path:
     return target
 
 
+@needs_pin("screen")
 def screen_command(_arg: str, _ctx, grab=None) -> str:
     from .quick import Reply
     if not pc.enabled():
@@ -68,6 +70,7 @@ def natural_screen(text: str, ctx) -> str | None:
     return screen_command("", ctx) if _SCREEN.fullmatch(folded) or _WATCHING.fullmatch(folded) else None
 
 
+@needs_pin("look")
 def look_command(arg: str, _ctx, grab=None, llm_factory=None) -> str:
     """A screenshot and one vision request: "màn hình đang báo lỗi gì"."""
     from .images import answer_images, images_enabled, load_image

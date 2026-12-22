@@ -18,10 +18,12 @@ from __future__ import annotations
 import json
 import math
 import re
-import subprocess
+import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from . import gate
 
 KEY_NAMES = ("UP", "DOWN", "LEFT", "RIGHT", "SPACE", "RETURN", "ESCAPE", "p", "r", "w", "a", "s", "d")
 MAX_SHOTS = 4
@@ -288,6 +290,7 @@ class PlayResult:
     output: str = ""
     note: str = ""
     conds: list = field(default_factory=list)       # conditions that were never true: {at, text, seen, pairs}
+    refused: bool = False                           # unapproved code and no sandbox: not started (gate.py)
 
     @property
     def crashed(self) -> bool:
@@ -408,16 +411,21 @@ def play(root: Path, entry: str, keys: list[list], seconds: float = 6, python: s
     stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
     harness = folder / f"{stamp}_harness.py"
     harness.write_text(HARNESS, encoding="utf-8")
-    argv = [project_python(root, python), str(harness), entry, json.dumps(keys), str(seconds), str(folder), stamp]
+    results = folder / stamp                      # a folder of its own: unapproved code can write into this one only
+    results.mkdir()
+    argv = [project_python(root, python), str(harness), entry, json.dumps(keys), str(seconds), str(results), stamp]
     try:
-        done = subprocess.run(argv, cwd=root, capture_output=True, text=True, timeout=seconds + 20, env=_env("smoke"),
-                              encoding="utf-8", errors="replace")
-        output = ((done.stdout or "") + (done.stderr or "")).strip()
-    except subprocess.TimeoutExpired:
-        output = "harness quá thời gian"
+        done = gate.execute(argv, root, seconds + 20, _env("smoke"), out=results)
+        output = "harness quá thời gian" if done.returncode is None else done.output
+        if done.not_run:
+            return PlayResult(False, entry, note=done.output, refused=True)
     except OSError as exc:
         return PlayResult(False, entry, note=f"không chạy được: {exc}")
     finally:
+        for made in results.iterdir():
+            if made.is_file() and not made.is_symlink():
+                made.replace(folder / made.name)
+        shutil.rmtree(results, ignore_errors=True)
         try:
             harness.unlink()
         except OSError:
@@ -430,6 +438,8 @@ def play(root: Path, entry: str, keys: list[list], seconds: float = 6, python: s
         missing = re.search(r"No module named '?pygame", output)
         return PlayResult(False, entry, output=output[-1500:],
                           note="thiếu thư viện pygame trong Python của dự án" if missing else "game không chạy tới vòng lặp")
+    data["shots"] = [[t, str(folder / name)] for t, path in data.get("shots") or []
+                     if (folder / (name := re.split(r"[\\/]", str(path))[-1])).is_file()]
     return PlayResult(True, entry, keys, seconds, data.get("exit", ""), data.get("error", ""), data.get("error_vars"),
                       int(data.get("frames") or 0), data.get("sent") or [], data.get("snaps") or [],
                       data.get("shots") or [], output[-1500:], conds=data.get("conds") or [])

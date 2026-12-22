@@ -17,7 +17,6 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,7 +26,7 @@ from ...project_files import iter_project_files
 from .checks import language_checks
 from .commands import probe_entry
 from .explore import error_locations
-from . import page_check
+from . import gate, page_check
 from .security import is_private_path
 from .tools import _clean_env, has_pytest, project_python
 
@@ -93,13 +92,10 @@ class Diagnosis:
 
 def _run(argv: list[str], root: Path, timeout: int, env: dict | None = None) -> tuple[int | None, str]:
     try:
-        done = subprocess.run(argv, cwd=root, capture_output=True, text=True, timeout=timeout, env=env or _clean_env(),
-                              encoding="utf-8", errors="replace")
-    except subprocess.TimeoutExpired:
-        return None, f"Quá thời gian {timeout}s."
+        done = gate.execute(argv, root, timeout, env or _clean_env())
     except OSError as exc:
         return -1, f"Không chạy được: {exc}"
-    return done.returncode, ((done.stdout or "") + (done.stderr or "")).strip()
+    return done.returncode, f"Quá thời gian {timeout}s." if done.returncode is None else done.output
 
 
 def _python_files(root: Path) -> list[str]:
@@ -243,7 +239,8 @@ def replay(root: Path, how: dict, python: str = "") -> dict:
     progress(f"Chơi thử lại {how['entry']} bằng phím giả…")
     played = game_probe.play(root, how["entry"], how["keys"], 6, python)
     stuck = game_probe.impossible(played)
-    return {"cmd": PLAYED.format(how["entry"]), "ok": played.ran and not played.crashed and not stuck, "skipped": False,
+    return {"cmd": PLAYED.format(how["entry"]), "skipped": played.refused,
+            "ok": played.refused or played.ran and not played.crashed and not stuck,
             "output": played.error or "\n".join(stuck[:6]) or ("" if played.ran else played.note)}
 
 

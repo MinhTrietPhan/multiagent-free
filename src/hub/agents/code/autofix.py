@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import hashlib
 import re
-import subprocess
 from pathlib import Path
 
 from ...progress import report as progress
+from . import gate
 from .checks import ESLINT, _program, _safe_file
 from .security import _safe_arg
 
@@ -86,9 +86,8 @@ def lint_fixes(root: Path, plan: list[list[str]], results: list[dict], python: s
         label = "ruff --fix" if "ruff" in fix[:4] else "eslint --fix"
         progress(f"Tự sửa lỗi lint: {label}")
         try:
-            subprocess.run(fix, cwd=root, capture_output=True, text=True, timeout=timeout, env=env,
-                           encoding="utf-8", errors="replace")
-        except (OSError, subprocess.TimeoutExpired):
+            gate.execute(fix, root, timeout, env)
+        except OSError:
             pass
         changed = False
         for rel, data in before.items():

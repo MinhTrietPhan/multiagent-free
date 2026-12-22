@@ -604,6 +604,9 @@ def main():
     if sys.argv[1:2] == ["telegram"]:     # `hub telegram start|stop|status|autostart on|off`: the bot in the background
         from .interfaces.telegram.service import main as telegram_main
         raise SystemExit(telegram_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["pin"]:          # `hub pin set|off|unlock|lock`: the PIN of the Telegram bot
+        from .guard import main as pin_main
+        raise SystemExit(pin_main(sys.argv[2:]))
     app = build_hub()
     names = [a.name for a in AGENTS]
     store = MemoryStore()
@@ -684,6 +687,10 @@ def main():
         if cmd == "/allow":
             from .workspace import allow_command
             print(allow_command(text[len(cmd):].strip()))
+            continue
+        if cmd == "/pin":                         # asks for the digits here: not under the progress line
+            from .guard import pin_command
+            print(pin_command(text[len(cmd):].strip(), quick.Context("cli")))
             continue
         if cmd == "/hint":
             from .agents.code.hints import add_hint

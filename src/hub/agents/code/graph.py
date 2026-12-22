@@ -30,6 +30,7 @@ Free-tier budget: a typical task costs ONE Gemini call.
 from __future__ import annotations
 
 import re
+from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
 
@@ -41,7 +42,7 @@ from ...memory.store import data_dir
 from ...model_router import TRACKER, OutputTruncated, _is_lite
 from ...progress import report as progress
 from ..qa.project import add_workspace_root, discover_projects, resolve_project_root, workspace_roots
-from . import diagnose, followup, hints as hint_box, page_check, repro
+from . import diagnose, followup, gate, hints as hint_box, page_check, repro
 from .symbols import stale_references_any
 from .commands import (ASK, AUTO, DENY, RUN_FAILURE, auto_smoke, classify_all, from_dicts, parse_command_answer,
                        probe_entry, render_command_question, run_command, to_dicts)
@@ -79,7 +80,7 @@ RESET = {
     "approved_scope": [], "auto_applied": False, "auto_repairs": [], "group_id": "", "failure_sig": "", "stalled": "",
     "plan_cmd": "", "plan": {}, "plan_feedback": "", "plan_revisions": 0, "plan_index": -1, "step_files": [],
     "step_noop": "", "step_log_start": 0, "diagnosis": {}, "diagnosis_reply": "", "repro_pending": False,
-    "journal": [], "hints": [], "escalated": "", "failure_counts": [], "budget_bonus": 0, "dry_run": {},
+    "journal": [], "hints": [], "escalated": "", "failure_counts": [], "budget_bonus": 0, "dry_run": {}, "not_tried": "", "unseen": False,
     "review_notes": [], "talk": "",
 }
 ROUND_RESET = {"approved_scope": [], "group_id": "", "failure_sig": "", "stalled": "", "auto_applied": False}
@@ -327,7 +328,15 @@ def auto_repair_blocker(state, settings: CodeSettings) -> str:
         return f"patch sửa lỗi lớn ({size} dòng thay đổi)"
     if any(c.get("tier") == ASK for c in state.get("commands_plan") or []):
         return "cần chạy lệnh phải hỏi bạn"
+    if state.get("not_tried"):
+        return f"chưa chạy thử được trong sandbox ({state['not_tried']})"
     return ""
+
+
+def unasked(state, settings: CodeSettings) -> bool:
+    """This patch would be applied without showing it to you first."""
+    return (settings.approval_mode == "auto" or not auto_repair_blocker(state, settings)
+            or state.get("plan_index", -1) >= 0 and bool((state.get("plan") or {}).get("auto")))
 
 
 def note_failure(state, update: dict, text: str) -> None:
@@ -552,6 +561,10 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         update: dict = {"repro_pending": False}
         if llm_calls + 2 > settings.max_llm_calls:          # keep at least one request for the fix itself
             return update
+        usable, why = gate.ready()                          # nobody reads that script before it runs
+        if not usable:
+            update["notes"] = [*state.get("notes", []), f"Bỏ qua bước viết script tái hiện lỗi: {why}"]
+            return update
         diag = dict(state.get("diagnosis") or {})
         tests = None if diag.get("python", True) else repro.framework(root)
         progress("Viết test tái hiện lỗi…" if tests else "Viết script tái hiện lỗi…")
@@ -600,6 +613,9 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         truncated = False        # one retry after an answer cut off at the output limit
         journal = list(state.get("journal") or [])
         hints = list(state.get("hints") or [])
+        if settings.auto_run_tests and any(gate.reads_only(argv, root) is None
+                                           for argv in plan_checks(root, shown, settings.python_path)):
+            gate.warm_up()       # the patch will need the sandbox: Docker opens while the model is thinking
         while True:
             if llm_calls >= settings.max_llm_calls:
                 return {"error": f"Đã dùng hết max_llm_calls={settings.max_llm_calls} lần gọi Gemini cho tác vụ này; "
@@ -695,7 +711,8 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                     continue
                 progress(f"Công cụ: {header}")
                 tests_run += call.get("tool") in RUNS
-                result, read_path = run_tool(root, call, settings, budget, focus)
+                with gate.draft(root) if state.get("unseen") else nullcontext():
+                    result, read_path = run_tool(root, call, settings, budget, focus)
                 scratch.add(turns, header, result)
                 trace.append(header)
                 ran += 1
@@ -758,10 +775,10 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         diff_text = "\n".join(c["diff"] for c in changes)
         update = {"changes": changes, "diff_text": diff_text, "warnings": warnings, "checks_plan": checks,
                   "commands_plan": commands, "need_repair": False, "last_errors": [], "tool_calls": budget.used,
-                  "dry_run": {}}
+                  "dry_run": {}, "not_tried": ""}
         draft_state = {**state, **update}
         if should_verify(draft_state, settings, root):
-            results = draft_checks(draft_state, settings, root, changes, checks, budget)
+            results, update["not_tried"] = draft_checks(draft_state, settings, root, changes, checks, budget)
             update["tool_calls"] = budget.used
             if results is not None:
                 failed = [r for r in results if not r["ok"]]
@@ -785,7 +802,11 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                     note_failure(state, update, failures)
                     progress("Bản nháp chạy thử bị lỗi: tự sửa trước khi hỏi bạn…")
                     return update
-                progress("Bản nháp chạy thử trên bản sao dự án: OK")
+                if not update["not_tried"]:
+                    progress("Bản nháp chạy thử trên bản sao dự án: OK")
+        if settings.auto_run_tests and not update["not_tried"] and unasked(draft_state, settings) \
+                and any(c.tier == AUTO and c.kind != "git" for c in planned):
+            update["not_tried"] = gate.ready()[1]           # those commands start code you have not seen
         if review := second_opinion({**state, **update}, settings, changes):
             update.update(review)
         return update
@@ -822,32 +843,37 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         return update
 
     def should_verify(state, settings: CodeSettings, root: Path) -> bool:
-        """Dry-run the draft only when YOU would be asked next and a repair is still possible after a failure."""
-        if not (settings.verify_draft and settings.auto_run_tests and root.is_dir()) or settings.approval_mode == "auto":
+        """Dry-run the draft before YOU are asked, when a repair is still possible after a failure; and every draft that
+        would be applied without asking you: the sandbox is the only thing that looks at it first."""
+        if not (settings.auto_run_tests and root.is_dir()):
             return False
-        if state.get("plan_index", -1) >= 0 and (state.get("plan") or {}).get("auto"):
+        hidden = unasked(state, settings)
+        if hidden and not gate.on() or not hidden and not settings.verify_draft:
             return False
-        if not auto_repair_blocker(state, settings):
-            return False               # applied without asking anyway: the checks after applying are enough
         diag = state.get("diagnosis") or {}
         touches_page = any(page_check.may_change_page(c["path"]) for c in state.get("changes") or [])
         if not (state.get("checks_plan") or touches_page or diag.get("rerun") or diag.get("repro") or diag.get("repro_test")
                 or diag.get("replay")):
             return False
-        return can_repair({**state, "repair_attempts": state.get("repair_attempts", 0)})
+        return hidden or can_repair({**state, "repair_attempts": state.get("repair_attempts", 0)})
 
     def draft_checks(state, settings: CodeSettings, root: Path, changes: list[dict], plan: list[list[str]],
-                     budget: ToolBudget) -> list[dict] | None:
-        """The checks of a draft patch, run in a throw-away copy of the project (None: no copy possible)."""
+                     budget: ToolBudget) -> tuple[list[dict] | None, str]:
+        """(the checks of a draft patch, run in a throw-away copy of the project; None: no copy possible,
+        why some of them were not run). Checks that only read the code run here, the others in the sandbox (gate.py)."""
         from .shadow import Shadow, ShadowError
         changed = [c["path"] for c in changes]
+        diag = state.get("diagnosis") or {}
+        runs_code = any(gate.reads_only(argv) is None for argv in [*plan, *(diag.get("rerun") or [])]) \
+            or any(diag.get(k) for k in ("repro", "repro_test", "replay", "smoke"))
+        boxed = gate.on() and runs_code and gate.ready()[0]
+        python = settings.python_path or project_python(root)
         try:
-            with Shadow(root) as sh:
+            with gate.draft(root) as draft, Shadow(root, link=not boxed) as sh:
                 progress("Chạy thử bản nháp trên bản sao dự án (file của bạn chưa bị sửa)…")
                 sh.apply(changes)
                 env = sh.env(_clean_env())
-                results = run_checks(sh.root, plan, settings.command_timeout, budget, settings.python_path,
-                                     changed=changed, env=env)
+                results = run_checks(sh.root, plan, settings.command_timeout, budget, python, changed=changed, env=env)
                 for stale in (stale_references(sh.root, changes), stale_references_any(sh.root, changes)):
                     if stale:
                         results.append(stale)
@@ -856,31 +882,34 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                 if any(not p["ok"] for p in pages) and not (state.get("diagnosis") or {}).get("found"):
                     pages = page_check.without_old_errors(pages, root)      # broken before this patch: not its fault
                 results += pages
-                return [{**r, "output": sh.clean_output(r.get("output") or "")} for r in results]
+                return [{**r, "output": sh.clean_output(r.get("output") or "")} for r in results], draft.why
         except ShadowError as exc:
             progress(f"Bỏ qua chạy thử bản nháp: {exc}")
-            return None
+            return None, str(exc) if gate.on() else ""
 
     def approval(state: CodeState) -> dict:
         settings = _settings(state)
         if settings.approval_mode == "auto":
-            return {"approved": True, "auto_applied": False}
-        if state.get("plan_index", -1) >= 0 and (state.get("plan") or {}).get("auto"):
+            return {"approved": True, "auto_applied": False, "unseen": True}
+        by_plan = state.get("plan_index", -1) >= 0 and (state.get("plan") or {}).get("auto")
+        if by_plan and not state.get("not_tried"):
             progress(f"Áp dụng bước {state['plan_index'] + 1} trên nhánh {state['plan'].get('branch')}…")
             scope = [*state.get("approved_scope", []), *[c["path"] for c in state.get("changes") or []]]
-            return {"approved": True, "auto_applied": False, "approved_scope": list(dict.fromkeys(scope))}
+            return {"approved": True, "auto_applied": False, "unseen": True, "approved_scope": list(dict.fromkeys(scope))}
         blocker = auto_repair_blocker(state, settings)
         if not blocker:            # deterministic (no LLM): replaying this node on resume decides the same
             progress("Tự áp dụng bản sửa lỗi (chỉ trong các file bạn đã duyệt)…")
-            return {"approved": True, "auto_applied": True}
+            return {"approved": True, "auto_applied": True, "unseen": True}
         page = render_approval_prompt(state)
-        if state.get("repair_attempts") and state.get("approved_scope") and settings.auto_repair:
+        if by_plan:
+            page = "(Bước này của kế hoạch cần bạn duyệt vì chưa chạy thử được trong sandbox.)\n" + page
+        elif state.get("repair_attempts") and state.get("approved_scope") and settings.auto_repair:
             page = f"(Lần sửa lỗi này cần bạn duyệt: {blocker}.)\n" + page
         for _ in range(MAX_DIFF_VIEWS + 1):
             verdict, number = parse_approval(interrupt(page))
             if verdict == "yes":
                 scope = [*state.get("approved_scope", []), *[c["path"] for c in state.get("changes") or []]]
-                return {"approved": True, "auto_applied": False, "approved_scope": list(dict.fromkeys(scope))}
+                return {"approved": True, "auto_applied": False, "unseen": False, "approved_scope": list(dict.fromkeys(scope))}
             if verdict == "diff":
                 page = render_diff_page(state, number)
                 continue
@@ -976,7 +1005,9 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                 "added": sum(i["added"] for i in result.applied), "removed": sum(i["removed"] for i in result.applied),
                 "diff": state.get("diff_text", "")}]
         dry = state.get("dry_run") or {}
-        if settings.auto_run_tests and dry.get("ok") and dry.get("hash") == changes_hash(state.get("changes") or []):
+        hidden = gate.draft(root) if state.get("unseen") else nullcontext()      # you have not seen it: sandbox only
+        if settings.auto_run_tests and dry.get("ok") and not state.get("not_tried") \
+                and dry.get("hash") == changes_hash(state.get("changes") or []):
             # the very patch that passed in the copy of the project: its results stand, nothing is run twice
             update["check_results"] = [{**c, "note": c.get("note") or "đã chạy trên bản nháp trước khi duyệt"}
                                        for c in dry.get("checks") or []]
@@ -986,15 +1017,16 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         elif settings.auto_run_tests:
             changed = [i["path"] for i in result.applied]
             plan = state.get("checks_plan") or plan_checks(root, changed, settings.python_path)
-            checks = run_checks(root, plan, settings.command_timeout, budget, settings.python_path, changed=changed)
-            if any(not c["ok"] for c in checks) and settings.auto_repair:
-                checks = fix_lint(state, settings, root, budget, update, plan, checks, changed, backups, note)
-            for stale in (stale_references(root, state.get("changes") or []),
-                          stale_references_any(root, state.get("changes") or [])):
-                if stale:
-                    checks = [*checks, stale]
-            checks = [*checks, *recheck_diagnosis(state, settings, root, budget),
-                      *page_check.run(root, page_check.pages_for(root, changed))]
+            with hidden:
+                checks = run_checks(root, plan, settings.command_timeout, budget, settings.python_path, changed=changed)
+                if any(not c["ok"] for c in checks) and settings.auto_repair:
+                    checks = fix_lint(state, settings, root, budget, update, plan, checks, changed, backups, note)
+                for stale in (stale_references(root, state.get("changes") or []),
+                              stale_references_any(root, state.get("changes") or [])):
+                    if stale:
+                        checks = [*checks, stale]
+                checks = [*checks, *recheck_diagnosis(state, settings, root, budget),
+                          *page_check.run(root, page_check.pages_for(root, changed))]
             update["check_results"] = checks
             update["tool_calls"] = budget.used
             failed = [c for c in checks if not c["ok"]]
@@ -1033,18 +1065,20 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
             label = "kiểm tra lại: " + display_command(argv)
             progress(f"Chạy {label}")
             code, output = diagnose._run(argv, root, max(settings.command_timeout, 60), env)
-            results.append({"cmd": label, "ok": code == 0, "skipped": False, "output": output[-3000:]})
+            results.append({"cmd": label, "ok": code in (0, gate.NOT_RUN), "skipped": code == gate.NOT_RUN,
+                            "output": output[-3000:]})
         if diag.get("repro") and budget.try_spend():
             progress("Chạy lại script tái hiện lỗi…")
             code, output = repro.run_script(root, diag["repro"], env)
-            results.append({"cmd": "script tái hiện lỗi (phải chạy qua sau khi sửa)", "ok": code == 0, "skipped": False,
-                            "output": output[-3000:]})
+            results.append({"cmd": "script tái hiện lỗi (phải chạy qua sau khi sửa)", "ok": code in (0, gate.NOT_RUN),
+                            "skipped": code == gate.NOT_RUN, "output": output[-3000:]})
         if diag.get("repro_test") and budget.try_spend():
             test = diag["repro_test"]
             progress(f"Chạy lại test tái hiện lỗi ({test['command']})…")
             code, output = repro.run_test(root, test, settings.command_timeout, shadow)
             results.append({"cmd": f"test tái hiện lỗi `{test['command']}` (phải chạy qua sau khi sửa)",
-                            "ok": repro.judge_test(code, output) == "passed", "skipped": False, "output": output[-3000:]})
+                            "ok": code == gate.NOT_RUN or repro.judge_test(code, output) == "passed",
+                            "skipped": code == gate.NOT_RUN, "output": output[-3000:]})
         if diag.get("smoke") and budget.try_spend():
             probe = probe_entry(root, min(settings.command_timeout, 20), settings.python_path)
             if probe:
@@ -1111,7 +1145,9 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                                 "output": "Bỏ qua: đạt giới hạn tool calls.", "seconds": 0.0, "kind": command.kind})
                 break
             progress(f"Chạy: {command.text}")
-            result = run_command(command, root, settings.command_timeout, settings.python_path)
+            # an ASK command was allowed by you; the others start code you may not have seen yet
+            with gate.draft(root) if state.get("unseen") and command.tier == AUTO else nullcontext():
+                result = run_command(command, root, settings.command_timeout, settings.python_path)
             if command.kind in {"venv", "install", "npm"} and (not result["ok"] or result.get("skipped")):
                 not_installed = True
             if (not result["ok"] and not_installed and command.kind == "smoke"

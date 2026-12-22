@@ -16,6 +16,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+from .guard import needs_pin
 from .memory.store import data_dir
 from .privacy import is_secret_path
 from .schedules import fold
@@ -155,6 +156,7 @@ def _send(path: Path, ctx) -> str:
     return Reply(f"📎 {_line(path)}", files=[path])
 
 
+@needs_pin("find")
 def find_command(arg: str, ctx, where=None, send: bool = False) -> str:
     """``/find <tên>`` lists; a button (``/find gui <số> <mã>``) or ``send`` with one clear match sends."""
     from .quick import Reply

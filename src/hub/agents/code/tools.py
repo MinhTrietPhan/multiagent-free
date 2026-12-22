@@ -24,6 +24,7 @@ from ..context.tools.pyparse import analyze
 from .explore import focus_terms, is_test_path, related_files, slice_python, slice_text
 from .symbols import top_symbols_any
 from .security import PathDenied, check_read, check_write, is_allowed_command, is_private_path, normalize_rel
+from . import gate
 from .checks import display as display_check, is_allowed_check, language_checks, unrelated_failure
 
 MAX_FILE_BYTES = 400_000
@@ -1146,16 +1147,18 @@ def run_checks(root: Path, commands: list[list[str]], timeout: int, budget: Tool
             break
         progress(f"Chạy kiểm tra: {label}")
         try:
-            done = subprocess.run(argv, cwd=root, capture_output=True, text=True, timeout=timeout,
-                                  env=env or _clean_env(), encoding="utf-8", errors="replace")
-        except subprocess.TimeoutExpired:
-            results.append({"cmd": label, "ok": False, "skipped": False, "output": f"Quá thời gian {timeout}s."})
-            continue
+            done = gate.execute(argv, root, timeout, env or _clean_env())
         except OSError as exc:
             results.append({"cmd": label, "ok": False, "skipped": False, "output": f"Không chạy được: {exc}"})
             continue
-        output = ((done.stdout or "") + (done.stderr or "")).strip()
-        output = output[-4000:]
+        if done.not_run:
+            results.append({"cmd": label, "ok": True, "skipped": True, "output": f"Chưa chạy: {done.output}",
+                            "note": f"chưa chạy: {done.output}"})
+            continue
+        if done.returncode is None:
+            results.append({"cmd": label, "ok": False, "skipped": False, "output": f"Quá thời gian {timeout}s."})
+            continue
+        output = done.output[-4000:]
         if re.search(r"No module named '?(pytest|ruff)", output):
             results.append({"cmd": label, "ok": True, "skipped": True, "output": "Bỏ qua: công cụ chưa được cài trong môi trường project."})
         elif (done.returncode != 0 and (m := re.search(r"No module named '([\w.]+)'", output))

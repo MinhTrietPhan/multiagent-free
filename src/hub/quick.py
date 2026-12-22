@@ -82,6 +82,8 @@ COMMANDS: list[Quick] = [
     Quick("new", "", "Phiên mới trong dự án đang làm", "projects:new_command", private=True),
     Quick("sessions", "[số]", "Các phiên cũ của dự án đang làm, mở lại để làm tiếp", "projects:sessions_command", private=True),
     Quick("stop", "", "Dừng việc đang chạy", "quick:stop_command"),
+    Quick("lock", "", "Khoá bot Telegram ngay, dừng việc đang chạy", "guard:lock_command"),
+    Quick("pin", "", "Nhập mã PIN; đặt mã, mở khoá bot: gõ trên máy tính", "guard:pin_command", private=True),
     Quick("remind", "<khi nào> <việc> | xoá <id>", "Nhắc việc: 30 phút nữa cho bé uống sữa", "reminders:remind_command"),
     Quick("timer", "<khi nào> <tắt video | tắt máy | khoá máy…>", "Hẹn giờ tắt video, tắt máy, khoá máy",
           "reminders:timer_command"),

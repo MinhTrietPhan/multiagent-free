@@ -192,9 +192,16 @@ def _command_for(root: Path, command: str, settings):
     return cmd
 
 
+def _only_known_code() -> None:
+    from . import gate
+    if gate.drafting():
+        raise ValueError("code vừa sửa chưa được người dùng xem nên chỉ chạy trong sandbox, trace không dùng được ở đó: dùng run_tests hoặc run")
+
+
 def trace_python(root: Path, rel: str, line: int, exprs: list[str], command: str, settings) -> str:
     from .commands import _env, argv_for, run_process
 
+    _only_known_code()
     cmd = _command_for(root, command, settings)
     argv, why = argv_for(cmd, root, settings.python_path)
     if argv is None:
@@ -264,6 +271,7 @@ def trace_other(root: Path, rel: str, line: int, lang: str, exprs: list[str], co
     from .commands import _env, argv_for, run_process
     from .shadow import Shadow, ShadowError
 
+    _only_known_code()
     if not exprs:
         raise ValueError("trace ngoài Python cần biểu thức cần in trong pattern, vd `score, player.x`")
     bad = [e for e in exprs if not _OTHER_EXPR.match(e)]

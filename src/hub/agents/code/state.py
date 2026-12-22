@@ -41,6 +41,8 @@ class CodeState(TypedDict, total=False):
     failure_counts: list[int]  # number of failing checks after each attempt: shrinking = progress (extra budget)
     budget_bonus: int       # extra repair attempts granted because the repairs were making progress
     dry_run: dict           # checks run on the DRAFT patch in a copy of the project, before approval
+    not_tried: str          # why some of the draft's code was not run ("" = tried): no sandbox (gate.py). Then you are asked
+    unseen: bool            # the patch applied last was not shown to you (auto repair, plan step): it stays in the sandbox
     review_notes: list[str] # second model's remarks on a large patch (optional, 1 request)
     model_key: str
     proposal_model: str          # model that wrote the proposal (lite models get stricter checks)

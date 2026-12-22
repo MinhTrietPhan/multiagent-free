@@ -22,6 +22,7 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
 
+from .guard import needs_pin
 from .memory.store import data_dir
 from .schedules import _FileLock, fold
 
@@ -237,6 +238,7 @@ def _ask_restore(path: Path) -> str:
                            ("Thôi", "/backup xem")]])
 
 
+@needs_pin("backup")
 def backup_command(arg: str, _ctx, now: datetime | None = None) -> str:
     from .quick import Reply
     folded, where = fold(" ".join((arg or "").split())), folder()

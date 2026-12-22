@@ -14,6 +14,7 @@ import re
 import unicodedata
 from pathlib import Path
 
+from .guard import Ask, blocks, needs_pin
 from .memory.store import data_dir
 from .schedules import fold
 
@@ -171,6 +172,7 @@ def _open_last() -> str:
     return f"🌐 Đã mở `{path.name}`."
 
 
+@needs_pin("save")
 def save_command(arg: str, ctx):
     """/save [nơi] [tên file] · /save mở"""
     from .projects import bound_root
@@ -185,5 +187,7 @@ def natural(text: str, ctx):
     history = _history(ctx)
     if last_code(history) is None:
         return None                     # nothing to save: maybe a request to write a new file, the agents take it
+    if blocks(ctx):
+        return Ask(text)
     from .projects import bound_root
     return save(text, history, bound_root())

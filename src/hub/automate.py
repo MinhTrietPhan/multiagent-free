@@ -25,6 +25,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from . import cancel
+from .guard import needs_pin
 from .memory.store import data_dir
 from .progress import report as progress
 from .schedules import fold
@@ -215,6 +216,7 @@ def _keep(item: dict) -> str:
     return token
 
 
+@needs_pin("auto")
 def auto_command(arg: str, ctx, llm=None, call=None) -> str:
     from .quick import Reply
     arg = arg.strip()
@@ -296,6 +298,7 @@ def _draft(ctx, name: str, llm=None) -> str:
                  buttons=[[("💾 Lưu skill", f"/skill giữ {token}")]])
 
 
+@needs_pin("skill")
 def skill_command(arg: str, ctx, llm=None, call=None) -> str:
     from .quick import Reply
     from .skills import SkillRegistry

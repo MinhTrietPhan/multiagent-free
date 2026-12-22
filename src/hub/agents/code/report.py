@@ -98,7 +98,10 @@ def render_approval_prompt(state: dict) -> str:
     elif notes:
         head += ["", "✓ Model thứ hai đã đọc lại patch: không thấy lỗi."]
     dry = state.get("dry_run") or {}
-    if dry.get("ok"):
+    if why := state.get("not_tried"):
+        head += ["", f"⚠ Code này CHƯA được chạy thử ({why}). Trả lời y = áp dụng rồi chạy nó NGAY TRÊN MÁY của bạn: "
+                     "đọc kỹ diff trước."]
+    elif dry.get("ok"):
         passed = [c["cmd"] for c in dry.get("checks") or [] if not c.get("skipped")]
         head += ["", "✓ Đã chạy thử bản nháp trên một bản sao dự án (file của bạn chưa bị sửa): "
                  + (_clip(", ".join(passed), 300) or "không có kiểm tra nào chạy") + " — đều qua."]

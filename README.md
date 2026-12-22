@@ -512,6 +512,25 @@ hub-telegram
 
 `HUB_TELEGRAM_ALLOWED_USER_ID` là bắt buộc: thiếu thì bot không chạy, và mọi tài khoản khác đều bị từ chối. Chạy kiểu này thì giữ terminal mở, dừng bằng `Ctrl+C`.
 
+### Mã PIN và khoá bot
+
+Ai cầm được điện thoại (hoặc tài khoản Telegram) của bạn thì cũng ra lệnh được cho máy tính. Đặt mã PIN để việc quan
+trọng phải nhập mã ([guard.py](src/hub/guard.py)):
+
+```powershell
+hub pin set        # hoặc gõ /pin set trong cửa sổ Agent Hub; 4-12 chữ số
+```
+
+- **Hỏi mã:** agent `/code`, `/run`, `/git`, `/web`, `/pc` (kể cả khi bạn nói tự nhiên, và khi trả lời `y` cho một patch đang chờ),
+  `/screen`, `/look`, `/mail`, `/find`, `/save`, `/docs`, `/backup`, `/auto`, `/skill`, `/video`, `/undo`, `/allow`, `/schedule`,
+  gửi góp ý lên GitHub. **Không hỏi:** trò chuyện, research, YouTube, nhắc việc, thời tiết, ghi chú… và mọi thứ gõ ngay trên máy tính.
+- Nhập bằng bàn phím nút trong Telegram, nên mã không nằm trong lịch sử chat. Đúng mã thì yêu cầu vừa rồi tự chạy tiếp, và
+  dùng được 8 giờ (`HUB_PIN_HOURS`). Lỡ gõ `/pin 4821` vào chat thì bot xoá tin nhắn đó.
+- Sai 5 lần liên tiếp thì bot tự khoá, chỉ mở lại được trên máy tính: `/pin unlock` (hoặc `hub pin unlock`).
+- **`/lock`** (hoặc nhắn "khoá bot"): dừng việc đang chạy và khoá bot ngay. Bot không trả lời gì ngoài bàn phím PIN; lịch chạy và lời
+  nhắc đợi tới khi mở khoá. Chưa đặt PIN thì chỉ mở lại được trên máy tính.
+- Chỉ lưu mã băm trong `<HUB_DATA_DIR>/guard.json`; file này không nằm trong bản sao lưu. Quên mã: đặt mã mới trên máy tính.
+
 ### Chạy nền, tự bật khi mở máy
 
 Không muốn giữ terminal? Cho bot chạy nền ([service.py](src/hub/interfaces/telegram/service.py)). Bot chạy ẩn, không
@@ -757,8 +776,22 @@ Mặc định lệnh chạy thẳng trên máy như trên. Máy có Docker thì 
 trong container dùng xong bỏ:
 
 ```dotenv
-HUB_SANDBOX=docker   # off (mặc định) | docker | auto (Docker khi có, không thì chạy trên máy, không báo)
+HUB_SANDBOX=docker   # off (mặc định) | docker | auto (Docker khi có, không thì chạy trên máy, không báo) | host
 ```
+
+**Code AI viết mà bạn chưa duyệt** (bản nháp chạy thử, script tái hiện lỗi, bản tự sửa không hỏi lại, các bước của
+`/code plan`) đi qua một cửa riêng, [gate.py](src/hub/agents/code/gate.py):
+
+- Chỉ chạy trong container, trên **một bản sao tạm** của dự án: không có mạng, không thấy file nào khác của máy. Container không
+  bao giờ được ghi vào `.git` (một hook ở đó sẽ chạy trên máy ở lần commit sau).
+- Không có container (`off`, chưa cài Docker, Docker mở không lên) thì code đó **không được chạy**. Trang duyệt ghi
+  `⚠ Code này CHƯA được chạy thử`; bạn trả lời `y` thì nó mới được áp dụng và chạy trên máy. Bản tự sửa và bước của kế
+  hoạch mà chưa chạy thử được thì cũng hỏi bạn. Kiểm tra chỉ đọc code (`compileall`, `ruff`, `node --check`) vẫn chạy.
+- Thư viện: lần đầu, hub cài vào volume của dự án đúng những thư viện mà dự án dùng **và** máy bạn đang có (cùng phiên bản), hoặc
+  `npm ci` theo `package-lock.json`. Lần sau chỉ mất 1–2 giây. Go, Rust, C#… chưa chạy thử được trong sandbox nên hỏi bạn trước.
+- `HUB_SANDBOX=host`: bỏ cửa này, code chưa duyệt chạy thẳng trên máy như bản cũ. Không nên dùng.
+
+**Các lệnh còn lại** (bạn đã duyệt, hoặc tự gõ bằng `/run`):
 
 - **Docker Desktop đang đóng:** với `docker`, hub tự mở nó rồi chờ (tối đa 2 phút) trước khi chạy lệnh đầu tiên; hub không
   tự đóng Docker. Tắt: `HUB_SANDBOX_START=0`. Chế độ `auto` không tự mở.
@@ -913,6 +946,7 @@ Số lần gọi thường gặp:
     dự án và `assert` hành vi đúng. Python chạy nó: fail ở assertion nghĩa là đã tái hiện được lỗi; phần tái hiện đi kèm khi
     đề xuất sửa và **phải chạy qua sau khi sửa** (nằm trong các kiểm tra chạy lại). Chạy qua hoặc hỏng thì model được báo
     là chưa tái hiện được. Muốn giữ làm test hồi quy, model thêm nó vào patch (bạn duyệt như mọi file khác).
+    - Chỉ chạy khi có [sandbox Docker](#chạy-lệnh-trong-docker-tuỳ-chọn), vì đây là code bạn chưa đọc; không có thì bỏ qua bước này.
     - Python: một script trong thư mục dữ liệu của hub, không ghi vào dự án.
     - JS/TS, Go, Rust: một file test theo framework của dự án (vitest, jest, `node --test`, `go test`, `cargo test`), chạy
       trong **bản sao tạm** của dự án nên file của bạn không bị đụng.
@@ -953,7 +987,8 @@ khi sửa và khi tìm lỗi, như game/server Python ([commands.py](src/hub/age
 
 - **Chạy thử bản nháp trước khi hỏi bạn** ([shadow.py](src/hub/agents/code/shadow.py)): patch được áp dụng vào một **bản sao
   tạm** của dự án (trong thư mục dữ liệu của hub; `node_modules`/`.venv` được liên kết, không chép) và chạy đủ các kiểm tra
-  như sau khi áp dụng thật: test, kiểm tra tĩnh, script/test tái hiện lỗi, chạy thử chương trình. Bản nháp lỗi thì agent
+  như sau khi áp dụng thật: test, kiểm tra tĩnh, script/test tái hiện lỗi, chạy thử chương trình. Bản nháp chỉ chạy trong
+  [sandbox Docker](#chạy-lệnh-trong-docker-tuỳ-chọn); không có sandbox thì trang duyệt ghi rõ là chưa chạy thử. Bản nháp lỗi thì agent
   tự sửa trước (file của bạn chưa bị đụng); bạn chỉ được hỏi duyệt bản đã chạy qua, và trang duyệt ghi rõ điều đó. Áp dụng
   đúng bản nháp đó thì kết quả kiểm tra được dùng lại, không chạy lần hai. Dự án quá lớn để chép (> 6000 file / 150 MB):
   bỏ qua bước này. Tắt: `/code config verify_draft false`.
@@ -994,6 +1029,7 @@ src/hub/agents/code/
 ├── followup.py    # câu nối tiếp: hội thoại trước, diff lần sửa gần nhất, nhận ra lời than phiền
 ├── repro.py       # tái hiện lỗi logic bằng script/test trước khi sửa
 ├── shadow.py      # bản sao tạm của dự án: chạy thử bản nháp, log tạm, test tái hiện
+├── gate.py        # cửa duy nhất cho code chưa duyệt: chạy trong Docker hoặc không chạy
 ├── trace.py       # công cụ trace: giá trị biến tại một dòng
 ├── symbols.py     # công cụ refs, tên bị xoá vẫn được dùng (nhiều ngôn ngữ)
 ├── webcheck.py    # công cụ browse cho web app của dự án

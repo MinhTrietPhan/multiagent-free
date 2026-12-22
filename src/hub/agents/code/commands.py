@@ -607,10 +607,11 @@ def run_command(command: Command, root: Path, default_timeout: int, python: str 
     result = {"cmd": command.text, "ok": False, "skipped": False, "output": "", "seconds": 0.0, "kind": command.kind}
     if command.tier == DENY:
         return {**result, "skipped": True, "ok": True, "output": f"Bị chặn: {command.reason}"}
-    argv, why = argv_for(command, root, python)
+    from . import gate, sandbox
+    unapproved = gate.drafting() if command.kind != "git" else None      # code nobody approved: in the container or not
+    argv, why = argv_for(command, unapproved.project if unapproved else root, python)
     env = _env(command.kind)
-    from . import sandbox
-    boxed, sandbox_note = sandbox.plan(command, Path(root), env)
+    boxed, sandbox_note = (None, "") if unapproved else sandbox.plan(command, Path(root), env)
     # HUB_SANDBOX: the same command in a throw-away container. What this machine lacks (a .venv, npm) does not
     # matter there; the allowlist still does.
     if boxed is not None and (argv is not None or "allowlist" not in why):
@@ -623,7 +624,13 @@ def run_command(command: Command, root: Path, default_timeout: int, python: str 
     timeout = command.timeout or default_timeout
     code: int | None = None
     try:
-        code, output, seconds = run_process(argv, Path(root), timeout, env)
+        if unapproved:
+            done = gate.execute(argv, Path(root), timeout, env)
+            if done.not_run:
+                return {**result, "skipped": True, "ok": True, "output": f"Chưa chạy: {done.output}"}
+            code, output, seconds = done.returncode, done.output, done.seconds
+        else:
+            code, output, seconds = run_process(argv, Path(root), timeout, env)
     except OSError as exc:
         return {**result, "output": f"Không chạy được: {exc}"}
     finally:

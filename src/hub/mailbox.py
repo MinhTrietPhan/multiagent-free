@@ -23,6 +23,7 @@ from email.header import decode_header, make_header
 from email.utils import parseaddr, parsedate_to_datetime
 from html import unescape
 
+from .guard import needs_pin
 from .memory.store import data_dir
 from .schedules import fold
 
@@ -212,6 +213,7 @@ def _summarise(box, uids: list[bytes], ask=None) -> str:
     return f"📬 **Tóm tắt {min(len(uids), MAX_LIST)} thư chưa đọc**\n{text}"
 
 
+@needs_pin("mail")
 def mail_command(arg: str, _ctx, now: datetime | None = None, connect=None, ask=None) -> str:
     arg = " ".join((arg or "").split())
     head, _, rest = arg.partition(" ")

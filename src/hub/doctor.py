@@ -191,7 +191,11 @@ def check_telegram() -> list[tuple[str, str]]:
         return [(FAIL, "Telegram: có token nhưng thiếu HUB_TELEGRAM_ALLOWED_USER_ID — bot sẽ không khởi động")]
     if not raw.lstrip("-").isdigit():
         return [(FAIL, "Telegram: HUB_TELEGRAM_ALLOWED_USER_ID phải là số")]
-    return [(OK, "Telegram: token và user được phép đã đặt")]
+    from . import guard
+    return [(OK, "Telegram: token và user được phép đã đặt"),
+            (OK, guard.status()) if guard.has_pin() and not guard.locked() else
+            (WARN, guard.status() if guard.locked() else
+             "Telegram: chưa có mã PIN, ai cầm điện thoại của bạn cũng ra lệnh được cho máy: gõ /pin set trong cửa sổ Agent Hub")]
 
 
 def check_ping() -> list[tuple[str, str]]:

@@ -19,12 +19,13 @@ from __future__ import annotations
 
 import hashlib
 import re
-import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import BaseModel, Field
+
+from . import gate
 
 HEADER = ("import os, sys\nos.environ.setdefault('SDL_VIDEODRIVER', 'dummy')\nos.environ.setdefault('SDL_AUDIODRIVER', "
           "'dummy')\nos.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')\nsys.path.insert(0, os.getcwd())\n"
@@ -158,16 +159,16 @@ def argv_for(root: Path, path: Path, python: str = "") -> list[str]:
 
 
 def run_script(root: Path, argv: list[str], env: dict | None = None) -> tuple[int | None, str]:
+    """The model wrote this script and nobody has read it: always through the gate."""
     from .commands import _env
     try:
-        done = subprocess.run(argv, cwd=Path(root), capture_output=True, text=True, timeout=TIMEOUT,
-                              env={**_env("smoke"), **(env or {})},
-                              encoding="utf-8", errors="replace")
-    except subprocess.TimeoutExpired:
-        return None, f"Quá thời gian {TIMEOUT}s (script chạy vòng lặp chính hoặc chờ nhập?)."
+        with gate.draft(root):
+            done = gate.execute(argv, Path(root), TIMEOUT, {**_env("smoke"), **(env or {})})
     except OSError as exc:
         return -1, f"Không chạy được: {exc}"
-    return done.returncode, ((done.stdout or "") + (done.stderr or "")).strip()[-2500:]
+    if done.returncode is None:
+        return None, f"Quá thời gian {TIMEOUT}s (script chạy vòng lặp chính hoặc chờ nhập?)."
+    return done.returncode, done.output[-2500:]
 
 
 def judge(code: int | None, output: str) -> str:
@@ -207,16 +208,23 @@ def run_test(root: Path, test: dict, timeout: int, shadow=None) -> tuple[int | N
     """Write the test into a throw-away copy of the project (or the given one) and run its command there."""
     from .commands import AUTO, _env, argv_for as command_argv, classify_command, run_process
     from .shadow import Shadow, ShadowError
-    cmd = classify_command(test["command"], root)
+    project = shadow.source if shadow is not None else Path(root)
+    cmd = classify_command(test["command"], project)
     if cmd.tier != AUTO:
         return -1, f"lệnh `{test['command']}` không tự chạy được ({cmd.reason or 'cần hỏi người dùng'})"
 
     def run_in(sh) -> tuple[int | None, str]:
         sh.write(test["path"], test["content"])
-        argv, why = command_argv(cmd, sh.root)
+        argv, why = command_argv(cmd, sh.root if sh.link else project)
         if argv is None:
             return -1, f"không chạy được: {why}"
-        code, output, _ = run_process(argv, sh.root, max(timeout, 60), sh.env(_env(cmd.kind)))
+        env = sh.env(_env(cmd.kind))
+        with gate.draft(project):
+            if gate.drafting():
+                done = gate.boxed_process(argv, sh.root, max(timeout, 60), env)
+                code, output = done.returncode, done.output
+            else:
+                code, output, _ = run_process(argv, sh.root, max(timeout, 60), env)
         return code, sh.clean_output(output)[-2500:]
 
     try:
@@ -228,7 +236,7 @@ def run_test(root: Path, test: dict, timeout: int, shadow=None) -> tuple[int | N
                     shadow.path(test["path"]).unlink()
                 except OSError:
                     pass
-        with Shadow(root) as sh:
+        with Shadow(root, link=not gate.on()) as sh:
             return run_in(sh)
     except ShadowError as exc:
         return -1, str(exc)

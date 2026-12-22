@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 from langgraph.types import Command
 
 from ...graph import build_hub
@@ -27,9 +27,9 @@ from ...model_router import TRACKER
 from ...registry import AGENTS
 from ...tools.builtin import register_builtin_tools
 from ...tools.mcp import has_mcp_servers, load_mcp_tools
-from ... import act, background, cancel, projects, quick
+from ... import act, background, cancel, guard, projects, quick
 from ...checkpoint import compact_thread, delete_thread, drop_pending, has_state, pending_interrupt
-from ...questions import cancel_answer, classify, looks_like_answer
+from ...questions import _SHORT_NO, FOLDER, TOOL, cancel_answer, classify, looks_like_answer
 from ...memory.store import recall_report
 from ...progress import listening
 from ...agents.code.undo import undo_command
@@ -305,6 +305,8 @@ class TelegramHub:
             except Exception as exc:
                 LOGGER.exception("Agent Hub Telegram command failed")
                 return f"Agent Hub gặp lỗi: {type(exc).__name__}: {exc}"
+            if isinstance(reply, guard.Ask):         # nothing was done yet
+                return reply
             if history:
                 thread_id = self.sessions.get_thread(self._chat_key(user_id, chat_id))
                 self.store.save_turn(thread_id, history[0], reply, history[1])
@@ -350,6 +352,23 @@ class TelegramHub:
                     break
             drop_pending(self.app, config)
         self._pending_questions.pop(thread_id, None)
+
+    def _answer_needs_pin(self, config: dict, answer: str) -> bool:
+        """The waiting question is about something the PIN protects (a patch, a command, a folder), and this is not a no."""
+        if answer.strip().casefold() in _SHORT_NO:
+            return False
+        values = self.app.get_state(config).values
+        return (values.get("handoff") or values.get("next")) in guard.AGENTS \
+            or classify(pending_interrupt(self.app, config) or "") in {FOLDER, TOOL}
+
+    def _forget_last(self, config: dict, messages: list) -> None:
+        """Take the refused request and "enter the PIN" out of the conversation: the request comes again right after it."""
+        try:
+            asked = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=len(messages))
+            gone = [RemoveMessage(id=m.id) for m in messages[asked:] if getattr(m, "id", None)]
+            self.app.update_state(config, {"messages": gone}, as_node="pin")
+        except Exception:
+            LOGGER.warning("Could not tidy the conversation after a PIN request", exc_info=True)
 
     def _still_asked(self, user_id: int, chat_id: int, before: str, reply: str) -> str:
         """After moving to another session whose agent was waiting for an answer: show its question again."""
@@ -407,6 +426,8 @@ class TelegramHub:
                 # starts a new request instead (the waiting one is dropped by the new run).
                 waiting = allow_resume and forced is None and (
                     thread_id in self._pending_questions or pending_interrupt(self.app, config) is not None)
+                if waiting and guard.blocks(ctx) and self._answer_needs_pin(config, body):
+                    return guard.Ask(text, "🔐 Cần mã PIN trước khi trả lời câu hỏi này.")
                 if waiting:
                     original_question = self._pending_questions.get(thread_id) or f"(trả lời yêu cầu đang chờ) {body}"
                     result = self.app.invoke(Command(resume=body), config)
@@ -430,6 +451,9 @@ class TelegramHub:
                     return f"{prompt}\n\nTrả lời tin nhắn này để tiếp tục."
 
                 self._pending_questions.pop(thread_id, None)
+                if need := (result["messages"][-1].additional_kwargs or {}).get("hub_pin"):
+                    self._forget_last(config, result["messages"])
+                    return guard.Ask(f"/{need} {body}", str(result["messages"][-1].content))
                 made = act.unpack(result["messages"][-1])
                 reply = clean_agent_output(str(made))
                 if isinstance(made, quick.Reply):
@@ -441,6 +465,8 @@ class TelegramHub:
                 if session_key is None:          # not for /schedule runs: nobody typed that message just now
                     self._offer_memory(key, original_question,
                                        result.get("active_project_root") or self.store.get_active_project(thread_id))
+                    if agent in guard.AGENTS and (tip := guard.hint()):
+                        reply = reply.with_text(f"{reply}{tip}") if isinstance(reply, quick.Reply) else reply + tip
                 return _with_cost(reply, projects.where_line(bound, result.get("active_project_root")))
             except cancel.Stopped:
                 self._pending_questions.pop(thread_id, None)
@@ -481,7 +507,7 @@ class TelegramHub:
                 return f"Không đọc được nội dung ảnh: {type(exc).__name__}: {exc}"
         request = with_image_text(body or "Xem nội dung ảnh đính kèm và xử lý.", images, description)
         reply = self.run_message(user_id, chat_id, f"/{forced} {request}", on_progress=on_progress, new_turn=False)
-        return f"{reply}\n\n{PRIVACY_NOTE}"
+        return reply if isinstance(reply, guard.Ask) else f"{reply}\n\n{PRIVACY_NOTE}"
 
     def run_voice(self, user_id: int, chat_id: int, path: Path, mime: str = "", on_progress=None,
                   transcriber=None) -> str:
@@ -680,10 +706,10 @@ def is_stop_word(text: str) -> bool:
 
 
 def is_hint_update(update) -> bool:
-    """Messages about the running turn, which must not wait behind it: /hint, /stop, a bare "dừng"."""
+    """Messages about the running turn, which must not wait behind it: /hint, /stop, /lock, a bare "dừng"."""
     message = getattr(update, "effective_message", None)
     text = (getattr(message, "text", None) or "").lstrip()
-    return text.casefold().startswith(("/hint", "/stop")) or is_stop_word(text)
+    return text.casefold().startswith(("/hint", "/stop", "/lock")) or is_stop_word(text) or guard.is_lock_word(text)
 
 
 def hint_first_processor():
@@ -804,12 +830,48 @@ def main() -> None:
     schedules = ScheduleStore(store.directory / "schedules.json")
     agent_names = sorted(hub.agent_names)
 
-    async def authorized(update: Update) -> bool:
+    pad = guard.Pad()
+
+    async def authorized(update: Update, pin: str = "") -> bool:
+        """The owner's account, and the bot is not locked. `pin`: what this is called when it needs the PIN first."""
         user = update.effective_user
         if user is None or user.id != allowed_user_id:
             LOGGER.warning("Rejected Telegram update from user_id=%s", getattr(user, "id", None))
             return False
+        if guard.locked():
+            if update.callback_query is None and update.effective_message is not None:
+                await ask_pin(update, guard.pin_command("", quick.Context("telegram")))
+            return False
+        if pin and guard.blocks(quick.Context("telegram")):
+            await ask_pin(update, guard.Ask(pin))
+            return False
         return True
+
+    async def ask_pin(update: Update, asked: str, then=None) -> None:
+        """The keypad; `then` runs after the right PIN (default: what `asked` says to run again)."""
+        user, chat = update.effective_user, update.effective_chat
+        if not isinstance(asked, guard.Ask):                  # locked and only the computer opens it, or no PIN
+            await _send_text(update.effective_message, asked)
+            return
+        text = asked.again
+        if then is None and text.startswith("/") and not quick.find(text) and parse_agent_message(text, hub.agent_names)[0] is None:
+            text = ""                                         # a command of this file (/undo): typed again by the user
+        if then is None and text:
+            async def then() -> None:
+                await answer_with_status(update, lambda progress: hub.run_message(user.id, chat.id, text, on_progress=progress))
+        again = "" if text or not asked.again else " Đúng mã rồi thì gửi lại lệnh này."
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=data) for label, data in row]
+                                       for row in pad.open(then)])
+        await update.effective_message.reply_text(f"{asked}{again}", reply_markup=markup)
+
+    async def pin_pressed(update: Update) -> None:
+        query = update.callback_query
+        press = await asyncio.to_thread(pad.press, query.data or "")
+        await query.answer(press.toast or None, show_alert=press.alert)
+        if press.text:
+            await query.edit_message_text(press.text)
+        if press.run is not None:
+            await press.run()
 
     async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None:
@@ -893,7 +955,7 @@ def main() -> None:
         await _send_text(update.effective_message, "```\n" + privacy_report() + "\n```")
 
     async def allow_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+        if not await authorized(update, pin="/allow") or update.effective_message is None:
             return
         from ...workspace import allow_command as allow_text
         await _send_text(update.effective_message, allow_text(" ".join(context.args or [])))
@@ -905,7 +967,7 @@ def main() -> None:
         await _send_text(update.effective_message, recall_report(store, query))
 
     async def schedule_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+        if not await authorized(update, pin="/schedule") or update.effective_message is None:
             return
         args = (update.effective_message.text or "").partition(" ")[2]      # keep ":" "|" and line breaks
         text = await asyncio.to_thread(schedule_reply, args, schedules, update.effective_chat.id,
@@ -916,17 +978,21 @@ def main() -> None:
         while True:
             await asyncio.sleep(30)
             try:
+                if guard.locked():                         # they run once the bot is unlocked
+                    continue
                 await run_due_schedules(hub, schedules, app.bot, allowed_user_id)
             except Exception:
                 LOGGER.exception("Scheduled run failed")
 
     async def background_loop(app) -> None:
         """Reminders, timers, watched pages…: not behind the turn lock, an agent at work must not delay them."""
+        held: list = []                                     # what came up while the bot was locked
         while True:
             await asyncio.sleep(background.TICK)
             try:
-                for event in await asyncio.to_thread(background.collect):
-                    await deliver_event(app.bot, event)
+                held += await asyncio.to_thread(background.collect)
+                while held and not guard.locked():
+                    await deliver_event(app.bot, held.pop(0))
             except Exception:
                 LOGGER.exception("Background delivery failed")
 
@@ -989,6 +1055,9 @@ def main() -> None:
 
     async def send_reply(update: Update, reply: str, markup=None) -> None:
         """Text, then screenshots/charts named in it and the files of a quick Reply."""
+        if isinstance(reply, guard.Ask):
+            await ask_pin(update, reply)
+            return
         buttons = getattr(reply, "buttons", None)
         if markup is None and buttons:
             markup = InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=f"q|{command}")
@@ -1027,8 +1096,12 @@ def main() -> None:
         query = update.callback_query
         if query is None:
             return
+        user = update.effective_user
+        if (query.data or "").startswith("p|") and user is not None and user.id == allowed_user_id:      # also when locked
+            await pin_pressed(update)
+            return
         if not await authorized(update):
-            await query.answer()
+            await query.answer("🔒 Bot đang khoá: /pin" if user is not None and user.id == allowed_user_id else None)
             return
         user, chat = update.effective_user, update.effective_chat
         if (query.data or "").startswith("m|"):                   # memory suggestion: Lưu / Bỏ qua
@@ -1072,9 +1145,15 @@ def main() -> None:
         await send_reply(update, reply, await waiting_markup(update, reply))
 
     async def quick_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        text = (update.effective_message.text or "") if update.effective_message is not None else ""
+        if re.match(r"/pin\S*\s", text) and update.effective_user is not None and update.effective_user.id == allowed_user_id:
+            try:
+                await update.effective_message.delete()       # somebody typed the PIN into the chat: do not leave it there
+            except Exception:
+                LOGGER.warning("Could not delete a message that may hold the PIN")
         if not await authorized(update) or update.effective_message is None:
             return
-        await run_quick_update(update, update.effective_message.text or "")
+        await run_quick_update(update, text)
 
     async def agent_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await authorized(update) or update.effective_message is None:
@@ -1092,11 +1171,14 @@ def main() -> None:
         if is_stop_word(text):
             await _send_text(update.effective_message, cancel.stop_reply())
             return
+        if guard.is_lock_word(text):
+            await _send_text(update.effective_message, guard.lock_command("", None))
+            return
         await answer_with_status(
             update, lambda progress: hub.run_message(user.id, chat.id, text, on_progress=progress))
 
     async def undo_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+        if not await authorized(update, pin="/undo") or update.effective_message is None:
             return
         user, chat = update.effective_user, update.effective_chat
         args = " ".join(context.args or [])
@@ -1120,7 +1202,8 @@ def main() -> None:
         await _send_text(update.effective_message, reply)
 
     async def review_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await authorized(update) or update.effective_message is None:
+        posts = len(context.args or []) > 2                    # /review pr 12 gửi: writes on GitHub
+        if not await authorized(update, pin="/review" if posts else "") or update.effective_message is None:
             return
         user, chat = update.effective_user, update.effective_chat
         args = " ".join(context.args or [])

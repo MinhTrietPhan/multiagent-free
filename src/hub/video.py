@@ -22,6 +22,7 @@ import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .guard import needs_pin
 from .memory.store import data_dir
 from .schedules import _FileLock, fold
 
@@ -149,6 +150,7 @@ def _minutes(job: dict) -> int:
     return int((datetime.now() - datetime.fromisoformat(job["started"])).total_seconds() // 60)
 
 
+@needs_pin("video")
 def video_command(arg: str, ctx, popen=subprocess.Popen) -> str:
     from .agents.code.commands import _kill_tree
     from .quick import Reply

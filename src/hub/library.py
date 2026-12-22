@@ -26,6 +26,7 @@ from pathlib import Path
 from . import cancel
 from .documents import DocumentError, _words, extract_text
 from .find_files import _SKIP, _walk, roots
+from .guard import needs_pin
 from .memory.store import data_dir
 from .privacy import is_secret_path
 from .progress import report
@@ -295,6 +296,7 @@ def _overview(folder: Path) -> str:
             + "\n\nHỏi: `/docs | câu hỏi` (1 request, các đoạn liên quan được gửi lên model sau khi che khoá, email, số điện thoại)")
 
 
+@needs_pin("docs")
 def docs_command(arg: str, _ctx, where=None, ask=None, today: date | None = None, room: int | None = None) -> str:
     from .quick import Reply
     arg = " ".join((arg or "").split())

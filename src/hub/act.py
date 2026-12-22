@@ -24,7 +24,7 @@ import re
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
-from . import quick
+from . import guard, quick
 from .schedules import fold
 
 MAX_PER_ROUND, MAX_ROUNDS = 5, 3
@@ -232,6 +232,11 @@ def run(commands: list[str], said: str, look: bool = False, ctx: quick.Context |
             reply = go(arg, ctx)
         except Exception as exc:
             out.append(Result(command, f"❌ `{command[:80]}` gặp lỗi: {type(exc).__name__}: {exc}", ok=False))
+            continue
+        if isinstance(reply, guard.Ask):                       # tapping runs the command again: then the keypad comes
+            fits = len(f"q|{command}".encode()) <= 64
+            out.append(Result(command, str(reply) + ("" if fits else " (gõ lại lệnh này để nhập mã)"), ran=False,
+                              buttons=[[("🔐 Nhập mã PIN", command)]] if fits else []))
             continue
         out.append(Result(command, str(reply), getattr(reply, "ok", True), True, [str(f) for f in getattr(reply, "files", [])],
                           getattr(reply, "buttons", [])))

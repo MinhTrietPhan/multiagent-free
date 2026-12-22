@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 
 from ...memory.store import data_dir
 from ..git import ops
+from . import gate
 
 MAX_STEPS = 8
 MAX_REVISIONS = 3
@@ -303,7 +304,8 @@ def render_page(plan: dict, revisions: int = 0) -> str:
     lines += ["", f"Ước tính: {low}–{high} request Gemini (mỗi bước 1, thêm 1–2 nếu phải sửa lỗi)."]
     if plan.get("auto"):
         lines.append(f"Làm trên nhánh mới `{plan['branch']}` (từ `{plan['base_branch']}`), mỗi bước xong là một commit. "
-                     "Sau khi bạn duyệt, các bước tự áp dụng (lệnh cài đặt/lệnh lạ vẫn hỏi).")
+                     "Sau khi bạn duyệt, các bước tự áp dụng (lệnh cài đặt/lệnh lạ vẫn hỏi)."
+                     + (" Mỗi bước được chạy thử trong sandbox trước; bước nào không chạy thử được thì hỏi bạn." if gate.on() else ""))
     if plan.get("git_note"):
         lines.append(plan["git_note"])
     if revisions:
