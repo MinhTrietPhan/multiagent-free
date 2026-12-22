@@ -14,6 +14,8 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 
+from .faults import swallowed
+
 LOGGER = logging.getLogger("agent_hub.background")
 TICK = 10                          # seconds between looks (reminders are to the minute, timers close to the second)
 _busy = threading.Lock()
@@ -101,6 +103,7 @@ def bot_running() -> bool:
         from .interfaces.telegram.service import status
         return bool(status().running)
     except Exception:
+        swallowed()
         return False
 
 

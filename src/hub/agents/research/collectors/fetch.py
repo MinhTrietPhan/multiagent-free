@@ -11,6 +11,8 @@ from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin, urlparse
 from urllib.request import getproxies
 
+from ....faults import swallowed
+
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
@@ -388,7 +390,7 @@ def extract_published(html: str) -> str | None:
         if normalized:
             return normalized
     except Exception:
-        pass
+        swallowed()
     return None
 
 
@@ -408,6 +410,7 @@ def extract_pdf_text(data: bytes, max_pages: int = MAX_PDF_PAGES) -> str:
             try:
                 pages.append(page.extract_text() or "")
             except Exception:
+                swallowed()
                 continue
     except Exception as exc:
         raise FetchError(f"PDF không đọc được: {type(exc).__name__}", category="unsupported_content") from exc
@@ -556,7 +559,7 @@ def fetch_page(url: str) -> tuple[str, str, str | None, list[dict[str, str]]]:
             if exc.category in {"access_denied", "rate_limited"}:
                 raise
         except Exception:
-            pass
+            swallowed()
     body, final_url, content_type, encoding = fetch_raw(url, accept_pdf=True)
     if _is_pdf(content_type, final_url) and body[:5] == b"%PDF-":
         return extract_pdf_text(body), final_url, None, []
@@ -579,6 +582,7 @@ def fetch_page(url: str) -> tuple[str, str, str | None, list[dict[str, str]]]:
             raise
         return text, final_url, published, links
     except Exception:
+        swallowed()
         return text, final_url, published, links
 
 
@@ -602,6 +606,7 @@ def fetch_article_meta(url: str) -> tuple[str, str, str | None]:
             raise
         return text, final_url, published
     except Exception:
+        swallowed()
         return text, final_url, published
 
 

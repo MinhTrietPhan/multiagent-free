@@ -17,6 +17,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from ...faults import swallowed
 
 from ...progress import report as progress
 from ...project_files import iter_project_files
@@ -190,6 +191,7 @@ def _listened(cdp, index: int) -> bool:
                 return True
         return False
     except Exception:
+        swallowed()
         return True
 
 
@@ -296,6 +298,7 @@ def _click_all(page, cdp, address: str, result: PageCheck, end: float) -> None:
             try:
                 handle.click(timeout=1500)
             except Exception:                              # something lies over it: a person could not press it either
+                swallowed()
                 if _covered(page, index):
                     result.add(f"nút «{names[index]}» bị phần tử khác che, không bấm được")
                 continue

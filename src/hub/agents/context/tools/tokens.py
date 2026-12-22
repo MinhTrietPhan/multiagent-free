@@ -1,4 +1,7 @@
 """Token counting: tiktoken if usable, else chars/4 estimate (tiktoken needs network on first use)."""
+
+from ....faults import swallowed
+
 _enc = None
 _tried = False
 
@@ -11,6 +14,7 @@ def count_tokens(text: str) -> int:
             import tiktoken
             _enc = tiktoken.get_encoding("cl100k_base")
         except Exception:
+            swallowed()
             _enc = None
     if _enc is not None:
         return len(_enc.encode(text, disallowed_special=()))

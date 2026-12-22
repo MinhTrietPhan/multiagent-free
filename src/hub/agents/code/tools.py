@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ... import cancel
+from ...faults import swallowed
 from ...project_files import iter_project_files
 from ...privacy import has_placeholder, redact_text
 from ...progress import report as progress
@@ -89,6 +90,7 @@ def _has_secrets(text: str) -> bool:
     try:
         return bool(sum(redact_text(text)[1].values()))
     except Exception:
+        swallowed()
         return True
 
 

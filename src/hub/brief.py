@@ -16,6 +16,7 @@ import re
 from datetime import datetime
 
 from . import cancel
+from .faults import swallowed
 from .memory.store import data_dir
 from .schedules import DAY_NAMES, fold
 
@@ -152,6 +153,7 @@ def _weather_there(text: str, folded: str, ctx, get) -> str | None:
         try:
             there = locate(place, get)
         except Exception:
+            swallowed()
             return None
         if there is None or fold(there["name"]) != place and place not in _SHORT:
             return None                                                  # no such town: the sentence is about something else
@@ -193,6 +195,7 @@ def news(topics: list[str], get=_get) -> list[tuple[str, list[dict]]]:
         try:
             return job[0], _parse_rss(get(job[1], job[2])), job[3]
         except Exception:
+            swallowed()
             return job[0], [], job[3]
     with cancel.Pool(len(jobs)) as pool:
         results = list(pool.map(read, jobs))
@@ -243,6 +246,7 @@ def build(now: datetime | None = None, ai: bool = False, get=_get, ask=None) -> 
         try:
             parts.append(f"**Thời tiết {saved['place']['name']}**\n" + "\n".join(f"- {x}" for x in weather(saved["place"], 2, get)))
         except Exception:
+            swallowed()
             parts.append("Thời tiết: chưa lấy được.")
     else:
         parts.append("(Chưa có thời tiết: đặt nơi ở bằng `/brief nơi Đà Nẵng`)")
@@ -257,6 +261,7 @@ def build(now: datetime | None = None, ai: bool = False, get=_get, ask=None) -> 
             try:
                 summary = _news_summary(groups, ask)
             except Exception:
+                swallowed()
                 summary = ""                       # out of quota: the headlines still go out
         parts.append("**Tin đáng chú ý**\n" + summary if summary else "\n".join(_news_lines(groups)))
     return "\n\n".join(parts)

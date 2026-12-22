@@ -23,6 +23,7 @@ from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
+from ...faults import swallowed
 from ...memory.store import data_dir
 from ...progress import report as progress
 from ...schedules import fold
@@ -156,7 +157,7 @@ def build_web_graph(llm_factory=None, opener=None, checkpointer=None):
                 url = browser.look()["url"]
                 picture = browser.screenshot() if shot else ""
             except Exception:                           # the answer matters more than its picture
-                pass
+                swallowed()
         drv.close_driver()
         if web.get("trace"):
             save_trace(web, done)

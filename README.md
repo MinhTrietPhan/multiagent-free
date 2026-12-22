@@ -138,7 +138,7 @@ Các bước sau đều chạy trong thư mục `agent-hub` này.
 ```powershell
 conda create -n agent-hub python=3.12 -y
 conda activate agent-hub
-pip install -e ".[research,telegram,docs,images,dev]"
+pip install -c constraints.txt -e ".[research,telegram,docs,images,dev]"
 ```
 
 **Cách B: venv của Python** (không cần Conda)
@@ -146,7 +146,7 @@ pip install -e ".[research,telegram,docs,images,dev]"
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1          # macOS/Linux: source .venv/bin/activate
-pip install -e ".[research,telegram,docs,images,dev]"
+pip install -c constraints.txt -e ".[research,telegram,docs,images,dev]"
 ```
 
 PowerShell báo "running scripts is disabled": chạy một lần
@@ -172,7 +172,7 @@ Các extra trong ngoặc vuông là phần cài thêm. Dòng trên đủ cho h�
 Cài đủ mọi thứ:
 
 ```powershell
-pip install -e ".[research,research-browser,telegram,docs,images,voice,mcp,tokens,dev]"
+pip install -c constraints.txt -e ".[research,research-browser,telegram,docs,images,voice,mcp,tokens,dev]"
 playwright install chromium
 ```
 
@@ -282,7 +282,7 @@ hub update            # cập nhật
 1. `git fetch` và liệt kê các commit mới.
 2. `git pull --ff-only`: không bao giờ tự gộp. Nếu bạn có commit riêng hoặc sửa đúng file mà bản mới cũng sửa, nó
    dừng và chỉ cách xử lý (`git stash`, chạy lại, `git stash pop`).
-3. `pyproject.toml` đổi → `pip install -e ".[extras]"` với đúng các extra lúc cài (lưu trong `.hub-install.json`;
+3. `pyproject.toml` hoặc `constraints.txt` (phiên bản thư viện đã test) đổi → `pip install -c constraints.txt -e ".[extras]"` với đúng các extra lúc cài (lưu trong `.hub-install.json`;
    cài tay thì mặc định `research,telegram,docs,images`). Không đổi thì bỏ qua pip.
 4. `vscode-extension/` đổi và có npm → build lại extension; có lệnh `code` thì cài lại luôn.
 5. Bot Telegram đang chạy nền (`hub telegram start`) → tự khởi động lại để dùng bản mới.

@@ -10,13 +10,12 @@ dependencies = [
   "langchain-google-genai",
   "python-dotenv",
   "pydantic>=2",
-  "python-dateutil>=2.8",             # repeating events of /calendar
   "websockets>=13",                   # talks to the YouTube window (hub.player)
 ]
 
 [project.optional-dependencies]
 tokens = ["tiktoken"]   # exact token counts; otherwise chars/4 estimate
-dev = ["pytest"]
+dev = ["pytest", "ruff"]
 mcp = ["langchain-mcp-adapters", "mcp>=1.6"]   # MCP client bridge + `hub-mcp` server
 research = ["ddgs>=9.0", "requests>=2.31", "trafilatura>=2.0", "beautifulsoup4>=4.12", "pypdf>=4"]
 research-browser = ["playwright>=1.45"]  # /browse and the JS-rendered page fallback of Research
@@ -40,3 +39,18 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.ruff]
+line-length = 200
+exclude = ["benchmarks", "vscode-extension", "tests/fixtures"]
+
+[tool.ruff.lint]
+# E9, F: broken or dead code. B: likely bugs. S110, S112: an except that hides an error (use hub.faults.swallowed()).
+select = ["E9", "F", "B", "S110", "S112"]
+ignore = [
+  "B008", "B904", "B905",   # style, not bugs
+  "B023",                   # functions made in a loop here are called before the loop goes on
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011", "B017", "F811", "S110", "S112"]   # F811: a fixture imported and named as an argument

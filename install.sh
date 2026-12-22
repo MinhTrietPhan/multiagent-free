@@ -76,7 +76,7 @@ VPY="$BIN/python"; [ -x "$VPY" ] || VPY="$BIN/python.exe"
 EXTRAS="research,telegram,docs,images"
 [ "$FULL" = 1 ] && EXTRAS="research,research-browser,telegram,docs,images,voice,mcp,tokens"
 ( cd "$DIR" && "$VPY" -m pip install --disable-pip-version-check -q --upgrade pip \
-    && "$VPY" -m pip install --disable-pip-version-check -q -e ".[$EXTRAS]" ) || fail "pip install"
+    && "$VPY" -m pip install --disable-pip-version-check -q -c constraints.txt -e ".[$EXTRAS]" ) || fail "pip install"
 ok "Đã cài: agent-hub[$EXTRAS]"
 if [ "$FULL" = 1 ]; then
   step "Tải Chromium cho /browse (Playwright)"

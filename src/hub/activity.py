@@ -10,6 +10,7 @@ import json
 import re
 import threading
 import time
+from .faults import swallowed
 
 from .memory.store import data_dir
 
@@ -95,5 +96,5 @@ def render(ctx) -> str:
         if playing.is_open():
             lines.append("- NGAY LÚC NÀY YouTube trên máy: " + re.sub(r"\s+", " ", playing.describe(playing.tv().state())))
     except Exception:
-        pass
+        swallowed()
     return "\n".join(lines)

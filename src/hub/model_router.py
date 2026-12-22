@@ -29,6 +29,7 @@ from .llm import get_llm_models
 from .privacy import Redactor, redact_text
 from .providers import has_audio, has_images, provider_of
 from . import cancel, side
+from .faults import swallowed
 from .progress import detail as progress_detail
 from .usage import (LIMITER, TTLCache, UsageLedger, cache_key, estimate_tokens, llm_cache_ttl, log_egress,
                     max_wait_seconds, seconds_until_quota_reset)
@@ -344,6 +345,7 @@ def _output_text(result) -> str:
         try:
             return result.model_dump_json()
         except Exception:
+            swallowed()
             return ""
     content = getattr(result, "content", None)
     return _content_text(content) if content is not None else str(result or "")

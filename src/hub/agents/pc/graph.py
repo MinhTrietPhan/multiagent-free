@@ -27,6 +27,7 @@ from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
 from ... import cancel, windows
+from ...faults import swallowed
 from ...memory.store import data_dir
 from ...progress import report as progress
 from ...schedules import fold
@@ -201,7 +202,7 @@ def build_pc_graph(llm_factory=None, reach=None, driver=None, checkpointer=None)
             try:
                 picture = hand.picture()
             except Exception:                           # the answer matters more than its picture
-                pass
+                swallowed()
         lines = [text.strip()]
         if task.get("approved_names"):
             lines.append("Đã làm theo lời bạn duyệt: " + ", ".join(task["approved_names"]) + ".")

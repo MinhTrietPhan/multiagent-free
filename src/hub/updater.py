@@ -2,7 +2,7 @@
 
 1. ``git fetch`` and show what is new (``hub update --check`` stops here).
 2. ``git pull --ff-only``: never merges or rebases; your own commits or edits that the update would touch stop it.
-3. ``pyproject.toml`` changed -> ``pip install -e .[extras]`` with the extras chosen at install time
+3. ``pyproject.toml`` or ``constraints.txt`` changed -> ``pip install -e .[extras]`` with the extras chosen at install time
    (``.hub-install.json``, written by install.ps1 / install.sh). On Windows, run from ``hub.exe``, the running
    launcher cannot be replaced: only the declared dependencies are installed (the editable install already serves
    the new code from ``src``); a change of ``[project.scripts]`` asks for the full command once hub has exited.
@@ -141,11 +141,12 @@ def update(root: Path | None = None, *, check_only: bool = False, run=_run, whic
     say(f"✅ Đã cập nhật mã nguồn ({len(files)} file thay đổi).")
     problems = 0
 
-    if "pyproject.toml" in files:
+    if {"pyproject.toml", "constraints.txt"} & set(files):
         extras = install_info(root).get("extras") or DEFAULT_EXTRAS
-        full = f'"{python}" -m pip install -e ".[{extras}]"'
-        say(f"pyproject.toml đổi: cài lại thư viện ({extras})…")
-        pip = [python, "-m", "pip", "install", "--disable-pip-version-check", "-q"]
+        pins = ["-c", "constraints.txt"] if (root / "constraints.txt").is_file() else []      # the versions that were tested
+        full = f'"{python}" -m pip install {"-c constraints.txt " if pins else ""}-e ".[{extras}]"'
+        say(f"Danh sách thư viện đổi: cài lại thư viện ({extras})…")
+        pip = [python, "-m", "pip", "install", "--disable-pip-version-check", "-q", *pins]
         new_text = (root / "pyproject.toml").read_text(encoding="utf-8")
         scripts_changed = False
         if exe_launch:

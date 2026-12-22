@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from . import cancel
+from .faults import swallowed
 
 _lock = threading.Lock()
 
@@ -55,7 +56,7 @@ def _emit(here: _Shown) -> None:
     try:
         here.fn(text)
     except Exception:          # a broken display must never break the agent
-        pass
+        swallowed()
 
 
 def report(stage: str) -> None:

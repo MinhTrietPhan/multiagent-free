@@ -19,6 +19,7 @@ from pathlib import Path
 
 from langgraph.checkpoint.memory import MemorySaver
 
+from .faults import swallowed
 from .memory.store import data_dir
 
 logger = logging.getLogger(__name__)
@@ -72,6 +73,7 @@ def has_state(app, config: dict) -> bool:
     try:
         return bool(app.get_state(config).values.get("messages"))
     except Exception:
+        swallowed()
         return False
 
 
@@ -80,6 +82,7 @@ def pending_interrupt(app, config: dict) -> str | None:
     try:
         state = app.get_state(config)
     except Exception:
+        swallowed()
         return None
     found = list(getattr(state, "interrupts", None) or [])
     if not found:

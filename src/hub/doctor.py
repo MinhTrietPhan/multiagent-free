@@ -154,6 +154,9 @@ def check_storage() -> list[tuple[str, str]]:
         rows.append((OK, f"Checkpoint: SQLite ({checkpoint_path()})"))
     else:
         rows.append((WARN, "Checkpoint: thiếu langgraph-checkpoint-sqlite → đang dùng bộ nhớ tạm"))
+    from . import faults
+    small = faults.today()
+    rows.append((OK, f"Lỗi nhỏ đã bỏ qua hôm nay: {len(small)}" + (f", gần nhất: {small[-1][20:180]} (xem {faults.path()})" if small else "")))
     return rows
 
 

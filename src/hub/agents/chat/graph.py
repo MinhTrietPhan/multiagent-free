@@ -34,6 +34,7 @@ from ...progress import report
 from ...memory import about
 from ...projects import bound_root, facts as project_facts
 from ...activity import recent as recent_acts
+from ...faults import swallowed
 from ...schedules import fold
 from ..qa.history import render_history
 from .node import SYSTEM, _last_user_text, _text, capabilities
@@ -292,6 +293,7 @@ def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, chec
             try:
                 return available_tools()
             except Exception:        # a broken MCP setup must never break chatting
+                swallowed()
                 return {}
     if caller is None:
         def caller(server, tool, arguments):

@@ -1,5 +1,6 @@
 """Jupyter notebook -> same shape as a .py module. Outputs are always dropped (they cost many tokens)."""
 import json
+from ....faults import swallowed
 from .pyparse import analyze
 
 def _strip_magics(code: str) -> str:
@@ -9,6 +10,7 @@ def analyze_notebook(raw: str, keep_source: bool=False) -> dict:
     try:
         cells = json.loads(raw).get('cells', [])
     except Exception:
+        swallowed()
         return {'skeleton': ['# (unreadable notebook)'], 'clean': '', 'imports': [], 'has_main': False}
     skel, clean, imports, has_main = ([], [], [], False)
     for i, c in enumerate(cells):

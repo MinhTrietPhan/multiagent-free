@@ -23,6 +23,7 @@ import unicodedata
 import warnings
 from collections import Counter
 from pathlib import Path
+from ...faults import swallowed
 
 from ...memory.store import data_dir
 from ...privacy import is_private_path
@@ -202,6 +203,7 @@ def related_files(root: Path, request: str, explicit: list[str], seeds: list[str
         try:
             hits = search(root, request, limit=6)
         except Exception:
+            swallowed()
             hits = []
         for hit in hits[:3]:
             if not is_test_path(hit.rel):
@@ -359,7 +361,7 @@ def slice_python(text: str, allowed: int, terms: list[str], focus_lines: set[int
             keeper.add(start, end)
     for start, end in sorted(headers):
         keeper.add(start, end)
-    for _score_, _order, start, end in ranked:
+    for *_rank, start, end in ranked:
         keeper.add(start, end)
     if not any(keeper.keep):
         return None

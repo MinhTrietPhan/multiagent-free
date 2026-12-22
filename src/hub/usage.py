@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .faults import swallowed
 from .memory.store import data_dir
 
 
@@ -38,6 +39,7 @@ def _pacific_now() -> datetime:
         from zoneinfo import ZoneInfo
         return datetime.now(ZoneInfo("America/Los_Angeles"))
     except Exception:          # Windows without tzdata: PST is a safe approximation
+        swallowed()
         return datetime.now(timezone(timedelta(hours=-8)))
 
 
@@ -355,7 +357,7 @@ def record_turn(question: str, agent: str | None, interface: str, source: str | 
             "seconds": round(max(0.0, time.time() - TRACKER.turn_started), 2), "words": words,
             "paused": int(paused)})
     except Exception:
-        pass
+        swallowed()
 
 
 def routes_report(days: int = 7) -> str:

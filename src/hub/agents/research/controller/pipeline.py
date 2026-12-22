@@ -46,6 +46,7 @@ from ..ranking.engine import coverage, query_terms, rank_articles, rank_search_r
 from ..reporting.formatter import _debug, format_compact, format_report, format_sources
 from ..state import Article, ResearchState
 from ....cancel import Pool
+from ....faults import swallowed
 from ....progress import report
 from ....usage import TTLCache, cache_key
 from .planner import MAX_QUERIES as MAX_PLAN_QUERIES
@@ -87,6 +88,7 @@ def _open_cache() -> TTLCache | None:
     try:
         return TTLCache()
     except Exception:                       # read-only data dir, locked file: run uncached
+        swallowed()
         return None
 
 
@@ -147,6 +149,7 @@ class CachedFetcher:
             try:
                 hit = self.cache.get(key)
             except Exception:
+                swallowed()
                 hit = None
             if isinstance(hit, list) and len(hit) in (3, 4):
                 self.hits += 1
@@ -156,7 +159,7 @@ class CachedFetcher:
             try:
                 self.cache.set(key, [text, final_url, published, links], self.ttl)
             except Exception:
-                pass
+                swallowed()
         return text, final_url, published, links
 
 
@@ -182,6 +185,7 @@ class CachedSearcher:
             try:
                 hit = self.cache.get(key)
             except Exception:
+                swallowed()
                 hit = None
             if isinstance(hit, list) and hit:
                 self.hits += 1
@@ -197,7 +201,7 @@ class CachedSearcher:
             try:
                 self.cache.set(key, rows, self.ttl)
             except Exception:
-                pass
+                swallowed()
         return rows
 
 
@@ -247,6 +251,7 @@ class ResearchPipeline:
         try:
             return bool(available()) if callable(available) else self.reader is not None
         except Exception:
+            swallowed()
             return False
 
     def _reader_live(self, state: ResearchState) -> bool:

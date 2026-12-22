@@ -14,6 +14,7 @@ import re
 import unicodedata
 from pathlib import Path
 
+from .faults import swallowed
 from .guard import Ask, blocks, needs_pin
 from .memory.store import data_dir
 from .schedules import fold
@@ -173,6 +174,7 @@ def _history(ctx) -> list:
     try:
         return store.load_history(thread, 8)
     except Exception:
+        swallowed()
         return []
 
 

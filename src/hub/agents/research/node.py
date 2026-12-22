@@ -1,5 +1,6 @@
 import re
 
+from ...faults import swallowed
 from .controller.pipeline import run_research
 from .link import find_url, summarize_link
 
@@ -41,6 +42,7 @@ def _history(state) -> str:
 
         return render_history(state, max_turns=4, total_chars=3000)
     except Exception:
+        swallowed()
         return ""
 
 

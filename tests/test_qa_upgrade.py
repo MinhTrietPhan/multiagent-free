@@ -69,7 +69,7 @@ def test_path_escape_blocked(tmp_path, monkeypatch):
     (tmp_path.parent / 'secret.txt').write_text('TOPSECRET')
     llm = llm_with(json.dumps({'need_file': '../secret.txt'}), 'không đọc được')
     with patch('hub.agents.qa.node.get_llm', return_value=llm):
-        out = qa_node({'messages': [HumanMessage('đọc secret')]})
+        qa_node({'messages': [HumanMessage('đọc secret')]})
     assert all('TOPSECRET' not in m.content for call in llm.invoke.call_args_list for m in call[0][0])
 
 def test_budget_exhausted_forces_answer(tmp_path, monkeypatch):

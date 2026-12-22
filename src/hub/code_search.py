@@ -26,6 +26,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .faults import swallowed
 from .privacy import is_private_path
 from .project_files import iter_project_files
 
@@ -39,8 +40,8 @@ TEXT_SUFFIXES = {".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".
 STOP = {"the", "and", "for", "with", "from", "that", "this", "where", "which", "what", "how", "find", "show", "file",
         "code", "function", "class", "method", "self", "none", "true", "false", "return", "import", "def", "var",
         "let", "const", "new", "not", "are", "has", "have", "into", "use", "used", "using", "get", "set",
-        "cua", "trong", "cho", "nao", "duoc", "la", "o", "va", "voi", "cac", "nhung", "mot", "tim", "cho", "xem", "dau",
-        "chỗ", "cho", "phan", "ham", "doan", "nay", "kia", "do", "thi", "khi", "nhu", "the", "gi", "bang", "de",
+        "cua", "trong", "cho", "nao", "duoc", "la", "o", "va", "voi", "cac", "nhung", "mot", "tim", "xem", "dau",
+        "chỗ", "phan", "ham", "doan", "nay", "kia", "do", "thi", "khi", "nhu", "gi", "bang", "de",
         "lam", "co", "khong", "ve", "tu", "den", "toi", "minh", "ban", "giup", "hay", "vao", "ra", "len", "xuong"}
 # Vietnamese phrases (folded) -> words code uses. Longest phrases are matched first.
 VI_TERMS = {
@@ -416,7 +417,7 @@ def search(root: str | Path, query: str, limit: int = 8, embed=None) -> list[Hit
                                                                              query_vector)), c) for c in candidates]
             scored.sort(key=lambda s: -s[0])
         except Exception:
-            pass                                   # Ollama not running: lexical ranking only
+            swallowed()                                   # Ollama not running: lexical ranking only
     hits, per_file = [], Counter()
     for score, chunk in scored:
         if per_file[chunk.rel] >= 2:

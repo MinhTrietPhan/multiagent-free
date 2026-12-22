@@ -20,7 +20,6 @@ def conversation(turns, current="câu hỏi mới"):
 def test_newest_turns_are_verbatim_and_older_ones_digested():
     long_answer = "Giải thích chi tiết: " + ("nội dung quan trọng " * 120) + "`src/model.py:L10`"
     old = [("q cũ", "câu trả lời cũ " * 40) for _ in range(4)]
-    messages = turn("hỏi 1", long_answer) + turn("hỏi 2", long_answer)
     state = conversation(old + [("hỏi 1", long_answer), ("hỏi 2", long_answer)])
 
     text = render_history(state)

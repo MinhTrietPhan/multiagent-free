@@ -20,6 +20,7 @@ from . import act, cancel, projects, quick
 from .checkpoint import compact_thread, delete_thread, drop_pending, has_state, pending_interrupt
 from .doctor import run_doctor
 from .documents import ask_file
+from .faults import swallowed
 from .graph import build_hub
 from .images import PRIVACY_NOTE, ImageError
 from .model_router import TRACKER
@@ -484,6 +485,7 @@ def _current_project(app, config: dict) -> str | None:
     try:
         return app.get_state(config).values.get("active_project_root")
     except Exception:
+        swallowed()
         return None
 
 
@@ -587,6 +589,7 @@ def offer_memory(body: str, store: MemoryStore, root: str | None, ask=input, say
     try:
         item = offer(body, store, root)
     except Exception:            # a suggestion must never break the chat
+        swallowed()
         return
     if item is None:
         return

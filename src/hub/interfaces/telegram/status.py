@@ -11,6 +11,8 @@ import threading
 import time
 from typing import Callable
 
+from ...faults import swallowed
+
 EDIT_INTERVAL = 2.5          # seconds between status edits (Telegram tolerates ~1 edit/s per chat)
 REFRESH_INTERVAL = 15        # re-edit an unchanged step this often so the elapsed time moves
 TYPING_INTERVAL = 4          # Telegram hides "typing…" after ~5 s
@@ -61,6 +63,7 @@ async def run_with_status(message, work: Callable[[Callable[[str], None]], str],
     try:
         status = await message.reply_text(relay.text(), disable_notification=True)
     except Exception:
+        swallowed()
         status = None                    # no status message: still answer normally
     task = asyncio.ensure_future(asyncio.to_thread(work, relay.update))
     last_typing = 0.0
@@ -75,17 +78,17 @@ async def run_with_status(message, work: Callable[[Callable[[str], None]], str],
                 try:
                     await message.chat.send_action("typing")
                 except Exception:
-                    pass
+                    swallowed()
             text = relay.due()
             if text and status is not None:
                 try:
                     await status.edit_text(text)
                 except Exception:
-                    pass
+                    swallowed()
         return task.result()
     finally:
         if status is not None:
             try:
                 await status.delete()
             except Exception:
-                pass
+                swallowed()

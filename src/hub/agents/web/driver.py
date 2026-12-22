@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from ... import cancel
+from ...faults import swallowed
 from ...memory.store import data_dir
 from ..browse.page import DESKTOP, BrowseError, _keep_last, _screens_dir, check_url, is_local, normalize
 
@@ -170,7 +171,7 @@ class Driver:
                 try:
                     step()
                 except Exception:
-                    pass
+                    swallowed()
         self._pool.submit(stop)
         self._pool.shutdown(wait=False)
 
@@ -235,7 +236,7 @@ class Driver:
             try:
                 self._page.wait_for_load_state(state, timeout=limit)
             except Exception:                          # chatty pages never go idle: what loaded is enough
-                pass
+                swallowed()
 
     def _snapshot(self) -> dict:
         if self._page.is_closed():
@@ -270,6 +271,7 @@ class Driver:
                 try:
                     element.click(timeout=6000)
                 except Exception:                      # covered by a sticky bar or an animation
+                    swallowed()
                     element.scroll_into_view_if_needed(timeout=3000)
                     element.dispatch_event("click")
             elif do == "type":
@@ -277,6 +279,7 @@ class Driver:
                 try:
                     element.fill(text, timeout=5000)
                 except Exception:                      # date pickers and rich editors: like a person would
+                    swallowed()
                     element.click(timeout=4000)
                     page.keyboard.press("Control+A")
                     page.keyboard.insert_text(text)
@@ -293,6 +296,7 @@ class Driver:
                 try:
                     element.set_checked(do == "check", timeout=3000)
                 except Exception:                      # role=radio divs, hidden inputs with a styled label
+                    swallowed()
                     if element.evaluate("e => !!(e.labels && e.labels.length)"):
                         element.evaluate("e => e.labels[0].click()")
                     else:

@@ -13,18 +13,18 @@ STOPWORDS = {
     "va", "la", "cua", "co", "cho", "voi", "nhung", "cac", "mot", "nay", "do",
     "thi", "ma", "de", "tu", "den", "trong", "ngoai", "khi", "sau", "truoc",
     "the", "and", "for", "with", "from", "that", "this", "what", "when", "how",
-    "mot", "cung", "rat", "hon", "nhat", "moi", "hom", "nay", "bay", "gio",
+    "cung", "rat", "hon", "nhat", "moi", "hom", "bay", "gio",
     # Generic news wrapper words: they must not become the only search term,
     # otherwise "tin hot hôm nay" matches every article on a news site.
-    "tin", "tuc", "ve", "bai", "bao", "doc", "hot", "thoi", "su", "moi",
+    "tin", "tuc", "ve", "bai", "bao", "doc", "hot", "thoi", "su",
     # Question words ("so sánh … là gì", "như thế nào", "bao nhiêu", "tại sao"): they say what kind
     # of answer is wanted, not what it is about. Without diacritics "so" also matches "số", "sở", "sổ".
     "so", "sanh", "gi", "nao", "sao", "nhu", "cach", "nen", "khong", "duoc", "nhieu", "vi", "tai",
     "giua", "khac", "nhau", "hay", "hoac", "lam", "tot", "huong", "dan", "biet", "muon", "can",
-    "chi", "tiet", "phat", "trien", "thong", "tin", "de", "viec", "nguoi", "dung", "su", "theo",
+    "chi", "tiet", "phat", "trien", "thong", "viec", "nguoi", "dung", "theo",
     "vs", "versus", "compare", "comparison", "difference", "between", "which", "who", "why", "whats",
-    "is", "are", "was", "were", "be", "does", "do", "did", "can", "should", "will", "about", "best",
-    "of", "in", "on", "to", "an", "or", "it", "its", "as", "at", "by", "vs", "my", "me", "you",
+    "is", "are", "was", "were", "be", "does", "did", "should", "will", "about", "best",
+    "of", "in", "on", "to", "an", "or", "it", "its", "as", "at", "by", "my", "me", "you",
 }
 
 # (relevance, freshness, credibility, corroboration, completeness)

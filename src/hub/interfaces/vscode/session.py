@@ -20,6 +20,7 @@ from langgraph.types import Command
 
 from ... import act, cancel, progress, quick
 from ...checkpoint import compact_thread, delete_thread, drop_pending, pending_interrupt
+from ...faults import swallowed
 from ...questions import APPROVAL, CHOICE, cancel_answer, choice_options, classify, looks_like_answer
 
 Emit = Callable[[dict], None]
@@ -84,6 +85,7 @@ def collect_changes(app, config: dict) -> tuple[list[dict], str | None]:
     try:
         snapshot = app.get_state(config, subgraphs=True)
     except Exception:
+        swallowed()
         return [], None
     stack = [snapshot]
     while stack:
@@ -278,6 +280,7 @@ class HubSession:
             try:
                 result = self.app.invoke(Command(resume=answer), config)
             except Exception:
+                swallowed()
                 break
             if "__interrupt__" not in result:
                 break
@@ -382,6 +385,7 @@ class HubSession:
         try:
             item = offer(asked, self.store, root)
         except Exception:
+            swallowed()
             return
         if item:
             emit({"type": "memory_offer", **item})

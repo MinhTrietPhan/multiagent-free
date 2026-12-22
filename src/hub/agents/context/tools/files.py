@@ -2,6 +2,7 @@
 import subprocess
 from fnmatch import fnmatch
 from pathlib import Path
+from ....faults import swallowed
 from ..config import CODE_EXT, CONFIG_EXT, CONFIG_NAMES, IGNORE_DIRS, MANIFESTS, SKIP_NAMES
 from ....project_files import is_ignored_path, iter_project_files
 
@@ -10,6 +11,7 @@ def _git_files(root: Path) -> list[str] | None:
         r = subprocess.run(['git', '-C', str(root), 'ls-files', '--cached', '--others', '--exclude-standard'], capture_output=True, text=True, check=True)
         return [l for l in r.stdout.splitlines() if l]
     except Exception:
+        swallowed()
         return None
 
 def _walk(root: Path) -> list[str]:
@@ -47,6 +49,7 @@ def git_head(root: str) -> str | None:
         r = subprocess.run(['git', '-C', root, 'rev-parse', '--short', 'HEAD'], capture_output=True, text=True, check=True)
         return r.stdout.strip() or None
     except Exception:
+        swallowed()
         return None
 
 def render_tree(paths: list[str]) -> str:

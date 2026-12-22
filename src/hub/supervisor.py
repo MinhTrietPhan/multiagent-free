@@ -15,6 +15,7 @@ from .agents.code.newproject import wants_new_project
 
 from pydantic import BaseModel, Field
 from .agents.base import AgentSpec
+from .faults import swallowed
 from .model_router import get_llm, TRACKER
 from .progress import report
 from .schedules import fold
@@ -183,6 +184,7 @@ def _mentions_mcp(text: str) -> bool:
         from .tools.mcp import load_mcp_servers
         names = [n.casefold() for n, e in load_mcp_servers().items() if e.get("enabled", True) and len(n) >= 3]
     except Exception:
+        swallowed()
         return False
     return any(re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w-])", text) for n in names)
 

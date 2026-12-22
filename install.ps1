@@ -87,7 +87,7 @@ if ($Full) { $extras = "research,research-browser,telegram,docs,images,voice,mcp
 Push-Location $Dir
 try {
     Run $venvPy @("-m", "pip", "install", "--disable-pip-version-check", "-q", "--upgrade", "pip") "nang pip"
-    Run $venvPy @("-m", "pip", "install", "--disable-pip-version-check", "-q", "-e", ".[$extras]") "pip install"
+    Run $venvPy @("-m", "pip", "install", "--disable-pip-version-check", "-q", "-c", "constraints.txt", "-e", ".[$extras]") "pip install"
 } finally { Pop-Location }
 Ok "Da cai: agent-hub[$extras]"
 if ($Full) {

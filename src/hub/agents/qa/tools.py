@@ -5,6 +5,7 @@ Mọi đường dẫn do model yêu cầu đều bị chặn nếu trỏ ra ngo�
 import ast
 import re
 from pathlib import Path
+from ...faults import swallowed
 from ...privacy import is_private_path
 from ...project_files import is_ignored_path
 
@@ -209,6 +210,7 @@ def read_function(project_root: str, rel_path: str, func_name: str) -> str | Non
     try:
         source = fp.read_text(encoding='utf-8', errors='ignore')
     except Exception:
+        swallowed()
         return None
     lines = source.splitlines()
     ext = fp.suffix.lower()

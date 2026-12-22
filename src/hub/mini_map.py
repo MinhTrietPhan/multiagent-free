@@ -17,6 +17,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .faults import swallowed
 from .privacy import is_private_path, is_secret_name
 from .project_files import iter_project_files
 
@@ -113,6 +114,7 @@ def _pyproject_scripts(root: Path) -> list[str]:
     try:
         data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     except Exception:
+        swallowed()
         return []
     scripts = data.get("project", {}).get("scripts") or {}
     return [f"{name} = {target}" for name, target in list(scripts.items())[:4]]
@@ -122,6 +124,7 @@ def _package_entry(root: Path) -> list[str]:
     try:
         data = json.loads((root / "package.json").read_text(encoding="utf-8"))
     except Exception:
+        swallowed()
         return []
     found = []
     if isinstance(data.get("main"), str):

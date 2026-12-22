@@ -3,6 +3,7 @@ import re
 import sys
 import tomllib
 from pathlib import Path
+from ....faults import swallowed
 from ..config import CONFIG_LIMIT
 from ..state import State
 from ..tools.files import git_head, render_tree
@@ -23,7 +24,7 @@ def _manifest_deps(root: Path, manifests: list[str]) -> list[str]:
                 for d in data.get('project', {}).get('dependencies', []):
                     deps.append(re.split('[=<>~!\\[; ]', d)[0])
         except Exception:
-            pass
+            swallowed()
     return sorted(set(deps))
 
 def _third_party(parsed: dict, files: list[str]) -> list[str]:

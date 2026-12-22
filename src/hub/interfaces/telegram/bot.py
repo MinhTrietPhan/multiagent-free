@@ -39,6 +39,7 @@ from ...images import (PRIVACY_NOTE, ImageError, answer_images, describe_images,
                        load_image, max_image_bytes, with_image_text)
 from ...privacy import is_secret_name
 from ... import speak, voice
+from ...faults import swallowed
 from ...review import run_review
 from .buttons import buttons_for, decode, encode, question_token
 from .line import Line, make_processor
@@ -312,6 +313,7 @@ class TelegramHub:
         try:
             root = self.app.get_state({"configurable": {"thread_id": thread_id}}).values.get("active_project_root")
         except Exception:
+            swallowed()
             root = None
         return root or self.store.get_active_project(thread_id)
 
@@ -383,6 +385,7 @@ class TelegramHub:
                     if "__interrupt__" not in self.app.invoke(Command(resume=cancel_answer(kind)), config):
                         break
                 except Exception:
+                    swallowed()
                     break
             drop_pending(self.app, config)
         self._pending_questions.pop(thread_id, None)
@@ -1267,6 +1270,7 @@ def main() -> None:
             try:
                 await query.edit_message_text(text)
             except Exception:
+                swallowed()
                 await query.message.reply_text(text)
             return
         if (query.data or "").startswith("w|"):                   # a queued request: drop it, or hand it to the running agent
@@ -1277,7 +1281,7 @@ def main() -> None:
             try:
                 await query.edit_message_reply_markup(reply_markup=None)
             except Exception:
-                pass
+                swallowed()
             await run_quick_update(update, (query.data or "")[2:])
             return
         parsed = decode(query.data or "")
@@ -1287,7 +1291,7 @@ def main() -> None:
         try:
             await query.edit_message_reply_markup(reply_markup=None)    # one tap per question
         except Exception:
-            pass
+            swallowed()
         if stale:
             return
         answer = parsed[1]

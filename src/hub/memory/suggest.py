@@ -20,6 +20,7 @@ import time
 import unicodedata
 from pathlib import Path
 
+from ..faults import swallowed
 from .store import MemoryStore, data_dir
 
 FILE = "memory_suggestions.json"
@@ -86,6 +87,7 @@ def _sensitive(text: str) -> bool:
         _redacted, counts = redact_text(text)
         return bool(sum(counts.values()))
     except Exception:              # a privacy check that cannot run keeps the suggestion out
+        swallowed()
         return True
 
 

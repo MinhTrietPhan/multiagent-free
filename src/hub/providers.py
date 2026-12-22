@@ -32,6 +32,8 @@ from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
 
+from .faults import swallowed
+
 PROVIDERS = {
     # name: (base URL or env var holding it, default URL, key env var ("" = no key))
     "groq": ("", "https://api.groq.com/openai/v1", "GROQ_API_KEY"),
@@ -283,4 +285,5 @@ def ollama_reachable(timeout: float = 1.5) -> bool:
         with urllib.request.urlopen(url, timeout=timeout):
             return True
     except Exception:
+        swallowed()
         return False

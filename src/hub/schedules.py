@@ -34,6 +34,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from .faults import swallowed
 from .memory.store import data_dir
 
 MAX_SCHEDULES = 10
@@ -751,6 +752,7 @@ def send_telegram(chat_id: int, text: str, post=None, buttons=None, files=None, 
         for path in files or []:
             send_file(chat_id, path, token)
     except Exception:
+        swallowed()
         return False
     return True
 

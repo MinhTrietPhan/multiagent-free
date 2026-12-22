@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
+from ...faults import swallowed
 
 from ...memory.store import data_dir
 
@@ -185,7 +186,7 @@ def open_page(url: str, clicks: list[str] = (), mobile: bool = False, timeout: i
             try:
                 page.wait_for_load_state("networkidle", timeout=5000)
             except Exception:
-                pass                                   # long-polling apps never go idle: what loaded is enough
+                swallowed()                                   # long-polling apps never go idle: what loaded is enough
             for target in clicks:
                 try:
                     element = page.get_by_text(target, exact=False).first
@@ -200,10 +201,12 @@ def open_page(url: str, clicks: list[str] = (), mobile: bool = False, timeout: i
             try:
                 report.counts = page.evaluate(_COUNTS_JS)
             except Exception:
+                swallowed()
                 report.counts = {}
             try:
                 report.text = " ".join(page.inner_text("body", timeout=3000).split())[:chars()]
             except Exception:
+                swallowed()
                 report.text = ""
             if screenshot:
                 folder = _screens_dir()

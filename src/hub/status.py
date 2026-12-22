@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from . import windows
+from .faults import swallowed
 from .schedules import fold
 
 
@@ -195,6 +196,7 @@ def _youtube_open() -> bool:
     try:
         return playing.is_open()
     except Exception:
+        swallowed()
         return False
 
 

@@ -16,6 +16,8 @@ import re
 
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 
+from .faults import swallowed
+
 SUMMARY_NAME = "summary"
 MAX_SUMMARY = 3000
 _KEEP = re.compile(r"(?:giữ|giu|keep)\s+(\d+)", re.IGNORECASE)
@@ -104,6 +106,7 @@ def compress_thread(app, config: dict, arg: str = "", llm_factory=None) -> str:
     try:
         messages = list(app.get_state(config).values.get("messages", []))
     except Exception:
+        swallowed()
         messages = []
     keep = _keep_turns(arg)
     turns, lead = _split(messages)
