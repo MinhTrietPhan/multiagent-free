@@ -39,6 +39,7 @@ from ...images import (PRIVACY_NOTE, ImageError, answer_images, describe_images,
                        load_image, max_image_bytes, with_image_text)
 from ...privacy import is_secret_name
 from ... import menu, speak, voice
+from ...attachments import attachments_in, safe_upload_name
 from ...faults import swallowed
 from ...review import run_review
 from .buttons import buttons_for, decode, encode, question_token
@@ -677,12 +678,6 @@ def uploads_dir(store: MemoryStore, chat_id: int) -> Path:
     return store.directory / "uploads" / str(chat_id)
 
 
-def safe_upload_name(name: str) -> str:
-    base = Path(name or "document").name
-    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", base).strip(" .") or "document"
-    return cleaned[-120:]
-
-
 def latest_upload(store: MemoryStore, chat_id: int) -> Path | None:
     folder = uploads_dir(store, chat_id)
     files = [p for p in folder.glob("*") if p.is_file()] if folder.is_dir() else []
@@ -774,20 +769,6 @@ async def _send_text(message, text: str, reply_markup=None, quote: bool = False)
             await message.reply_text(chunk, disable_web_page_preview=True, reply_markup=markup, **extra)
 
 
-_ATTACHMENT = re.compile(r"^(?:Ảnh chụp|Biểu đồ): (.+\.(?:png|svg|jpe?g))\s*$", re.MULTILINE)
-
-
-def attachments_in(text: str) -> list[Path]:
-    """Screenshots (/browse) and charts (/data) named in a reply, sent as files after the text.
-    Only files the hub itself wrote under its data dir are sent: a path anywhere else is ignored."""
-    from ...memory.store import data_dir
-    base = data_dir().resolve()
-    found = []
-    for raw in _ATTACHMENT.findall(text or ""):
-        path = Path(raw.strip()).resolve()
-        if path.is_file() and path.is_relative_to(base) and path.parent.name in {"browser", "charts", "game"}:
-            found.append(path)
-    return list(dict.fromkeys(found))[:4]
 
 
 async def _send_attachments(message, text: str) -> None:

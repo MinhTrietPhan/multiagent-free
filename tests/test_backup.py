@@ -133,7 +133,9 @@ def test_every_data_file_is_kept_or_left_out_on_purpose():
                 "chrome_tab.json", "docs_index.sqlite3", "docs_last.json", "egress.jsonl", "find_last.json",
                 "guard.json",         # the PIN: a copy could be sent to the chat, and an old one would bring back an old PIN
                 "mcp-tools.json", "mcp.json",
-                "pc_last.json", "pc_watches.json", "player_last.json", "reminders_recent.json", "research_last.json", "saved_last.json", "schedule_inbox.json", "usage.sqlite3", "web_last.json",
+                "pc_last.json", "pc_watches.json", "player_last.json", "reminders_recent.json", "research_last.json", "saved_last.json", "schedule_inbox.json", "usage.sqlite3",
+                    "web.json",           # the address of the chat window that is open now
+                    "web_last.json",
                 "youtube_lists.json"}
     named = set()
     for path in SRC.rglob("*.py"):

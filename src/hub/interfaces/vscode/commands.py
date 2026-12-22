@@ -50,9 +50,9 @@ def command_list() -> list[dict]:
     from ...quick import COMMANDS as QUICK
     items += [{"name": c.name, "usage": c.usage, "description": c.description, "kind": "command"} for c in QUICK if c.name not in {i["name"] for i in items}]
     from ...menu import MAIN, NAMES
-    order = [name for name, _text in MAIN]
+    order, words = [name for name, _text in MAIN], dict(MAIN)
     items.sort(key=lambda c: order.index(c["name"]) if c["name"] in NAMES else len(order))          # the rest keeps its order
-    return [c if c["name"] in NAMES else {**c, "hidden": True} for c in items]                      # hidden: found by typing its name
+    return [{**c, "description": words[c["name"]]} if c["name"] in NAMES else {**c, "hidden": True} for c in items]                      # hidden: found by typing its name
 
 
 def help_text() -> str:

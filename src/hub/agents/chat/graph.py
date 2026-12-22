@@ -275,7 +275,7 @@ def _said(state, last: int = 0) -> str:
 def _save_offer(answer: str, ctx) -> dict:
     """A whole file written in the answer (a page, a script): a button saves it, so nobody copies it by hand."""
     from ...save_file import _blocks
-    if ctx is None or ctx.interface != "telegram" or not any(len(code.splitlines()) >= 12 for _lang, code in _blocks(answer)):
+    if ctx is None or not ctx.shows_buttons or not any(len(code.splitlines()) >= 12 for _lang, code in _blocks(answer)):
         return {}
     where = "vào dự án" if bound_root() else "ra Desktop"
     return {"hub_reply": {"files": [], "buttons": [[(f"💾 Lưu {where}", "/save" if bound_root() else "/save desktop")]]}}

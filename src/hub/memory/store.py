@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+from contextlib import suppress
 from pathlib import Path
 
 
@@ -36,6 +37,9 @@ class MemoryStore:
             db.execute("CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, id)")
             db.execute("CREATE TABLE IF NOT EXISTS project_sessions (thread_id TEXT PRIMARY KEY, owner TEXT NOT NULL, project TEXT NOT NULL, opened INTEGER NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS thread_state (thread_id TEXT PRIMARY KEY, active_project_root TEXT, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+            if "title" not in {row[1] for row in db.execute("PRAGMA table_info(project_sessions)")}:
+                with suppress(sqlite3.OperationalError):                # another program has just added it
+                    db.execute("ALTER TABLE project_sessions ADD COLUMN title TEXT")
         self.fts = self._init_fts()
 
     def _init_fts(self) -> bool:
@@ -144,6 +148,30 @@ class MemoryStore:
                 "(SELECT MAX(created_at) FROM messages m WHERE m.thread_id=s.thread_id) "
                 "FROM project_sessions s WHERE owner=? AND project=? ORDER BY opened DESC", (owner, project)).fetchall()
         return [{"thread_id": r[0], "title": " ".join((r[1] or "").split())[:60], "turns": r[2], "last": r[3]} for r in rows]
+
+    def all_sessions(self, owner: str, limit: int = 200) -> list[dict]:
+        """Conversations of every project, last opened first: {thread_id, project, title, last}. Those without a name are left out."""
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT s.thread_id, s.project, s.title, (SELECT MAX(created_at) FROM messages m WHERE m.thread_id=s.thread_id) "
+                "FROM project_sessions s WHERE owner=? AND s.title IS NOT NULL ORDER BY opened DESC LIMIT ?", (owner, limit)).fetchall()
+        return [{"thread_id": r[0], "project": r[1], "title": " ".join(r[2].split())[:80], "last": r[3]} for r in rows]
+
+    def name_session(self, thread_id: str, title: str) -> None:
+        """The name in the list of conversations: what was asked first."""
+        with self._connect() as db:
+            db.execute("UPDATE project_sessions SET title=? WHERE thread_id=? AND title IS NULL", (" ".join(title.split())[:200], thread_id))
+
+    def session_title(self, thread_id: str) -> str:
+        with self._connect() as db:
+            row = db.execute("SELECT title FROM project_sessions WHERE thread_id=?", (thread_id,)).fetchone()
+        return (row[0] if row else "") or ""
+
+    def forget_session(self, thread_id: str) -> None:
+        """Delete one conversation: its messages and its place in the list."""
+        with self._connect() as db:
+            for table in ("messages", "project_sessions", "thread_state"):
+                db.execute(f"DELETE FROM {table} WHERE thread_id=?", (thread_id,))
 
     def recent_projects(self, owner: str) -> list[str]:
         with self._connect() as db:

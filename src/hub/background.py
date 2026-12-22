@@ -113,6 +113,8 @@ def nobody_listening(ctx) -> str:
         return ""
     if ctx.interface == "vscode":
         return "(Bot Telegram chưa chạy nền: chỉ hoạt động khi VS Code còn mở.)"
+    if ctx.interface == "web":
+        return "(Bot Telegram chưa chạy nền: chỉ hoạt động khi cửa sổ Agent Hub còn mở.)"
     return "⚠ Cần bot Telegram chạy nền hoặc VS Code đang mở thì mới hoạt động: `hub telegram start`."
 
 

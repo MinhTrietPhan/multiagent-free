@@ -80,11 +80,12 @@ def test_the_code_agent_saves_instead_of_asking_for_a_project(desk):
 
 def test_chat_offers_to_save_a_whole_file(monkeypatch):
     from hub.agents.chat import graph
+    from hub.quick import Context
     monkeypatch.setattr(graph, "bound_root", lambda: None)
     long = "```html\n" + "<p>x</p>\n" * 15 + "```"
-    assert graph._save_offer(long, SimpleNamespace(interface="telegram"))["hub_reply"]["buttons"] == [[("💾 Lưu ra Desktop", "/save desktop")]]
-    assert graph._save_offer("```py\nx = 1\n```", SimpleNamespace(interface="telegram")) == {}
-    assert graph._save_offer(long, SimpleNamespace(interface="vscode")) == {}
+    assert graph._save_offer(long, Context(interface="telegram"))["hub_reply"]["buttons"] == [[("💾 Lưu ra Desktop", "/save desktop")]]
+    assert graph._save_offer("```py\nx = 1\n```", Context(interface="telegram")) == {}
+    assert graph._save_offer(long, Context(interface="vscode")) == {}
 
 
 @pytest.mark.parametrize("text, level", [("Tăng lên 100% âm lượng", 100), ("Tăng 100%", 100), ("âm lượng 30%", 30),

@@ -82,7 +82,7 @@ def attachment_text(paths: list[Path]) -> str:
     return "\n\n".join(blocks)
 
 
-def collect_changes(app, config: dict) -> tuple[list[dict], str | None]:
+def collect_changes(app, config: dict, wanted: tuple = CHANGE_FIELDS) -> tuple[list[dict], str | None]:
     """Validated edits waiting for approval, read from the Code Agent's subgraph state."""
     try:
         snapshot = app.get_state(config, subgraphs=True)
@@ -94,7 +94,7 @@ def collect_changes(app, config: dict) -> tuple[list[dict], str | None]:
         current = stack.pop()
         values = getattr(current, "values", None) or {}
         if values.get("changes"):
-            changes = [{k: c.get(k) for k in CHANGE_FIELDS} for c in values["changes"]]
+            changes = [{k: c.get(k) for k in wanted} for c in values["changes"]]
             return changes, values.get("project_root")
         stack.extend(t.state for t in getattr(current, "tasks", None) or () if getattr(t, "state", None) is not None)
     return [], None
@@ -108,6 +108,7 @@ def with_files(reply: str) -> str:
 
 class HubSession:
     interface = "vscode"                   # who asks: quick.Context, usage log
+    change_fields = CHANGE_FIELDS
 
     def __init__(self, app=None, store=None):
         self._app, self._store = app, store
@@ -147,10 +148,10 @@ class HubSession:
             return emit({"type": "error", "message": "Tin nhắn trống."})
         if not self.lock.acquire(blocking=False):
             running = next(iter(cancel.running()), None)
-            if running and not files and self._beside(chat_id, text, running, root, emit):
+            if running and not files and self._beside(chat_id, text, running, root, lambda e: emit({**e, "beside": True})):
                 return
-            emit({"type": "progress", "text": side.queued_text(text or files[0].name, running, 0)})
-            self.lock.acquire()
+            if not self._wait(text or files[0].name, running, emit):
+                return
         self._working = self.thread(chat_id)
         try:
             waits = self._send(chat_id, text, emit, root, file, selection, files)
@@ -158,7 +159,7 @@ class HubSession:
             self.lock.release()
         if waits is None:
             return
-        if files or not self._beside(chat_id, text, waits, root, emit):          # work: after the patch is settled
+        if files or not self._beside(chat_id, text, waits, root, lambda e: emit({**e, "beside": True})):          # work: after the patch is settled
             emit({"type": "error", "later": text, "message": f"{side.describe(waits)} Bạn duyệt hoặc huỷ nó trước, rồi gửi lại yêu cầu này."})
         if question := self.pending(chat_id):
             emit({**question, "again": True})
@@ -188,7 +189,7 @@ class HubSession:
                 return self._quick(chat_id, found[0], found[1], text, root, emit)
             done = quick.natural(text, self._quick_context(chat_id, root))      # "mở youtube …": code, 0 requests
             if done:
-                return emit({"type": "reply", "agent": "open", "text": with_files(done), "cost": "", "models": []})
+                return self._local("open", done, emit)
         from ...cli import parse_route
         from ...registry import AGENTS
         forced, body = parse_route(text, [a.name for a in AGENTS])
@@ -243,6 +244,19 @@ class HubSession:
             self._asked.pop(thread, None)
 
     # ------------------------------------------------------------------ internals
+    def _wait(self, label: str, running: cancel.Turn | None, emit: Emit) -> bool:
+        """This has to come after the running work. True: it is over, the lock is ours."""
+        emit({"type": "progress", "text": side.queued_text(label, running, 0)})
+        return self.lock.acquire()
+
+    def _shown(self, reply: str) -> dict:
+        """How this interface shows an answer."""
+        return {"text": with_files(reply)}
+
+    def _local(self, agent: str, reply: str, emit: Emit) -> None:
+        """An answer made by code: no model, not kept in the history."""
+        emit({"type": "reply", "agent": agent, **self._shown(reply), "cost": "", "models": [], "saved": False})
+
     def _beside(self, chat_id: str, text: str, running: cancel.Turn, root: str | None, emit: Emit) -> bool:
         """Answer while ``running`` goes on (or waits for a yes), in a throw-away graph thread that starts from the saved
         conversation. False: this is work that has to wait; nothing was done."""
@@ -253,7 +267,7 @@ class HubSession:
         from .commands import SERVER_COMMANDS
         forced, body = parse_route(text, [a.name for a in AGENTS])
         if forced is None and side.asks_progress(body):
-            emit({"type": "reply", "agent": "hub", "text": side.progress_text(running, []), "cost": "", "models": [], "beside": True})
+            self._local("hub", side.progress_text(running, []), emit)
             return True
         if forced and (forced not in side.ALLOWED or not body):
             return False
@@ -279,7 +293,7 @@ class HubSession:
                         self._quick(chat_id, command[0], command[1], text, root, emit)
                         return True
                     if done := quick.natural(text, ctx):
-                        emit({"type": "reply", "agent": "hub", "text": with_files(done), "cost": "", "models": [], "beside": True})
+                        self._local("hub", done, emit)
                         return True
                 payload = {"messages": [*side.conversation(self.store, thread, running if running.waits or thread == self._working else None), HumanMessage(body)], "forced": forced}
                 if project := ctx.project:
@@ -288,12 +302,12 @@ class HubSession:
                 last = (result.get("messages") or [AIMessage("")])[-1]
                 if "__interrupt__" in result or "hub_later" in (last.additional_kwargs or {}):
                     return False
-                reply = with_files(act.unpack(last))
-                agent = result.get("handoff") or result.get("next") or forced or "hub"
+                shown = self._shown(act.unpack(last))
+                reply, agent = shown["text"], result.get("handoff") or result.get("next") or forced or "hub"
                 self.store.save_turn(thread, body, reply, agent)
                 record_turn(body, agent, self.interface)
                 self._talked.setdefault(thread, []).append((body, reply[:2000]))
-                emit({"type": "reply", "agent": agent, "text": reply, "cost": TRACKER.turn_summary(), "models": list(TRACKER.turn_models), "beside": True})
+                emit({"type": "reply", "agent": agent, **shown, "cost": TRACKER.turn_summary(), "models": list(TRACKER.turn_models)})
             except quick.Busy:
                 return False
             except cancel.Stopped:
@@ -331,7 +345,7 @@ class HubSession:
         if kind == CHOICE:
             event["options"] = [{"answer": str(n), "label": label} for n, label in choice_options(text)]
         if kind == APPROVAL:
-            event["changes"], event["root"] = collect_changes(self.app, config)
+            event["changes"], event["root"] = collect_changes(self.app, config, self.change_fields)
             event["new_project"] = "📁 Tạo dự án MỚI tại" in text
         return event
 
@@ -359,10 +373,11 @@ class HubSession:
 
     def _direct_reply(self, chat_id: str, asked: str, agent: str, reply: str, emit: Emit) -> None:
         from ...model_router import TRACKER
-        self.store.save_turn(self.thread(chat_id), asked, reply, agent)
+        shown = self._shown(reply)
+        self.store.save_turn(self.thread(chat_id), asked, shown["text"], agent)
         from ...usage import record_turn
         record_turn(asked, agent, self.interface, source="command")
-        emit({"type": "reply", "agent": agent, "text": reply, "cost": TRACKER.turn_summary(),
+        emit({"type": "reply", "agent": agent, **shown, "cost": TRACKER.turn_summary(),
               "models": list(TRACKER.turn_models)})
 
     def _dismiss(self, chat_id: str, kind: str, emit: Emit) -> bool:
@@ -398,14 +413,14 @@ class HubSession:
             TRACKER.begin_turn()
         try:
             with progress.listening(lambda t: emit({"type": "progress", "text": t})), cancel.turn(text):
-                reply = with_files(command.run(arg, ctx))
+                reply = command.run(arg, ctx)
         except cancel.Stopped:
             return emit({"type": "error", "message": cancel.stopped_text()})
         except Exception as exc:
             return emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
         if command.uses_llm(arg):
             return self._direct_reply(chat_id, text, command.name, reply, emit)
-        emit({"type": "reply", "agent": command.name, "text": reply, "cost": "", "models": []})
+        self._local(command.name, reply, emit)
 
     def _command(self, chat_id: str, name: str, arg: str, root: str | None, emit: Emit) -> None:
         from ...model_router import TRACKER
@@ -432,7 +447,7 @@ class HubSession:
             return emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
         if name in USES_LLM:
             return self._direct_reply(chat_id, f"/{name} {arg}".strip(), name, reply, emit)
-        emit({"type": "reply", "agent": name, "text": reply, "cost": "", "models": []})
+        self._local(name, reply, emit)
 
     def _run(self, chat_id: str, payload, emit: Emit) -> None:
         from ...model_router import TRACKER
@@ -460,7 +475,8 @@ class HubSession:
         last = result["messages"][-1]
         agent = result.get("handoff") or result.get("next") or getattr(last, "name", None)
         asked, forced = self._asked.pop(thread, ("(câu hỏi trước khi khởi động lại)", None))
-        reply = with_files(act.unpack(last))
+        shown = self._shown(act.unpack(last))
+        reply = shown["text"]
         self.store.save_turn(thread, asked, reply, agent or forced)
         from ...usage import record_turn
         record_turn(asked, agent or forced, self.interface)
@@ -468,7 +484,7 @@ class HubSession:
         if root:
             self.store.set_active_project(thread, root)
         compact_thread(getattr(self.app, "checkpointer", None), thread)
-        emit({"type": "reply", "agent": forced or agent or "hub", "text": reply,
+        emit({"type": "reply", "agent": forced or agent or "hub", **shown,
               "cost": TRACKER.turn_summary(), "models": list(TRACKER.turn_models),
               "applied": thread in self._approved})
         self._approved.discard(thread)

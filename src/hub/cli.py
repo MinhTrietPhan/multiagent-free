@@ -900,6 +900,9 @@ def main():
     if sys.argv[1:2] == ["update"]:       # `hub update [--check]`: no hub, no LLM, just git/pip/npm
         from .updater import main as update_main
         raise SystemExit(update_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["web"]:          # `hub web`: the chat window (Agent Hub.bat)
+        from .interfaces.web.launch import main as web_main
+        raise SystemExit(web_main(sys.argv[2:]))
     if sys.argv[1:2] == ["telegram"]:     # `hub telegram start|stop|status|autostart on|off`: the bot in the background
         from .interfaces.telegram.service import main as telegram_main
         raise SystemExit(telegram_main(sys.argv[2:]))

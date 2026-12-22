@@ -237,7 +237,7 @@ def run(commands: list[str], said: str, look: bool = False, ctx: quick.Context |
         why, askable = problem(command, said, look, asked)
         if why and askable and ctx.interface != "schedule":
             fits = len(f"q|{command}".encode()) <= 64
-            out.append(Result(command, f"❓ Bạn xác nhận giúp: `{command}`" + ("" if fits and ctx.interface == "telegram" else " (gõ lệnh này để chạy)"),
+            out.append(Result(command, f"❓ Bạn xác nhận giúp: `{command}`" + ("" if fits and ctx.shows_buttons else " (gõ lệnh này để chạy)"),
                               ran=False, buttons=[[("✅ Đồng ý", command)]] if fits else []))
             continue
         if why:

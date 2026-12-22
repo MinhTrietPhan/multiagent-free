@@ -307,7 +307,9 @@ là đủ, không cần build lại extension. Bot Telegram mở tay trong termi
 
 ## Bắt đầu sử dụng
 
-**CLI:** gõ `hub`, rồi nói bình thường; hub tự chọn agent. Gọi thẳng agent bằng `/tên`:
+**Cửa sổ chat (Windows):** bấm đúp `Agent Hub.bat`. Xem [Cửa sổ chat](#cửa-sổ-chat-trên-máy-tính).
+
+**CLI:** bấm đúp `Agent Hub - cua so lenh.bat` hoặc gõ `hub`, rồi nói bình thường; hub tự chọn agent. Gọi thẳng agent bằng `/tên`:
 
 ```text
 giải thích file src/main.py làm gì
@@ -405,6 +407,19 @@ Ví dụ: `HUB_MODELS=gemini-2.5-flash-lite,gemini-2.5-flash,groq:llama-3.3-70b-
 - **Cache câu trả lời:** research 6 giờ, supervisor 1 giờ (`HUB_CACHE_TTL_<AGENT>`). Code Agent không bao giờ dùng cache.
 - **Thứ tự prompt:** phần cố định đặt trước (quy tắc, bản đồ repo), phần thay đổi đặt sau, để Gemini tận dụng implicit caching.
 - **Không tốn request điều phối:** câu rõ ràng như "tin tức…", "sửa hàm…", "giải thích…", "tìm hàm…", "tiếp tục" được Python định tuyến. Câu mơ hồ vào thẳng Chat: Chat tự trả lời (1 request) hoặc chuyển việc cho agent phù hợp.
+
+## Cửa sổ chat trên máy tính
+
+Bấm đúp `Agent Hub.bat` (hoặc gõ `hub web`). Hub mở một cửa sổ riêng bằng Edge hay Chrome có sẵn trên máy, không cần cài thêm gì.
+
+- Cột trái là các dự án và cuộc trò chuyện cũ. Bấm **Mở dự án khác** để chọn thư mục.
+- Bản sửa code hiện từng dòng thêm và xoá, có nút **Duyệt và ghi vào file** và **Huỷ**. Sửa xong có nút **Hoàn tác**.
+- Khi `/code` đang chạy bạn vẫn hỏi chuyện khác được. Việc sửa code tiếp theo nằm ở "Chờ tới lượt" ngay trên ô nhập.
+- Kéo file hoặc dán ảnh vào cửa sổ để gửi kèm. Gõ `/` để xem lệnh, `Esc` để dừng, `Ctrl+Shift+O` để mở cuộc trò chuyện mới.
+- Đóng cửa sổ là hub tự tắt (đang làm dở thì làm xong mới tắt). Mở lại là chạy code mới nhất trong thư mục.
+
+Trang chỉ mở được trên chính máy này (`127.0.0.1`), kèm mã riêng cho mỗi lần chạy. Lỗi khi mở nằm ở `~/.agent-hub/logs/web.log`.
+Tên môi trường conda trong hai file `.bat` là `agent-hub`; bạn dùng tên khác thì sửa ở đó.
 
 ## CLI
 
@@ -1083,7 +1098,7 @@ src/hub/
 ├── review.py, pr_review.py, review_store.py                 # /review, /review pr, góp ý cho /code sửa theo review
 ├── voice.py, images.py, documents.py                        # tin nhắn thoại, ảnh, PDF/DOCX
 ├── agents/  chat, qa, search, context, research, code, git, run, data, browse
-└── interfaces/  telegram, vscode                            # (CLI: cli.py, MCP: mcp_server.py)
+└── interfaces/  telegram, vscode, web                            # (CLI: cli.py, MCP: mcp_server.py)
 ```
 
 `approval`, `ask` và `commands` là các node riêng, không gọi LLM: LangGraph chạy lại cả node bị gián đoạn khi resume, nên cách này đảm bảo patch bạn đã duyệt chính là patch được áp dụng.

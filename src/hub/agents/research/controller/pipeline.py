@@ -796,7 +796,7 @@ def run_research(query: str, deep: bool | None = None, history: str = "", asked:
     if _debug():
         return format_report(state, items, dropped)
     ctx = current()
-    chat_app = ctx is not None and ctx.interface in {"telegram", "schedule"}
+    chat_app = ctx is not None and ctx.interface in {"telegram", "web", "schedule"}
     answer = format_compact(state, items, linked=chat_app)
     if not items:
         return answer

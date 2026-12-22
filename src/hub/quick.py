@@ -45,13 +45,22 @@ class Busy(Exception):
 class Context:
     """Who asks, from where."""
 
-    interface: str = "cli"               # cli | telegram | vscode | schedule
+    interface: str = "cli"               # cli | telegram | vscode | web | schedule
     chat_id: int = 0
     user_id: int = 0
     project: str | None = None
     store: Any = None                    # MemoryStore
     thread: str = ""
     extra: dict = field(default_factory=dict)
+
+    @property
+    def shows_buttons(self) -> bool:
+        return self.interface in {"telegram", "web"}
+
+    @property
+    def at_computer(self) -> bool:
+        """The user sits in front of the computer the hub runs on."""
+        return self.interface in {"cli", "vscode", "web"}
 
     @property
     def in_group(self) -> bool:

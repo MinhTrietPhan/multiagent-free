@@ -36,6 +36,7 @@ _PLAIN = {"app", "src", "code", "source", "project", "main", "repo", "source cod
 _HALF = {"frontend", "backend", "server", "client", "web", "api"}
 _SYSTEM = {"windows", "program files", "program files (x86)", "programdata", "appdata", "recovery", "perflogs",
            "system volume information", "intel", "msocache"}
+ALLOWED_NOW = "Bạn vừa cho phép agent đọc thư mục này và sửa file khi bạn duyệt. Xem hoặc bỏ: `/allow`"
 NEW_TALK = "Hội thoại mới của dự án này."
 _paths: dict[str, Path] = {}                  # short id of a button → folder
 _listed: dict[str, list[Path]] = {}           # owner → what "/project 2" means
@@ -153,6 +154,10 @@ def subfolders(folder: Path) -> list[Path]:
     except OSError:
         return []
     return sorted(out, key=lambda p: p.name.casefold())
+
+
+def is_project(folder: Path) -> bool:
+    return _is_project_dir(folder)
 
 
 def settle(folder: Path) -> tuple[Path, list[Path]]:
@@ -357,11 +362,25 @@ def enter(desk: Desk, folder: Path, whole: bool = False) -> Reply:
         _listed[desk.owner] = shown
         return Reply(f"`{root}` chứa {len(several)} dự án. Bạn muốn làm cái nào?\n" + "\n".join(f"{i}. {p.name}" for i, p in enumerate(shown, 1)),
                      buttons=[*_rows([(f"📂 {p.name[:28]}", f"/project {key(p)}") for p in shown]), [("✅ Cả thư mục này", f"/project dùng {key(root)}")]])
-    extra = ""
-    if not allowed(root):
-        add_workspace_root(root)
-        extra = "Bạn vừa cho phép agent đọc thư mục này và sửa file khi bạn duyệt. Xem hoặc bỏ: `/allow`"
-    return card(desk, root, desk.go(str(root)), extra)
+    return card(desk, root, desk.go(str(root)), ALLOWED_NOW if _allow(root) else "")
+
+
+def _allow(root: Path) -> bool:
+    """True when the folder was not allowed before."""
+    if allowed(root):
+        return False
+    add_workspace_root(root)
+    return True
+
+
+def choose(folder: Path) -> tuple[Path, bool]:
+    """(the project of a folder picked in a list, whether that has just allowed it). ValueError: not a folder to work in."""
+    if not folder.is_dir():
+        raise ValueError(f"Không thấy thư mục {folder}")
+    root, _several = settle(folder.resolve())
+    if reason := too_broad(root):
+        raise ValueError(f"Không chọn được {root}: thư mục này {reason}. Hãy chọn thư mục của một dự án.")
+    return root, _allow(root)
 
 
 def card(desk: Desk, root: Path, went_on: bool, extra: str = "") -> Reply:

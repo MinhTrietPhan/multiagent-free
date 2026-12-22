@@ -183,7 +183,7 @@ def find_command(arg: str, ctx, where=None, send: bool = False) -> str:
     more = f" (hiện {len(shown)} file mới nhất)" if len(found) > len(shown) else ""
     lines = [f"🔎 {len(found)} file khớp{more}:", *(f"{i}. {_line(p)}" for i, p in enumerate(shown, 1))]
     buttons = [[(f"{i}. {p.name}"[:40], f"/find gui {i} {token}")] for i, p in enumerate(shown, 1)]
-    return Reply("\n".join(lines), buttons=buttons if ctx.interface == "telegram" else [])
+    return Reply("\n".join(lines), buttons=buttons if ctx.shows_buttons else [])
 
 
 _ASK = re.compile(r"^(?:(?:hay|ban|giup toi) )?(?:gui|lay)(?: (?:giup|gium|ho))?(?: cho)? (?:toi|minh|em|anh|chi)\b.*"

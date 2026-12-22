@@ -72,7 +72,7 @@ def close_command(arg: str, ctx, listing=None) -> str:
     if found := re.fullmatch(r"id:(\d+)", arg):                                    # a button of the list below
         targets = [w for w in shown if w.handle == int(found.group(1))]
     elif is_current(arg):
-        if ctx is not None and ctx.interface in {"cli", "vscode"}:
+        if ctx is not None and ctx.at_computer:
             return Reply("Cửa sổ đang ở trước là cửa sổ bạn đang gõ. Nói tên ứng dụng cần đóng giúp tôi, ví dụ «đóng chrome».", ok=False)
         targets = [w for w in shown if w.handle == windows.front()] or [w for w in shown if not w.minimized][:1]
     else:
