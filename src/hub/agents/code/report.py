@@ -190,9 +190,15 @@ def render_diff_page(state: dict, number: int | None) -> str:
             "Trả lời: y = áp dụng · n = huỷ · diff <số> = xem file khác. Nội dung khác = huỷ.")
 
 
+def latest_results(results: list[dict] | None) -> list[dict]:
+    """How every command ended: one that failed, was repaired and passed is not an open problem."""
+    last = {r.get("cmd"): n for n, r in enumerate(results or []) if not r.get("skipped")}
+    return [r for n, r in enumerate(results or []) if r.get("skipped") or last[r.get("cmd")] == n]
+
+
 def went_well(state: dict) -> bool:
     """Applied, checks green, nothing left open: the user needs the result, not how it was reached."""
-    results = [*(state.get("check_results") or []), *(state.get("command_results") or [])]
+    results = [*(state.get("check_results") or []), *latest_results(state.get("command_results"))]
     return bool(state.get("applied_all")) and all(r["ok"] or r.get("skipped") for r in results) and not any(
         state.get(key) for key in ("error", "need_repair", "cancelled", "stalled", "stopped"))
 
@@ -205,7 +211,7 @@ def render_report(state: dict, git_stat: str | None = None) -> str:
     commands = state.get("command_results") or []
     created = [a["path"] for a in applied if a["action"] == "create"]
     modified = [a["path"] for a in applied if a["action"] == "modify"]
-    failed = [r for r in [*results, *commands] if not r["ok"]]
+    failed = [r for r in [*results, *latest_results(commands)] if not r["ok"]]
     error = state.get("error")
 
     if error and not applied:

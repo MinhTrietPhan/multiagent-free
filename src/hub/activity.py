@@ -16,7 +16,7 @@ from .memory.store import data_dir
 KEEP, HOURS = 8, 2
 COMMANDS = {"youtube", "app", "media", "screen", "remind", "timer", "watch", "weather", "status", "say", "open", "close", "show"}
 READERS = {"quick:natural_open", "opener:natural_choice", "desktop:natural_app", "desktop:natural_screen", "window_control:natural", "reminders:natural",
-           "watch:natural", "brief:natural_weather", "status:natural"}
+           "watch:natural", "brief:natural_weather", "status:natural", "understand:natural"}
 _lock = threading.Lock()
 
 
@@ -45,6 +45,35 @@ def record(ctx, said: str, done: str) -> None:
             _path().write_text(json.dumps(kept, ensure_ascii=False), encoding="utf-8")
     except OSError:
         pass                                            # only a help for the next answer
+
+
+def talked(ctx, since: float) -> None:
+    """An agent turn that started at ``since`` is over. When it did nothing on the computer, the conversation is about
+    something else now, and "nữa đi" no longer means the volume (see ``latest``)."""
+    from .opener import chat_key
+    if ctx is None:
+        return
+    try:
+        with _lock:
+            saved = _load()
+            items = saved.get(chat_key(ctx)) or []
+            if items and items[-1]["at"] < since:
+                items[-1]["past"] = True
+                _path().write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def latest(ctx, seconds: float) -> dict | None:
+    """The last act of this chat when it is what the chat is still about, else None."""
+    item = next(iter(recent(ctx)[-1:]), None)
+    return item if item and not item.get("past") and time.time() - item["at"] < seconds else None
+
+
+def kind_of(ctx, seconds: float = 900) -> str:
+    """"timer" when the last act of this chat set, changed or listed a reminder or a timer."""
+    item = latest(ctx, seconds)
+    return "timer" if item and re.match(r"⏰ (?:Sẽ|Đã)|⏳ (?:Sẽ|Đã)|\*\*Đang chờ|.*\n?⏳ Sẽ ", item["done"]) else ""
 
 
 def recent(ctx) -> list[dict]:

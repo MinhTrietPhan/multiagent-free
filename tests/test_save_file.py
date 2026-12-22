@@ -137,3 +137,18 @@ def test_a_page_goes_to_the_desktop_without_asking(tmp_path, monkeypatch):
     with pytest.raises(BaseException):
         graph.invoke({"messages": [HumanMessage("viết 1 trang html chủ đề bạn tự chọn")]}, config)
     assert graph.get_state(config).values.get("project_root", "").startswith(str(tmp_path))
+
+
+def test_files_the_code_agent_already_made_are_pointed_at(tmp_path, monkeypatch):
+    from hub.agents.qa.project import add_workspace_root
+    from hub.save_file import save
+    monkeypatch.setenv("HUB_DATA_DIR", str(tmp_path / "data"))
+    made = tmp_path / "Desktop" / "trang-gioi-thieu"
+    made.mkdir(parents=True)
+    (made / "index.html").write_text("<html></html>", encoding="utf-8")
+    add_workspace_root(made)
+    told = [{"role": "user", "content": "tạo trang giới thiệu"}, {"role": "assistant", "content": f"✅ Đã tạo {made}"}]
+    reply = save("tạo file ra desktop", told)
+    assert "đã có sẵn" in reply and str(made / "index.html") in reply and reply.ok
+    assert "Chưa thấy" in save("tạo file ra desktop", [{"role": "assistant", "content": "Chào bạn"}])
+    assert "Chưa thấy" in save("lưu file vào downloads", told)            # it is not there: nothing false is said

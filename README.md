@@ -357,9 +357,13 @@ Theo điều khoản của bản miễn phí, Google có thể dùng nội dung 
 - **Nhật ký gửi đi** lưu ở `<HUB_DATA_DIR>/egress.jsonl`, mỗi dòng gồm thời gian, agent, model, số ký tự/token, số mục đã che theo loại và hash. Không lưu nội dung, trừ khi bật `HUB_EGRESS_LOG_FULL=true`, khi đó lưu bản đã che để bạn tự kiểm tra. Xem bằng `/privacy`.
 - QA chỉ gửi **đường dẫn tương đối** và chỉ gửi những dòng memory liên quan tới câu hỏi.
 
-**Model khác ngoài Gemini (tuỳ chọn, mặc định tắt)** ([src/hub/providers.py](src/hub/providers.py)):
+**Model khác ngoài Gemini (tuỳ chọn)** ([src/hub/providers.py](src/hub/providers.py)):
 
-Hết quota Gemini thì hub chuyển sang model kế tiếp trong pool, kể cả model của nhà cung cấp khác. Thêm vào `HUB_MODELS` (hoặc `HUB_MODEL_<AGENT>`) tên có tiền tố:
+**Tự dự phòng:** có `GROQ_API_KEY` hoặc `OPENROUTER_API_KEY` và không đặt `HUB_MODELS` thì khi mọi model Gemini hết lượt, hub tự chuyển sang nhà cung cấp đó; Gemini luôn được gọi trước.
+Trò chuyện và hiểu câu dùng Groq trước (nhanh); Code Agent dùng OpenRouter trước vì gói free của Groq chỉ nhận 8.000 token mỗi phút. Dòng chi phí dưới câu trả lời ghi rõ "nhờ …" khi không phải Gemini trả lời. Tắt: `HUB_FALLBACK=0`; tự chọn: `HUB_FALLBACK=groq:…,openrouter:…`.
+Ảnh và tin nhắn thoại vẫn chỉ gửi cho Gemini.
+
+Muốn tự xếp cả danh sách thì thêm vào `HUB_MODELS` (hoặc `HUB_MODEL_<AGENT>`) tên có tiền tố:
 
 | Tiền tố | Nhà cung cấp | Cần | Ghi chú |
 |---|---|---|---|
@@ -466,7 +470,8 @@ Các lệnh khác trong CLI:
   không bị "quên" như khi chỉ cắt cửa sổ; checkpoint trên đĩa cũng nhỏ lại. Lịch sử đầy đủ vẫn còn cho `/recall`.
   Có ở CLI, Telegram và VS Code (mỗi khung chat nén riêng).
 - `/review [đường dẫn]`: review các thay đổi chưa commit của project đang chọn (1 request). `/review pr <số> [gửi]`: review một pull request GitHub, `gửi` để đăng góp ý lên PR. Xem [Tiện ích](#tiện-ích).
-- `/undo`, `/undo list`, `/undo <id>`, `/undo yes <id>`: xem hoặc hoàn tác một lần sửa code của `/code` (0 request).
+- `/undo`, `/undo list`, `/undo <id>`, `/undo yes <id>`: xem hoặc hoàn tác một lần sửa code của `/code` (0 request). Ngay sau khi sửa code, nói "trả lại như cũ đi" là hoàn tác luôn lần vừa sửa.
+- Nói tiếp một câu ngắn cũng được, đều 0 request: "đổi thành 9h" (dời lời nhắc vừa đặt), "khỏi nhắc nữa", "nhắc trước 15 phút", "mở nhạc rồi 1 tiếng nữa tắt máy", "xem xong rồi tắt", "mở word với chrome", "máy sao chậm vậy", "cuối tuần Đà Lạt có mưa không".
 - `/doc <đường dẫn> | <câu hỏi>`: hỏi một file PDF/DOCX/văn bản/code hoặc ảnh; bỏ câu hỏi để tóm tắt (1 request).
 - **Ảnh trong terminal** (Gemini đọc ảnh trực tiếp, không cần model khác):
   - Kéo file ảnh vào cửa sổ terminal (đường dẫn được dán vào tin nhắn), hoặc chụp bằng `Win+Shift+S` rồi gõ `/paste [câu hỏi]`.
@@ -1380,7 +1385,8 @@ HUB_PROJECT_SCAN_DEPTH=4
 - **Bộ nhớ hội thoại của QA** dùng một ngân sách chung `HUB_QA_HISTORY_CHARS` (mặc định 8000 ký tự): 2 lượt gần nhất giữ nguyên văn (`HUB_QA_VERBATIM_TURNS`, mỗi câu trả lời tối đa `HUB_QA_VERBATIM_CHARS`), các lượt cũ hơn được rút gọn thành trích yếu có nhãn `[qa]`/`[code]`/`[context]`, tối đa `HUB_QA_DIGEST_CHARS` mỗi lượt và `HUB_QA_HISTORY_TURNS` lượt. Nhờ vậy QA hiểu "cái đó / file kia / làm tiếp" mà không gửi lại toàn bộ hội thoại.
 - Thông tin cần sống qua nhiều phiên thì để trong memory, không để trong history:
   - `/remember <ghi chú>` ghi vào `.hub/project_memory.md` của project đang làm việc.
-  - `/memory add <ghi chú>` ghi vào `~/.agent-hub/user_memory.md`, dùng cho mọi project.
+  - Nhắn **«nhớ là tôi thích trả lời ngắn»** là lưu ngay vào `~/.agent-hub/user_memory.md`, dùng cho mọi project (0 request, có nút ↩ Quên). `/memory` xem, `/memory thêm <…>`, `/memory quên <số>`.
+    Chat, QA và Code Agent đều đọc ghi nhớ này. Câu có mật khẩu/key không được lưu; trong nhóm Telegram thì không đọc, không ghi. Nói "hôm trước", "lần trước" thì Chat và QA tìm lại các cuộc trò chuyện cũ trên máy.
   - **Agent tự đề xuất, bạn duyệt mới lưu.** Sau mỗi câu trả lời, hub đọc câu bạn vừa gõ bằng luật cố định
     (0 request): câu nói về bạn hay cách bạn muốn làm việc ("tôi đang dùng Windows 11", "từ giờ trả lời ngắn gọn",
     "nhớ là dự án này dùng pnpm") thành **một** đề xuất 💡. Telegram và VS Code có nút **💾 Lưu / Bỏ qua**; CLI hỏi

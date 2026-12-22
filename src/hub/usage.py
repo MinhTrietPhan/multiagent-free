@@ -174,6 +174,13 @@ def parse_limits(raw: str | None = None) -> dict[str, Limit]:
     return limits
 
 
+def known_limits() -> dict[str, Limit]:
+    """HUB_LIMITS, and what the free keys of other providers are known to allow (config.FREE_LIMITS)."""
+    from .config import FREE_LIMITS, fallback_models
+    used = set(fallback_models()) | set(fallback_models("code"))
+    return {**{m: limit for m, limit in parse_limits(FREE_LIMITS).items() if m in used}, **parse_limits()}
+
+
 class RateLimiter:
     """In-process sliding windows (RPM/TPM) + ledger-backed daily count (RPD)."""
 
@@ -184,7 +191,7 @@ class RateLimiter:
 
     @property
     def limits(self) -> dict[str, Limit]:
-        return parse_limits() if self._limits is None else self._limits
+        return known_limits() if self._limits is None else self._limits
 
     def wait_seconds(self, model: str, est_tokens: int, ledger: UsageLedger | None = None) -> float | None:
         """0 = go now, >0 = wait that long, None = daily quota used up (skip this model)."""
@@ -436,28 +443,30 @@ def usage_report(arg: str = "") -> str:
                      + (f" · {total_cached} cache" if total_cached else ""))
     if failed := len(UsageLedger().problems(1)):
         lines.append(f"  ⚠ {failed} lần model lỗi hoặc trả lời rỗng hôm nay: /usage errors")
-    limits = parse_limits()
+    limits = known_limits()
     if limits:
         ledger = UsageLedger()
-        lines.append("Giới hạn đã cấu hình (HUB_LIMITS):")
+        lines.append("Giới hạn đã cấu hình (HUB_LIMITS) và của gói free bên khác:" if len(limits) > len(parse_limits()) else "Giới hạn đã cấu hình (HUB_LIMITS):")
         for model in [m for m in MODEL_POOL if m in limits] + [m for m in limits if m not in MODEL_POOL]:
             limit = limits[model]
             used = ledger.requests_today(model)
             left = f"còn {max(0, limit.rpd - used)}/{limit.rpd} RPD" if limit.rpd else "RPD không giới hạn"
             lines.append(f"  {model:<28} {left} · {limit.rpm or '∞'} RPM · {limit.tpm or '∞'} TPM")
-    else:
+    if not parse_limits():
         lines.append("Chưa đặt HUB_LIMITS: hub không chặn trước theo RPM/RPD (chỉ xử lý khi Gemini trả 429).")
     return "\n".join(lines)
 
 
 def receivers() -> str:
     """Who gets the prompts of the configured pool (Ollama stays on this machine)."""
-    from .config import MODEL_POOL
+    from .config import MODEL_POOL, fallback_models
     from .providers import provider_of
     names = {"": "Google Gemini", "groq": "Groq", "openrouter": "OpenRouter (và nhà cung cấp model nó chuyển tới)",
              "ollama": "Ollama trên máy này (không ra internet)"}
     found = list(dict.fromkeys(provider_of(m) for m in MODEL_POOL))
-    return "; ".join(names.get(p, p) for p in found) or "(pool rỗng)"
+    later = [p for p in dict.fromkeys(provider_of(m) for m in [*fallback_models(), *fallback_models("code")]) if p not in found]
+    return ("; ".join(names.get(p, p) for p in found) or "(pool rỗng)") + (
+        "; khi Gemini hết lượt: " + ", ".join(names.get(p, p) for p in later) + " (tắt: HUB_FALLBACK=0)" if later else "")
 
 
 def privacy_report(limit: int = 8) -> str:

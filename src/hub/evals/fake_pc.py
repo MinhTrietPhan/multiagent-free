@@ -213,8 +213,9 @@ class FakePC:
                                        "a5f645400000000049454e44ae426082"))
         return path
 
-    def install(self, home: Path) -> FakePC:
-        """Put this computer under the hub, for the rest of the process. ``home``: the folder with Desktop, Downloads…"""
+    def install(self, home: Path, put=setattr) -> FakePC:
+        """Put this computer under the hub, for the rest of the process (a test passes ``monkeypatch.setattr`` as ``put``).
+        ``home``: the folder with Desktop, Downloads…"""
         import webbrowser
 
         from .. import desktop, find_files, opener, pc, playing, status, windows
@@ -242,7 +243,7 @@ class FakePC:
                       "wait_new": lambda before, wanted, seconds=6, listing=None: next((w for w in self.shown if wanted(w)), None),
                       "press": lambda *_a: True, "write": lambda *_a: True, "unfold": lambda *_a: False, "picture": lambda *_a: ""},
             playing: {"tv": lambda: self},
-            opener: {"search_youtube": search, "press_media": self._key, "set_volume": self._set_volume},
+            opener: {"_display_problem": lambda: "", "search_youtube": search, "press_media": self._key, "set_volume": self._set_volume},
             webbrowser: {"open": self._browse},
             pc: {"sleep": self._power("sleep", "😴 Máy sẽ ngủ sau 5 giây."), "lock": self._power("lock", "🔒 Đã khoá máy."),
                  "shutdown": self._power("shutdown", "⏻ Máy sẽ tắt sau 60 giây. Bấm Huỷ nếu đổi ý."), "mute": self._power("mute", "🔇 Đã bật/tắt tiếng."),
@@ -250,6 +251,7 @@ class FakePC:
             desktop: {"installed_apps": lambda refresh=False: [{"name": n, "id": n} for n in APPS], "launch": self._launch,
                       "take_screenshot": self._screenshot},
             status: {"numbers": lambda: {"cpu": 12, "ram": 48, "ram_total": 16.0, "battery": 81, "charging": True}, "disks": lambda: ["C: còn 120/480 GB"],
+                     "heaviest": lambda: [("chrome", 3.2), ("Code", 1.4)],
                      "processes": lambda run=None: sorted({w.program for w in self.shown} | {"explorer", "svchost"}),
                      "fixed_drives": lambda: [("C:", 120.0, 480.0)]},
             find_files: {"roots": lambda: {n: [home / n] for n in ("Desktop", "Downloads", "Documents") if (home / n).is_dir()}},
@@ -259,12 +261,12 @@ class FakePC:
             for name, new in changes.items():
                 if not hasattr(module, name):              # renamed: the hub would touch the real computer from there
                     raise RealComputer(f"{module.__name__}.{name} is gone: fix fake_pc.py")
-                setattr(module, name, new)
+                put(module, name, new)
         for function in (desktop.app_command, desktop.natural_app):               # kept as a default argument, compared with `is`
-            function.__defaults__ = tuple(self._launch_once() if d is real_launch else d for d in function.__defaults__)
-        desktop.launch = self._launch_once()
+            put(function, "__defaults__", tuple(self._launch_once() if d is real_launch else d for d in function.__defaults__))
+        put(desktop, "launch", self._launch_once())
         if hasattr(os, "startfile"):
-            os.startfile = self._start
+            put(os, "startfile", self._start)
         return self
 
     def _launch_once(self):

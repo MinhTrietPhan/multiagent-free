@@ -168,3 +168,67 @@ def test_privacy_names_who_receives_the_prompts(monkeypatch):
     monkeypatch.setattr("hub.config.MODEL_POOL", ["gemini-2.5-flash", "ollama:m", "groq:x"])
     text = usage.receivers()
     assert "Google Gemini" in text and "Ollama trên máy này" in text and "Groq" in text
+
+
+# --------------------------------------------------------------------------- behind Gemini (config.fallback_models)
+def _keys(monkeypatch, *names):
+    monkeypatch.delenv("HUB_MODELS", raising=False)
+    for name in names:
+        monkeypatch.setenv(name, "k")
+
+
+def test_other_providers_come_after_every_gemini_model_and_only_with_a_key(monkeypatch):
+    from hub.model_router import pool_for
+    _keys(monkeypatch)
+    assert not [m for m in pool_for("chat") if ":" in m]
+    _keys(monkeypatch, "GROQ_API_KEY", "OPENROUTER_API_KEY")
+    chat, code = pool_for("chat"), pool_for("code_strong")
+    first = next(n for n, m in enumerate(chat) if ":" in m)
+    assert first >= 1 and all(":" in m for m in chat[first:]) and chat[first].startswith("groq:")
+    assert next(m for m in code if ":" in m).startswith("openrouter:")         # a project does not fit in Groq's free minute
+    assert pool_for("code_alt")[0] == [m for m in code if ":" not in m][1]
+    monkeypatch.setenv("HUB_FALLBACK", "groq:abc")
+    assert [m for m in pool_for("chat") if ":" in m] == ["groq:abc"]
+    monkeypatch.setenv("HUB_FALLBACK", "0")
+    assert not [m for m in pool_for("chat") if ":" in m]
+
+
+def test_a_pool_written_by_the_user_is_left_as_it_is(monkeypatch):
+    from hub.config import fallback_models
+    _keys(monkeypatch, "GROQ_API_KEY")
+    monkeypatch.setenv("HUB_MODELS", "gemini-2.5-flash")
+    assert fallback_models("chat") == []
+
+
+def test_a_prompt_larger_than_groqs_free_minute_is_not_sent_there(monkeypatch):
+    from hub.usage import LIMITER, max_wait_seconds, privacy_report
+    _keys(monkeypatch, "GROQ_API_KEY")
+    model = "groq:openai/gpt-oss-120b"
+    monkeypatch.setattr(LIMITER, "_windows", {})
+    assert LIMITER.wait_seconds(model, 3000) == 0 and LIMITER.wait_seconds(model, 20000) > max_wait_seconds()
+    monkeypatch.setenv("HUB_LIMITS", f"{model}:500000tpm")                      # a paid key
+    assert LIMITER.wait_seconds(model, 20000) == 0
+    assert "khi Gemini hết lượt: Groq" in privacy_report()                      # the user can see who may get the text
+
+
+def test_a_refused_request_goes_to_the_next_provider(monkeypatch, server):
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    server.replies += [(400, {"error": {"message": "bad request"}}, {}), (200, reply("model 2"), {})]
+    tracker = UsageTracker()
+    r = ModelRouter(get_llm_models(["groq:a", "ollama:m"]), tracker=tracker, agent="test")
+    assert r.invoke("hỏi").content == "model 2" and "nhờ ollama:m" in tracker.turn_summary()
+
+
+def test_geminis_shared_input_quota_leaves_the_other_providers(monkeypatch, server):
+    class Gemini:
+        def __init__(self, name):
+            self.model, self.asked = name, 0
+
+        def invoke(self, *_a, **_k):
+            self.asked += 1
+            raise RuntimeError("429 quota generate_content_free_tier_input_token_count")
+    one, two = Gemini("gemini-a"), Gemini("gemini-b")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    server.replies.append((200, reply("groq trả lời"), {}))
+    r = ModelRouter([one, two, *get_llm_models(["groq:llama"])], tracker=UsageTracker(), agent="test")
+    assert r.invoke("hỏi").content == "groq trả lời" and (one.asked, two.asked) == (1, 0)

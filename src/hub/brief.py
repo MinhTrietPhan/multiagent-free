@@ -54,16 +54,19 @@ def _get(url: str, params: dict | None = None) -> bytes:
 
 
 # --------------------------------------------------------------------------- weather
+_SHORT = {"hcm": "Hồ Chí Minh", "tphcm": "Hồ Chí Minh", "tp hcm": "Hồ Chí Minh", "sai gon": "Hồ Chí Minh", "sg": "Hồ Chí Minh", "hn": "Hà Nội",
+          "ha noi": "Hà Nội", "vung tau": "Vũng Tàu", "da lat": "Đà Lạt", "dn": "Đà Nẵng"}
+
+
 def locate(name: str, get=_get) -> dict | None:
     """{"name", "lat", "lon"} of a town; Vietnam first when the name exists in several countries."""
     name = re.sub(r"^(?:tp\.?|thành phố|tỉnh|t\.p\.?)\s+", "", " ".join(name.split()), flags=re.IGNORECASE)
-    name = {"hcm": "Hồ Chí Minh", "tphcm": "Hồ Chí Minh", "sai gon": "Hồ Chí Minh", "sg": "Hồ Chí Minh", "hn": "Hà Nội",
-            "vung tau": "Vũng Tàu"}.get(fold(name), name)
+    name = _SHORT.get(fold(name), name)
     for query in dict.fromkeys((name, fold(name))):
         rows = json.loads(get(GEOCODE, {"name": query, "count": 10, "language": "vi"})).get("results") or []
         if rows:
             best = sorted(rows, key=lambda r: (r.get("country_code") != "VN", -(r.get("population") or 0)))[0]
-            return {"name": best["name"], "lat": best["latitude"], "lon": best["longitude"]}
+            return {"name": best["name"].replace("\u00d0", "Đ"), "lat": best["latitude"], "lon": best["longitude"]}
     return None
 
 
@@ -71,7 +74,8 @@ def _sky(code) -> str:
     return next((text for codes, text in _SKY if code in codes), "")
 
 
-def weather(place: dict, days: int = 2, get=_get) -> list[str]:
+def weather(place: dict, days: int = 2, get=_get, only: tuple = ()) -> list[str]:
+    """One line a day; ``only``: these days of the week (0 = Monday)."""
     data = json.loads(get(FORECAST, {
         "latitude": place["lat"], "longitude": place["lon"], "timezone": "auto", "forecast_days": days,
         "current": "temperature_2m,weather_code",
@@ -79,6 +83,8 @@ def weather(place: dict, days: int = 2, get=_get) -> list[str]:
     daily, now = data["daily"], data.get("current") or {}
     lines = []
     for i, day in enumerate(daily["time"][:days]):
+        if only and datetime.fromisoformat(day).weekday() not in only:
+            continue
         label = ("Hôm nay", "Ngày mai")[i] if i < 2 else f"{DAY_NAMES[datetime.fromisoformat(day).weekday()].capitalize()}"
         rain = daily["precipitation_probability_max"][i]
         text = f"{label}: {_sky(daily['weather_code'][i])}, {daily['temperature_2m_min'][i]:.0f}–{daily['temperature_2m_max'][i]:.0f}°C"
@@ -89,7 +95,7 @@ def weather(place: dict, days: int = 2, get=_get) -> list[str]:
     return lines
 
 
-def weather_command(arg: str, _ctx, get=_get, days: int = 3) -> str:
+def weather_command(arg: str, _ctx, get=_get, days: int = 3, only: tuple = ()) -> str:
     place = settings()["place"]
     try:
         if arg.strip():
@@ -98,7 +104,7 @@ def weather_command(arg: str, _ctx, get=_get, days: int = 3) -> str:
                 return f"Không tìm thấy nơi «{arg.strip()}»."
         if not place:
             return "Bạn ở đâu? Đặt một lần: `/brief nơi Đà Nẵng`, hoặc hỏi luôn: `/weather Đà Nẵng`."
-        return f"**Thời tiết {place['name']}**\n" + "\n".join(f"- {x}" for x in weather(place, days, get))
+        return f"**Thời tiết {place['name']}**\n" + "\n".join(f"- {x}" for x in weather(place, days, get, only))
     except Exception as exc:
         return f"Chưa lấy được thời tiết ({type(exc).__name__}). Thử lại sau."
 
@@ -109,11 +115,64 @@ _WEATHER = re.compile(
     r"|(?:hom nay|ngay mai|mai|chieu nay|toi nay)(?: troi)? co (?:mua|nang)(?: khong| ko)?(?: (?:o|tai) (?P<at2>[a-z .]{2,30}))?")
 
 
+# "cuối tuần này đà lạt có mưa ko", "sài gòn mai nóng không": the place stands anywhere, the other words are all known ones
+_WEEKDAYS = {"hai": 0, "2": 0, "ba": 1, "3": 1, "tu": 2, "4": 2, "nam": 3, "5": 3, "sau": 4, "6": 4, "bay": 5, "7": 5}
+_WHEN = re.compile(r"\b(?:(?P<end>cuoi tuan(?: nay)?)|(?P<sunday>chu nhat|cn)|(?:thu|t) ?(?P<day>[2-7]|hai|ba|tu|nam|sau|bay)\b(?: (?:nay|toi))?"
+                   r"|(?P<next>ngay mai|mai|ngay kia|mot)|(?P<week>tuan (?:nay|toi|sau)|may ngay (?:toi|nay))|(?P<now>hom nay|bay gio|hien tai|dang|(?:sang|trua|chieu|toi|dem) nay))\b")
+_SKY_WORD = re.compile(r"\b(?:mua|nang|lanh|nong|ret|thoi tiet|bao nhieu do|nhiet do|am u|giong|bao)\b")
+_ASKED = re.compile(r"\b(?:khong|ko|hong|hem|the nao|sao|ra sao|bao nhieu|nhiu|chua|ha|nhi)\b")
+_SMALL = re.compile(r"\b(?:thoi tiet|troi|co|bi|mua|nang|lanh|nong|ret|bao nhieu|do|nhiet do|am u|giong|bao|to|nhieu|lon|lam|khong|ko|hong|hem|the nao|nhu the nao|ra sao|sao|do"
+                    r"|chua|ha$|nhi|vay|the|ta|a|o|tai|ngoai|thi|ngay|buoi|sang|trua|chieu|toi|dem|nay|xem|cho|minh|biet|giup|du bao|qua|hay|va|se|day)\b")
+
+
+_TOWN = re.compile(r"\b(?:da nang|bao loc|bao lac|bao yen)\b")             # towns whose name holds a word of the weather
+
+
+def _weather_there(text: str, folded: str, ctx, get) -> str | None:
+    said, town = " ".join((text or "").split()), _TOWN.search(folded)
+    if town:
+        folded = " ".join(_TOWN.sub(" , ", folded, count=1).split())
+    if len(folded.split()) > 14 or not _SKY_WORD.search(folded) or not _ASKED.search(folded):
+        return None
+    if re.search(r"\bmua\b", folded) and "mưa" not in said.casefold() and not (
+            re.search(r"\b(?:troi|co) mua (?:khong|ko)$", folded) and (fold(said) == said.casefold() or " mua " in f" {said} ")):
+        return None                                                      # "mua" is also "to buy"
+    when = _WHEN.search(folded)
+    place = re.sub(r"[,.!?]", " ", _WHEN.sub(" ", folded))
+    place = " ".join(_SMALL.sub(" ", place).split())
+    if town:
+        if place:
+            return None
+        place = town.group(0)
+    if not place and not settings()["place"] or len(place.split()) > 4:
+        return None
+    if place:
+        if not town and place not in folded:                                          # its words did not stand together
+            return None
+        try:
+            there = locate(place, get)
+        except Exception:
+            return None
+        if there is None or fold(there["name"]) != place and place not in _SHORT:
+            return None                                                  # no such town: the sentence is about something else
+    days, only = 3, ()
+    if when:
+        if when["end"]:
+            days, only = 7, (5, 6)
+        elif when["sunday"]:
+            days, only = 7, (6,)
+        elif when["day"]:
+            days, only = 7, (_WEEKDAYS[when["day"]],)
+        elif when["week"]:
+            days = 7
+    return weather_command(place, ctx, get, days, only)
+
+
 def natural_weather(text: str, ctx, get=_get) -> str | None:
     folded = fold(" ".join((text or "").split())).strip(" .!?")
     found = _WEATHER.fullmatch(folded)
     if not found:
-        return None
+        return _weather_there(text, folded, ctx, get)
     at = found["at"] or found["at2"] or ""
     if at and not re.search(r" (?:o|tai) ", folded) and (len(at.split()) > 3 or re.search(r"\b(?:gi|khong|anh huong|khi|va)\b", at)):
         return None                                   # "thời tiết đà lạt", not a question about the weather

@@ -161,8 +161,9 @@ def collect(root: Path, timeout: int = 60, python: str = "", run_program: bool =
             code, output = _run(argv, root, timeout)
             output = "\n".join(line for line in output.splitlines()
                                if not re.match(r"^(Found \d+ error|\[\*\]|No fixes available|All checks passed)", line))
-            ok = code == 0 or not output.strip()
-            diag.results.append({"cmd": f"{label}: tên chưa định nghĩa, import hỏng", "ok": ok, "skipped": False,
+            skipped = code == gate.NOT_RUN                   # nobody looked: neither good nor bad
+            ok = skipped or code == 0 or not output.strip()
+            diag.results.append({"cmd": f"{label}: tên chưa định nghĩa, import hỏng", "ok": ok, "skipped": skipped,
                                  "output": output[-MAX_OUTPUT:]})
             if not ok:
                 diag.rerun.append(argv)
@@ -178,16 +179,18 @@ def collect(root: Path, timeout: int = 60, python: str = "", run_program: bool =
                 diag.results.append({"cmd": "pytest", "ok": True, "skipped": True,
                                      "output": "Bỏ qua: không có test hoặc chưa cài pytest."})
             else:
-                diag.results.append({"cmd": "pytest", "ok": code == 0, "skipped": False, "output": output[-MAX_OUTPUT:]})
-                if code != 0:
+                skipped = code == gate.NOT_RUN
+                diag.results.append({"cmd": "pytest", "ok": skipped or code == 0, "skipped": skipped, "output": output[-MAX_OUTPUT:]})
+                if not skipped and code != 0:
                     diag.rerun.append(argv)
 
     for argv in language_checks(root, _source_files(root)):
         label = " ".join([Path(argv[0]).stem, *argv[1:3]])
         progress(f"Chạy kiểm tra: {label}…")
         code, output = _run(argv, root, max(timeout, 120))
-        diag.results.append({"cmd": label, "ok": code == 0, "skipped": False, "output": output[-MAX_OUTPUT:]})
-        if code != 0:
+        skipped = code == gate.NOT_RUN
+        diag.results.append({"cmd": label, "ok": skipped or code == 0, "skipped": skipped, "output": output[-MAX_OUTPUT:]})
+        if not skipped and code != 0:
             diag.rerun.append(argv)
 
     if run_program:
@@ -203,6 +206,10 @@ def collect(root: Path, timeout: int = 60, python: str = "", run_program: bool =
             diag.smoke_failed = not ok
             diag.entry = rel
 
+    if run_program and symptom_text and diag.failed and pyfiles:
+        # it cannot be played now: "không ăn được táo" is looked at once the errors above are gone (replay), or a draft that
+        # only makes the program start again would be called a fix
+        diag.replay = {"symptom": symptom_text}
     if run_program and symptom_text and not diag.failed:
         # a logic bug in a pygame game: play it with keys that match the symptom and record the loop's variables
         from . import game_probe
@@ -233,11 +240,18 @@ def collect(root: Path, timeout: int = 60, python: str = "", run_program: bool =
     return diag
 
 
-def replay(root: Path, how: dict, python: str = "") -> dict:
-    """The same keys after the fix: the conditions that could never be true must be possible now."""
+def replay(root: Path, how: dict, python: str = "") -> dict | None:
+    """The same keys after the fix: the conditions that could never be true must be possible now. None: not a game."""
     from . import game_probe
+    first = not how.get("entry")                            # it did not start before: nothing was played yet
+    if first:
+        if not (entry := game_probe.game_entry(root)):
+            return None
+        how = {"entry": entry, "keys": game_probe.keys_for(how.get("symptom", ""), start=game_probe.start_key(root, entry))}
     progress(f"Chơi thử lại {how['entry']} bằng phím giả…")
     played = game_probe.play(root, how["entry"], how["keys"], 6, python)
+    if first and not played.ran:
+        return None                                          # no pygame here, a menu that waits…: no evidence either way
     stuck = game_probe.impossible(played)
     return {"cmd": PLAYED.format(how["entry"]), "skipped": played.refused,
             "ok": played.refused or played.ran and not played.crashed and not stuck,

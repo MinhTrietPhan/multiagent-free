@@ -123,6 +123,9 @@ def reads_only(argv: list[str], cwd: Path | None = None) -> list[str] | None:
         if rest[options:options + 1] == ["-m"] and rest[options + 1:options + 2] in (["compileall"], ["ruff"]):
             return [argv[0], *([] if "-I" in rest[:options] else ["-I"]), *rest]
         return None
+    if name == "ruff" and rest[:1] == ["check"] and not any(a.startswith(("--fix", "--unsafe")) for a in rest):
+        program = Path(argv[0])                             # ruff parses, it never imports; not one lying in the project
+        return list(argv) if program.is_absolute() and not (cwd and _under(argv[0], Path(cwd).resolve())) else None
     if name == "node" and rest[:1] == ["--check"] and len(rest) == 2:
         return list(argv)
     if name == "node" and rest[:1] == ["node_modules/typescript/bin/tsc"] and "--noEmit" in rest \

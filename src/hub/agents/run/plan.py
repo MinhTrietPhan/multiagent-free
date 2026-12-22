@@ -33,7 +33,7 @@ _VI_WORD = re.compile(r"[ăâđêôơưàảãáạằẳẵắặầẩẫấ�
 # "chạy thử xem", "vậy chạy lại đi": run what this project has. On accent-free text.
 _TRY = re.compile(r"^(?:(?:vay|gio|bay gio|ok|oke|roi|u|hay|ban|giup|cho|toi|minh|em)[\s,]+)*(?:(?:chay|test)\s+thu|chay\s+(?:di|luon|lai|len))"
                   r"(?:\s+(?:xem|di|coi|lai|nhe|nha|luon|len|cho|toi|minh|giup|no|code|game|app|trang|web|chuong trinh|du an|nay|do|sao|the nao"
-                  r"|duoc|chua|khong|ko|phat|cai))*$")
+                  r"|duoc|chua|khong|ko|phat|cai|ra|gi|ket qua|dum|gium|thu|mot|lan|voi))*$")
 
 
 # "code này chạy sao", "giờ chạy game thế nào", "làm sao để mở app lên": how to start it
@@ -45,9 +45,13 @@ _HOW = re.compile(r"\b(?:chay|mo|bat|khoi dong)(?:\s+(?:no|code|game|app|trang|w
 _SPOKEN = re.compile(r"\b(?:nay|sao|chay|giup|toi|minh|nhe|nha|lam|gi|the nao|duoc|khong|di|cho|xem|thu)\b")
 
 
+# "dự án này để làm gì vậy, chạy sao": two questions; the run command answers only one of them
+_WHAT = re.compile(r"\b(?:de lam gi|dung lam gi|lam (?:duoc )?(?:nhung )?gi|la (?:cai )?gi|gom (?:nhung )?gi|co (?:nhung )?gi|noi ve)\b")
+
+
 def wants_how(text: str) -> bool:
     said = " ".join(fold(text).split()).strip(" .!?")
-    return len(said.split()) <= 14 and bool(_HOW.search(said))
+    return len(said.split()) <= 14 and bool(_HOW.search(said)) and not _WHAT.search(said)
 
 
 def is_sentence(line: str) -> bool:

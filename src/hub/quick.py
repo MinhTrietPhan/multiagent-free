@@ -128,6 +128,7 @@ COMMANDS: list[Quick] = [
           "backup:backup_command", private=True),
     Quick("video", "<chủ đề> | dừng", "Làm video bằng công cụ của bạn, xong gửi file về", "video:video_command", private=True),
     Quick("sources", "", "Nguồn của lần research gần nhất: từng trang, link", "agents.research.sources:sources_command"),
+    Quick("memory", "[thêm <…> | quên <số>]", "Điều hub đang nhớ về bạn (nói «nhớ là …» để thêm)", "memory.about:memory_command", private=True),
     Quick("say", "<chữ>", "Đọc thành tiếng (để trống: đọc câu trả lời gần nhất)", "speak:say_command"),
     Quick("voice", "on | auto | off", "Trả lời bằng giọng nói trong Telegram", "speak:voice_command"),
 ]
@@ -139,6 +140,7 @@ NATURAL: list[str] = [
     "backup:natural",
     "watch:natural",
     "reminders:natural",
+    "memory.about:natural",
     "brief:natural",
     "brief:natural_weather",
     "mailbox:natural",
@@ -146,6 +148,7 @@ NATURAL: list[str] = [
     "status:natural",
     "desktop:natural_screen",
     "opener:natural_choice",
+    "understand:natural",
     "window_control:natural",
     "find_files:natural",
     "ledger:natural_note",
@@ -153,7 +156,7 @@ NATURAL: list[str] = [
     "desktop:natural_app",
     "quick:natural_open",
 ]
-PRIVATE_READERS = {"projects:natural", "save_file:natural", "window_control:natural", "status:natural", "desktop:natural_screen", "find_files:natural", "ledger:natural_note", "ledger:natural_expense",
+PRIVATE_READERS = {"understand:natural", "memory.about:natural", "projects:natural", "save_file:natural", "window_control:natural", "status:natural", "desktop:natural_screen", "find_files:natural", "ledger:natural_note", "ledger:natural_expense",
                    "brief:natural", "mailbox:natural", "calendar_feed:natural", "alerts:natural", "backup:natural"}                                      # not in a Telegram group
 
 

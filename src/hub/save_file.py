@@ -125,12 +125,34 @@ def _last_path() -> Path:
     return data_dir() / "saved_last.json"
 
 
+def already_there(text: str, messages: list):
+    """"tạo file ra desktop" after the Code Agent wrote the files itself: say where they are. None: it did not."""
+    from .agents.qa.project import registered_roots
+    from .quick import Reply
+    said = "\n".join(str(m.get("content") if isinstance(m, dict) else m.content) for m in (messages or [])[-6:]
+                     if (m.get("role") if isinstance(m, dict) else getattr(m, "type", "")) in {"assistant", "ai"})
+    place = place_of(text)
+    for root in reversed([Path(r) for r in registered_roots()]):
+        if root.name not in said or not root.is_dir() or place and place.casefold() not in (p.casefold() for p in root.parts):
+            continue
+        files = [f for f in sorted(root.iterdir()) if f.is_file() and not f.name.startswith(".") and f.suffix in EXTENSIONS.values()]
+        if not files:
+            continue
+        main = next((f for f in files if f.name in {"index.html", "main.py"}), files[0])
+        page = main.suffix in {".html", ".svg", ".txt", ".md", ".csv"}
+        if page:
+            _last_path().write_text(json.dumps({"path": str(main)}, ensure_ascii=False), encoding="utf-8")
+        return Reply(f"📁 File đã có sẵn trên máy rồi, tôi tạo ở lượt trước: `{main}`" + (f" (và {len(files) - 1} file khác cùng thư mục)." if len(files) > 1 else "."),
+                     files=[str(main)], buttons=[[("🌐 Mở file", "/save mở")]] if page else [])
+    return None
+
+
 def save(text: str, messages: list, bound: str | None = None):
     """Write the code; a quick.Reply (with the file to send) or a plain reason why not."""
     from .quick import Reply
     found = last_code(messages)
     if found is None:
-        return Reply("Chưa thấy đoạn code nào trong các câu trả lời gần đây để lưu. Nhờ tôi viết code trước, rồi nhắn «lưu ra desktop».", ok=False)
+        return already_there(text, messages) or Reply("Chưa thấy đoạn code nào trong các câu trả lời gần đây để lưu. Nhờ tôi viết code trước, rồi nhắn «lưu ra desktop».", ok=False)
     lang, code = found
     name = name_of(text) or guess_name(lang, code)
     if os.sep in name or "/" in name or name.startswith("."):
@@ -186,7 +208,7 @@ def natural(text: str, ctx):
         return None
     history = _history(ctx)
     if last_code(history) is None:
-        return None                     # nothing to save: maybe a request to write a new file, the agents take it
+        return already_there(text, history)      # None: nothing to save: maybe a request to write a new file, the agents take it
     if blocks(ctx):
         return Ask(text)
     from .projects import bound_root

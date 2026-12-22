@@ -54,6 +54,36 @@ def complains(text: str) -> bool:
     return bool(_BROKEN.search(said))
 
 
+# "thôi trả lại như cũ đi", "hoàn tác lần vừa rồi": the whole last change goes, nothing else is asked
+_TINY = r"(?:thoi|a|u|uh|um|o|ok|oke|ma|the|vay|hay|ban|giup|gium|cho|toi|minh|em|di|nhe|nha|luon|lai|voi|dum|ho|khong|thich|xau|qua|te|nay|do|roi|nua)"
+_BACK = re.compile(rf"(?:{_TINY}[ ,.!]+)*(?:"
+                   r"(?:hoan tac|undo|revert|rollback)(?: (?:lai|cai|lan|thay doi|sua doi|code|vua roi|vua nay|vua sua|gan nhat|truoc|het))*"
+                   r"|(?:tra|quay|dua|doi|khoi phuc|phuc hoi|lui|de|lam|lay|sua)(?: (?:no|lai|ve|code|file|thanh|dung))*(?: (?:nhu|ban|cai|luc|giong|trang thai))+(?: (?:nhu|ban|luc|hoi))*"
+                   r" (?:cu|truoc|ban dau|luc dau|truoc do|luc truoc|hoi nay|nay|dau)(?: (?:khi )?(?:sua|doi))?"
+                   r"|(?:bo|huy|xoa|go)(?: (?:het|cai|lan|nhung|cac|thay doi|sua doi|phan|gi))* (?:vua|moi)(?: (?:roi|sua|lam|doi|them|nay))+"
+                   rf")(?:[ ,.!]+{_TINY})*")
+
+
+def wants_undo(text: str) -> bool:
+    said = " ".join(fold(text).split()).strip(" .!")
+    return len(said) <= 80 and "?" not in text and bool(_BACK.fullmatch(said))
+
+
+def undo_last(root: str | Path | None, base: Path | None = None, now: datetime | None = None) -> str:
+    """Take the newest change back (0 requests). An older one is only shown: it may not be the one meant."""
+    from .undo import describe, undo
+    newest = next((b for b in list_backups(root, base, limit=20) if b.manifest), None)
+    if newest is None:
+        return "Chưa có lần sửa code nào để trả lại. Xem các lần sửa: /undo list."
+    if newest.undone:
+        return f"Lần sửa gần nhất đã được hoàn tác lúc {newest.undone} rồi, file đang như trước khi sửa. Xem các lần khác: /undo list."
+    if (now or datetime.now()) - datetime.fromtimestamp(newest.path.stat().st_mtime) > RECENT:
+        return "Lần sửa gần nhất đã lâu, bạn xem có đúng là nó không:\n\n" + describe(newest)
+    done = undo(newest)
+    asked = " ".join(newest.note.split())
+    return f"{'↩️ ' if done.ok else ''}{done.message}" + (f"\n(Lần sửa cho yêu cầu: «{asked[:160]}»)" if done.ok and asked else "")
+
+
 # --------------------------------------------------------------------------- the last change
 def _old_and_new(root: Path, change: dict, backup: Path) -> tuple[str, str] | None:
     def read(path: Path) -> str:

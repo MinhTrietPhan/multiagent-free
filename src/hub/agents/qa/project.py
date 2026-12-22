@@ -357,6 +357,29 @@ def _cwd_project(projects: list[Path]) -> Path | None:
     return next((p for p in projects if p == cwd), None)
 
 
+_WORKED = re.compile(r"^(Project|📁 Dự án mới(?: tại)?): (.+?)\s*$", re.MULTILINE)
+
+
+def _just_created(state: dict, question: str, bound: Path) -> Path | None:
+    """The project the Code Agent made earlier in this conversation: "xuất quá số thì phải báo" goes on with it, not with
+    the folder of the session. None once the work went back to the session's project."""
+    answers = [m for m in state.get("messages") or [] if getattr(m, "type", "") == "ai"]
+    for message in reversed(answers[-12:]):
+        found = _WORKED.search(str(message.content)) if getattr(message, "name", "") == "code" else None
+        if not found:
+            continue
+        root = Path(found.group(2))
+        if root == bound or not root.is_dir():
+            return None
+        if found.group(1) == "Project":
+            continue                              # one turn in another folder: who made it stands further back
+        named = re.findall(r"[\w./-]+\.\w{1,5}\b", question or "")
+        if any((bound / n).is_file() and not (root / n).is_file() for n in named):
+            return None                           # a file only the session's project has
+        return root.resolve()
+    return None
+
+
 def resolve_project(state: dict, question: str, *, allow_interrupt: bool = True) -> tuple[Path, str]:
     """Pick the project and say why: 'path', 'name', 'mention', 'active', 'current', 'only' or 'chosen'.
 
@@ -377,7 +400,7 @@ def resolve_project(state: dict, question: str, *, allow_interrupt: bool = True)
         others = mentioned_projects(hint, projects) if hint else []
         if others and allow_interrupt:
             return _choose_project([bound, *others[:5]]), "chosen"
-        return bound, "active"
+        return (_just_created(state, question, bound) or bound), "active"
     if hint:
         projects = discover_projects()
         matches = mentioned_projects(hint, projects) or _match_projects(hint, projects) or _token_match(hint, projects)

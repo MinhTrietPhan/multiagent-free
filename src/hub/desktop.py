@@ -289,6 +289,21 @@ _OPEN_APP = re.compile(r"^(?:(?:hay|vui long|lam on) )?(?:mo|bat|khoi dong|open|
                        r"(?: (?:giup|gium|ho|cho)(?: (?:toi|minh|tui))?)? (?P<app>(?:app|ung dung|phan mem|chuong trinh) )?(?P<name>.+)$")
 
 
+def _several(name: str, ctx, apps, start) -> str | None:
+    """"mở word với chrome lên": each name one program, or nothing at all is opened here."""
+    from .quick import Reply
+    names = [re.sub(r"(?: (?:len|ra|di|luon|giup|gium|cho|toi|minh|nhe|nha))+$", "", re.sub(r"^(?:mo|bat|ca|them|app) ", "", n.strip()))
+             for n in re.split(r"\s*,\s*(?:va |voi )?| (?:va|voi|cung|cung voi|roi) ", name)]
+    if not 2 <= len(names) <= 4 or not all(names):
+        return None
+    known = apps if apps is not None else installed_apps()
+    found = [match_apps(n, known) for n in names]
+    if any(not f or f[0][0] < 80 for f in found):
+        return None
+    replies = [app_command(f[0][1]["name"], ctx, [f[0][1]], start) for f in found]
+    return Reply("\n".join(str(r) for r in replies), ok=all(getattr(r, "ok", True) for r in replies))
+
+
 def natural_app(text: str, ctx, apps=None, start=launch) -> str | None:
     """"mở word", "mở ứng dụng zalo"; only a confident match, so "mở …" about a page or a file goes on."""
     from .opener import _NOT_OURS, _POLITE, _QUESTION, sites
@@ -298,7 +313,9 @@ def natural_app(text: str, ctx, apps=None, start=launch) -> str | None:
         return folder
     if not found or "?" in text or len(folded) > 70 or _NOT_OURS.search(folded) or _QUESTION.search(folded):
         return None
-    name = found["name"].strip()
+    name = re.sub(r"(?: (?:len|ra))?(?: (?:giup|gium|dum|cho)(?: (?:toi|minh|em))?)?$", "", found["name"].strip()).strip() or found["name"].strip()
+    if pc.enabled() and re.search(r",| (?:va|voi|cung|roi) ", name) and (done := _several(name, ctx, apps, start)):
+        return done
     if not pc.enabled() or len(name.split()) > 5 or not found["app"] and name in sites() and name not in APP_FIRST:
         return None
     matches = match_apps(name, apps if apps is not None else installed_apps())

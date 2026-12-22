@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-from .config import MODEL_POOL
+from .config import MODEL_POOL, fallback_models
 from .llm import get_llm_models
 from .privacy import Redactor, redact_text
 from .providers import has_audio, has_images, provider_of
@@ -84,7 +84,7 @@ def is_rate_error(error: Exception) -> bool:
 
 def is_daily_quota_error(error: Exception) -> bool:
     message = str(error).lower().replace(" ", "")
-    return is_rate_error(error) and any(k in message for k in ("perday", "requests_per_day", "per_day", "rpd"))
+    return is_rate_error(error) and any(k in message for k in ("perday", "per-day", "requests_per_day", "per_day", "rpd"))
 
 
 _RETRY_HINTS = (
@@ -261,6 +261,8 @@ class UsageTracker:
         text = f"🔢 {self.turn_calls} lần gọi LLM · ~{size} token"
         if self.turn_cached:
             text += f" · {self.turn_cached} lần dùng cache"
+        if others := [m for m in self.turn_models + self.route_models if provider_of(m)]:
+            text += f" · nhờ {', '.join(dict.fromkeys(others))}"       # the user should know who read the message
         return text
 
 
@@ -419,9 +421,12 @@ class ModelRouter:
         empty = None                    # (result,) of a model that answered nothing: the next one is asked, once
         images = has_images(safe_input)
         audio = has_audio(safe_input)
+        others_only = False             # Gemini's shared input quota is used up: only other providers are left
         for model in self.models:
             model_name = model.model
             if self.tracker.is_cooling(model_name):
+                continue
+            if others_only and not provider_of(model_name):
                 continue
             if images and not getattr(model, "accepts_images", True):
                 continue                        # a text-only provider model (see HUB_VISION_MODELS)
@@ -458,12 +463,16 @@ class ModelRouter:
             except Exception as error:
                 _quiet(_store("ledger").record, self.agent, model_name, 0, 0, ok=False,
                        problem=_quiet(_problem, error) or "không rõ", seconds=time.monotonic() - started)
-                if not is_retryable_error(error):
-                    raise
+                passed_over = provider_of(model_name) and not isinstance(error, OutputTruncated) and model is not self.models[-1]
+                if not is_retryable_error(error) and not passed_over:
+                    raise                       # (another provider's model that refuses the request: the next may do it)
                 logger.warning('Model %s failed: %s', model_name, error)
                 self.tracker.failure(model_name, error)
                 errors.append(error)
                 if is_shared_input_quota_error(error):
+                    if not images and not audio and any(provider_of(m.model) and not self.tracker.is_cooling(m.model) for m in self.models):
+                        others_only = True
+                        continue
                     raise RuntimeError(
                         "Gemini đang chạm giới hạn input tokens/phút dùng chung cho API key. "
                         "Agent Hub đã dừng failover để tránh gọi thử các model khác vô ích. "
@@ -606,7 +615,7 @@ get_model_router.cache_clear = _router.cache_clear
 
 def pool_for(agent: str | None) -> list[str]:
     """Model names in the order the router tries them for this agent: a `/model` choice first, then
-    HUB_MODEL_<AGENT>, then the pool."""
+    HUB_MODEL_<AGENT>, then the pool, then other providers the user has a key for (config.fallback_models)."""
     from .model_choice import chosen
     preferred = chosen(agent) or (os.getenv(f"HUB_MODEL_{agent.upper()}") if agent else None)
     rest = [m for m in MODEL_POOL if m != preferred]
@@ -615,6 +624,7 @@ def pool_for(agent: str | None) -> list[str]:
         if agent == "code_alt" and len(rest) > 1:
             strong = os.getenv("HUB_MODEL_CODE_STRONG", "").strip() or rest[0]
             rest = [m for m in rest if m != strong] + [strong]
+    rest += [m for m in fallback_models(agent) if m != preferred and m not in rest]
     return ([preferred] if preferred else []) + rest
 
 

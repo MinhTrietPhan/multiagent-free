@@ -193,7 +193,7 @@ def test_local_command_answers_without_graph(project, tmp_path):
     assert events[-1]["type"] == "reply" and events[-1]["agent"] == "help" and "/review" in events[-1]["text"]
     session.send("c1", "/memory add thích tiếng Việt", emit)
     session.send("c1", "/memory", emit)
-    assert "thích tiếng Việt" in events[-1]["text"]
+    assert "Thích tiếng Việt" in events[-1]["text"]
     session.send("c1", "/khongco", emit)
     assert events[-1]["type"] == "error" and "Gõ `/`" in events[-1]["message"]
 

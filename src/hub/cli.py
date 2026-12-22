@@ -18,7 +18,6 @@ from pathlib import Path
 from .agents.code.undo import undo_command
 from . import act, cancel, projects, quick
 from .checkpoint import compact_thread, delete_thread, drop_pending, has_state, pending_interrupt
-from .config import MODEL_POOL
 from .doctor import run_doctor
 from .documents import ask_file
 from .graph import build_hub
@@ -450,9 +449,11 @@ def help_text() -> str:
 
 def models_report() -> str:
     from .providers import missing_key
-    nxt = TRACKER.next_model(MODEL_POOL)
+    from .model_router import pool_for
+    pool = pool_for(None)
+    nxt = TRACKER.next_model(pool)
     lines = ['Model pool (ưu tiên từ trên xuống, ▶ = model sẽ được gọi tiếp theo):']
-    for m in MODEL_POOL:
+    for m in pool:
         left = TRACKER.cooldown_left(m)
         status = f'   ✗ đang nghỉ, còn ~{left // 60 + 1} phút' if left else ''
         if need := missing_key(m):
@@ -735,12 +736,8 @@ def main():
             print(recall_report(store, text[len("/recall"):]))
             continue
         if cmd == "/memory":
-            if text.lower().startswith("/memory add "):
-                note = text[len("/memory add "):].strip()
-                store.append_user_memory(note)
-                print("Đã lưu ghi chú vào user memory (mọi project).")
-            else:
-                print(store.read_user_memory() or "User memory đang trống. Dùng /memory add <ghi chú> để lưu thủ công.")
+            from .memory.about import memory_command
+            print(memory_command(text[len(cmd):], quick.Context("cli", store=store)))
             continue
         if cmd == "/open":
             from .opener import open_command

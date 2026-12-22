@@ -60,7 +60,10 @@ def get_llm_models(model_pool=None, thinking_budget: int | None = None, max_outp
     for model_name in usable:
         thinking = thinking_for(model_name, thinking_budget)
         if provider_of(model_name):
-            models.append(OpenAICompatChat.from_name(model_name, TEMPERATURE, max_output_tokens))
+            chat = OpenAICompatChat.from_name(model_name, TEMPERATURE, max_output_tokens)
+            if timeout:
+                chat.timeout = int(timeout)
+            models.append(chat)
             continue
         from langchain_google_genai import ChatGoogleGenerativeAI
         models.append(ChatGoogleGenerativeAI(

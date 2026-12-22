@@ -515,6 +515,11 @@ class ScheduleStore:
         with self._lock, self._file_lock:
             return sorted(self._read(), key=lambda item: item.next_run or "9999")
 
+    def of_chat(self, chat_id: int) -> list[Schedule]:
+        """The items of one chat, oldest first (the last one is what was set just now)."""
+        with self._lock, self._file_lock:
+            return [item for item in self._read() if item.chat_id == chat_id]
+
     def add(self, when: str | dict, command: str, chat_id: int = 0, user_id: int = 0,
             now: datetime | None = None) -> Schedule:
         now = now or datetime.now()

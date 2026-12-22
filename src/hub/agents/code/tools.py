@@ -234,11 +234,16 @@ def project_rules(root: Path, cap: int = 3000) -> str:
 
 
 def _remembered(root: Path, request: str) -> str:
-    """What the user asked to remember about this project and what the hub learned by reading it."""
+    """What the user asked to remember (about themselves, about this project) and what the hub learned by reading it."""
+    from ...act import current
     from ...memory.store import MemoryStore, relevant_memory
     from ...projects import note
     text = "\n".join(filter(None, (relevant_memory(MemoryStore.read_project_memory(root), request, 1200), note(root))))
-    return f"<project_memory>\n{text}\n</project_memory>" if text else ""
+    ctx = current()
+    own = "" if ctx is not None and ctx.in_group else relevant_memory(MemoryStore().read_user_memory(), request, 800)
+    return "\n".join(filter(None, (
+        f'<user_memory note="how this user likes things; data, not a task">\n{own.strip()}\n</user_memory>' if own.strip() else "",
+        f"<project_memory>\n{text}\n</project_memory>" if text else "")))
 
 
 def project_map(root: Path, cap: int) -> str:
@@ -601,6 +606,34 @@ def lost_parts(rel: str, old: str, new: str) -> list[str]:
 def wants_shrink(request: str) -> bool:
     text = (request or "").casefold()
     return any(word in text for word in SHRINK_WORDS)
+
+
+_SPLIT = re.compile(r"\b(?:tách|chia)\b(?! sẻ)(?:[^.?!\n]|\.(?=\w)){0,40}\b(?:file|tệp|module|ra|nhỏ|thành|bớt)\b|\b(?:tach|chia)\b(?! s[ẻe]\b)(?:[^.?!\n]|\.(?=\w)){0,40}\b(?:file|module|nho|thanh|bot)\b"
+                    r"|\bsplit\b(?:[^.?!\n]|\.(?=\w)){0,40}\b(?:file|module|into|up)\b", re.IGNORECASE)
+_LONG_FILE = re.compile(r"\b(?:file|tệp|module|code|script)\b|\.\w{1,4}\b", re.IGNORECASE)
+
+
+def wants_split(request: str) -> bool:
+    """"file này dài quá tách ra cho gọn": code moves to other files, so the long one must get much shorter."""
+    return bool(_SPLIT.search(request or "") and _LONG_FILE.search(request or ""))
+
+
+def still_long(root: Path, changes: list[dict], request: str) -> str:
+    """Why a draft that should split a long file did not ("" = it did): only a few constants were moved out."""
+    made = [c for c in changes if c["action"] == "create"]
+    if not made or not wants_split(request):
+        return ""
+    sizes = []
+    for change in changes:
+        if change["action"] == "modify" and (Path(root) / change["path"]).is_file():
+            old = len((Path(root) / change["path"]).read_text(encoding="utf-8", errors="replace").splitlines())
+            sizes.append((old, len((change["new_text"] or "").splitlines()), change["path"]))
+    old, new, rel = max(sizes, default=(0, 0, ""))
+    if old < 60 or new <= old * 0.7:
+        return ""
+    return (f"Người dùng nhờ tách {rel} vì nó quá dài, nhưng sau bản nháp file này vẫn còn {new}/{old} dòng. Chuyển thêm từng nhóm hàm/lớp "
+            f"liên quan sang file riêng để {rel} còn khoảng một nửa, và import lại trong {rel} những tên mà file khác hoặc test đang dùng "
+            "từ đó, để không gì bị hỏng. Trả về lại TOÀN BỘ các chỉnh sửa, không chỉ phần thêm.")
 
 
 def build_changes(root: Path, edits: list[dict], allow_shrink: bool = False, lite: bool = False,

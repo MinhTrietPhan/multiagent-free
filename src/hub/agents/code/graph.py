@@ -53,16 +53,18 @@ from .newproject import NewProject, check_new_root, desktop_dir, detect_new_proj
 from .loop import (MAX_RESEARCH, MAX_TEST_RUNS, RESEARCH_COST, RUNS, Scratchpad, call_signature, check_research_query,
                    default_researcher, describe_call, normalize_calls, research_query, run_tool)
 from .prompts import AgentStep, Review, SecondOpinion, build_prompt, build_review_prompt, build_second_opinion_prompt
-from .report import parse_approval, render_approval_prompt, render_diff_page, render_report, went_well
+from .report import parse_approval, render_approval_prompt, render_diff_page, render_report, went_well, latest_results
 from ...workspace import confirm as confirm_workspace
 from .security import normalize_rel
 from .settings import CodeSettings, handle_config_command, load_settings_checked
 from .state import CodeState
 from .tools import (ToolBudget, _clean_env, apply_changes, build_changes, build_context, classify_request,
                     display_command, extract_paths, git_dirty_paths, git_stat, plan_checks, project_python, read_more,
-                    run_checks, stale_references, wants_shrink, summarize_failures)
+                    run_checks, stale_references, still_long, wants_shrink, wants_split, summarize_failures)
 
 MAX_DIFF_VIEWS = 8
+_PROMISES = re.compile(r"\b(?:tôi|mình|ta|chúng ta) sẽ (?:sửa|thêm|đổi|thay|cập nhật|điều chỉnh|viết|bổ sung|chỉnh)", re.IGNORECASE)
+SPLIT_NOTE = "Bản nháp đầu tách file chưa đủ: file chính gần như dài như cũ"
 # One invocation of the graph is limited to 25 steps. Without a human pause (auto mode) a pass costs 5 nodes,
 # so passes are capped; in approve mode every pass ends at an approval pause, which restarts the step counter.
 MAX_PASSES_AUTO = 4
@@ -377,7 +379,7 @@ def current_step(state) -> dict:
 
 
 def _checks_ok(state) -> bool:
-    return all(r.get("ok") for r in [*(state.get("check_results") or []), *(state.get("command_results") or [])])
+    return all(r.get("ok") for r in [*(state.get("check_results") or []), *latest_results(state.get("command_results"))])
 
 
 def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpointer=None, researcher=None):
@@ -409,6 +411,10 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
             from ...projects import bound_root
             saved = save_file.save(text, state.get("messages", [])[:-1], bound_root())
             return {**RESET, "done": True, "messages": [AIMessage(content=str(saved), name="code")]}
+        if followup.wants_undo(text):             # "thôi trả lại như cũ đi": files go back by code, no model rewrites them
+            from ...projects import bound_root
+            return {**RESET, "done": True, "messages": [AIMessage(
+                content=followup.undo_last(bound_root() or state.get("project_root") or None, backup_root), name="code")]}
         settings, warnings = load_settings_checked()
         hint_box.start_run()                  # /hint … from now on reaches this run
         cmd, rest = plans.parse_command(text)
@@ -662,7 +668,8 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
             empty = not (step.edits or calls or step.question.strip() or step.need_files or step.remaining)
             # a plan step may rightly need no change (an earlier step covered it): no second request to insist
             # nothing found by the checks: "no change" is an honest answer, never push for an invented patch
-            honest = bool(state.get("diagnosis")) and not state["diagnosis"].get("found")
+            honest = bool(state.get("diagnosis")) and not state["diagnosis"].get("found") \
+                and not _PROMISES.search(step.analysis or "")            # "Tôi sẽ sửa lại …" without an edit is no answer
             if nothing_left(state, step.model_dump()):
                 break
             if empty and not nudge and not honest and llm_calls < settings.max_llm_calls and state.get("plan_index", -1) < 0:
@@ -745,7 +752,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         root = Path(state["project_root"])
         plan_text = "\n".join([state.get("base_request", ""), state.get("request", ""),
                                 *[str(p) for p in proposal.get("plan") or []]])
-        changes, errors, warnings = build_changes(root, edits, allow_shrink=wants_shrink(state.get("base_request", "")),
+        changes, errors, warnings = build_changes(root, edits, allow_shrink=wants_shrink(state.get("base_request", "")) or wants_split(state.get("base_request", "")),
                                                   lite=_is_lite(state.get("proposal_model") or ""), plan_text=plan_text,
                                                   request=state.get("base_request", ""))
         if errors:
@@ -755,6 +762,12 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                       "read_next": list(dict.fromkeys(involved))[:6]}
             note_failure(state, update, "\n".join(errors))
             return update
+        if not proposal.get("remaining") and SPLIT_NOTE not in (state.get("journal") or []) and can_repair(state) \
+                and (long := still_long(root, changes, state.get("base_request", ""))):
+            progress("File vẫn dài gần như cũ: yêu cầu tách tiếp…")          # once: the second answer is taken as it is
+            return {"need_repair": True, "feedback": f"{DRAFT_TAG} {long}\n\n<draft_diff>\n" + "\n".join(c["diff"] for c in changes)[:6000]
+                    + "\n</draft_diff>", "last_errors": [long], "changes": [], "read_next": [c["path"] for c in changes][:6],
+                    "journal": journal_add(state, SPLIT_NOTE)}
         settings = _settings(state)
         budget = ToolBudget(settings.max_tool_calls, state.get("tool_calls", 0))
         if budget.try_spend():
@@ -1088,7 +1101,8 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                                 "skipped": False,
                                 "output": (result.get("output") or "")[-3000:]})
         if diag.get("replay") and budget.try_spend():
-            results.append(diagnose.replay(root, diag["replay"], settings.python_path))
+            if played := diagnose.replay(root, diag["replay"], settings.python_path):
+                results.append(played)
         return results
 
     def fix_lint(state, settings: CodeSettings, root: Path, budget: ToolBudget, update: dict, plan, checks,

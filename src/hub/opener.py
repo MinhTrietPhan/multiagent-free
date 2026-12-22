@@ -48,11 +48,11 @@ NAMES = {"https://www.youtube.com": "YouTube", "https://www.youtubekids.com": "Y
 
 # Longest first: "mở cho bé xem" must not stop at "mở".
 _VERB = re.compile(r"^(?:(?:hay|vui long|lam on)\s+)?(?:(?:mo|bat|phat) cho (?:be|con|em|chau)(?: xem)?|"
-                   r"cho (?:be|con|em|chau) xem|mo|bat|phat|chieu|vao|open|play)(?:\s+(?:giup|gium|ho|cho)"
+                   r"cho (?:be|con|em|chau) xem|(?:cho (?:toi|minh|tui) )?nghe(?= (?:bai|nhac|ca khuc|podcast)\b)|mo|bat|phat|chieu|vao|open|play)(?:\s+(?:giup|gium|ho|cho)"
                    r"(?:\s+(?:toi|minh|tui))?)?\s+")
 _POLITE = re.compile(r"(?:\s+(?:giup|gium|ho)(?:\s+(?:toi|minh|tui))?)?(?:\s+(?:voi|di|nhe|nha|a|please))?$")
 _YOUTUBE = re.compile(r"\b(?:youtube|yt)\b")
-_MEDIA = re.compile(r"^(?:nhac|bai hat|video|clip|phim hoat hinh|hoat hinh|chuong trinh|ca nhac|truyen co tich|"
+_MEDIA = re.compile(r"^(?:nhac|bai hat|bai(?! (?:tap|giang|viet|van|hoc|thi|lam|bao|thuyet|kiem|toan|doc|dang|nay|do|kia)\b)(?= \w+ \w)|ca khuc|video|clip|phim hoat hinh|hoat hinh|chuong trinh|ca nhac|truyen co tich|"
                     r"phim|mv|karaoke|lofi|podcast)\b")
 _KIDS = re.compile(r"\b(?:be|con|tre em|thieu nhi|em be|chau|kids?)\b")
 _NOT_OURS = re.compile(r"\b(?:file|tep|thu muc|folder|du an|project|localhost|code|ma nguon|terminal|cmd|"
@@ -433,19 +433,11 @@ def press_media(action: str, times: int = 1) -> str:
     return "Điều khiển video đang phát mới hỗ trợ Windows (Linux: cài playerctl)."
 
 
-_VOLUME_TO = re.compile(r"^(?:(?:hay |cho |chinh |dat |de |bat |mo )?(?:(?:tang|giam|chinh|dat|de|mo|bat|vang)(?: len| xuong| lai)?(?: muc)? ?)?"
-                        r"(?:(?:am luong|tieng|volume|loa)(?: (?:may|may tinh|len|xuong|lai|o|muc|thanh|ve|toi|den))* ?)?"
-                        r"(?:len |xuong |thanh |ve |toi |den |o |muc )*(\d{1,3}) ?(?:%|phan tram)"
-                        r"(?: (?:am luong|tieng|volume|loa))?)$")
-
-
 def volume_to(text: str) -> int | None:
-    """"tăng lên 100% âm lượng", "âm lượng 30%", "tăng 100%" → the level; else None."""
-    folded = _TRAILING.sub("", fold(" ".join((text or "").replace("%", " %").split()))).strip(" .!").replace(" %", "%")
-    found = _VOLUME_TO.match(folded)
-    if not found or not re.search(r"am luong|tieng|volume|loa|\b(?:tang|giam)\b", folded):
-        return None
-    return min(100, int(found.group(1)))
+    """"tăng lên 100% âm lượng", "âm lượng 30%", "tăng tối đa âm lượng" → the level; else None."""
+    from .understand import volume
+    wish = volume(text)
+    return wish[1] if wish and wish[0] == "set" else None
 
 
 def set_volume(percent: int, press=None) -> str:
@@ -500,10 +492,15 @@ def parse_control(text: str) -> tuple[str, int] | None:
         return None
     if _BARE_PLAY.fullmatch(folded):                 # "phát", "dừng", "play": the whole message is the key
         return "play_pause", 1
+    if re.search(r"\bdung (?:co )?(?:tang|giam|chinh|bat|tat|mo|chuyen|phat|bo)\b", folded):
+        return None                                  # "đừng tăng âm lượng"
     for action, pattern in _CONTROL:
         if not pattern.search(folded):
             continue
         volume = action.startswith("volume") or action == "mute"
+        if action.startswith("volume") and (not re.search(r"\b(?:am luong|am thanh|tieng|volume|loa|nhac|video|youtube|bai|phim)\b", folded)
+                                            and not _short_volume(folded) or re.search(r"\d(?! ?(?:nac|lan))", folded)):
+            return None                      # "nhỏ lại font chữ", or a number nobody explained: the chat agent reads it
         # "next"/"pause" words are common in other talk: they need a video word, or a very short message.
         if not volume and not _MEDIA_NOUN.search(folded) and len(folded.split()) > 4:
             return None
@@ -520,6 +517,11 @@ def parse_control(text: str) -> tuple[str, int] | None:
     return None
 
 
+def _short_volume(folded: str) -> bool:
+    from .understand import volume
+    return volume(folded) is not None
+
+
 _RESUME = re.compile(r"\b(?:tiep tuc|(?:phat|xem|chay) (?:tiep|lai)|resume)\b|^(?:phat|play|chay)\b")
 
 
@@ -533,8 +535,9 @@ def _go_on(text: str, key: str) -> bool:
 
 
 def control_reply(text: str, press=None, key: str = "") -> str | None:
-    if (level := volume_to(text)) is not None:
-        return set_volume(level, press=press)
+    from . import understand
+    if (wish := understand.volume(text)) and wish[0] == "set":
+        return set_volume(wish[1], press=press)
     found = parse_control(text) or (("play_pause", 1) if press is None and _go_on(text, key) else None)
     if found is None:
         return None
@@ -591,6 +594,9 @@ def parse_natural(text: str) -> tuple[str, str] | None:
     skip = len(folded[:verb.end()].split())
     original = " ".join(words[skip:skip + len(rest_f.split())])
     known = sites()
+    page = re.sub(r"^(?:trang(?: web)?|web|website|bao) | (?:len|ra)$", "", re.sub(r" (?:len|ra)$", "", rest_f))      # "mở trang vnexpress lên"
+    if page in known and not _YOUTUBE.fullmatch(page):
+        return ("site", known[page])
     if rest_f in known and not _YOUTUBE.fullmatch(rest_f):
         return ("site", known[rest_f])
     if _YOUTUBE.search(rest_f):
@@ -635,6 +641,10 @@ def natural_reply(text: str, opener=None, fetch=_search_page, press=None, key: s
     for clause, found in opens:
         if found:
             continue
+        from . import understand
+        if press is None and (wish := understand.volume(clause)) and wish[0] == "set":
+            replies.append(set_volume(wish[1]))
+            continue
         control = parse_control(clause)
         if control and press is None and playing.is_open():
             if control[0] != "play_pause":                   # the new video takes the place of the one that plays
@@ -646,6 +656,8 @@ def natural_reply(text: str, opener=None, fetch=_search_page, press=None, key: s
     clause, (kind, value) = target
     if kind == "youtube" and (said := _NOT_WORDS.match(fold(value) + " ")):       # "mở youtube lên cho tôi xem"
         value = " ".join(value.split(" ")[len(said.group(0).split()):])
+    if kind == "youtube" and len(value.split(" ")) > 2:                             # "mở nhạc chill lên": "lên" is not searched for
+        value = re.sub(r"(?: (?:lên|len|giùm|gium|giúp|luôn))+$", "", value, flags=re.IGNORECASE)
     if fold(value) in _NO_QUERY:                             # "mở youtube lên", "mở lại youtube": nothing to search for
         value = ""
     if kind == "site":
@@ -676,7 +688,8 @@ def without_browser(text: str) -> str:
         skip = len(found.group(0).split())
         words, folded = [*(["mở"] if found["verb"] else []), *words[skip:]], " ".join([*(["mo"] if found["verb"] else []), *folded.split(" ")[skip:]])
     if re.match(r"(?:mo|vao|bat|phat|xem)\b", folded) or re.search(r"\b(?:youtube|yt|video|nhac|phim)\b", folded):
-        if found := _IN_BROWSER.search(folded):
+        if (found := _IN_BROWSER.search(folded)) and not (                       # "mở word với chrome": two programs
+                found.group(0).startswith(" voi") and not re.search(r"\b(?:youtube|yt|video|nhac|phim|trang|web)\b", folded)):
             first = len(folded[:found.start()].split())
             del words[first:first + len(found.group(0).split())]
     return " ".join(words) if len(words) < len(text.split()) and len(words) > 1 else text

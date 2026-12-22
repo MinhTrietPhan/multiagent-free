@@ -61,11 +61,12 @@ def test_chat_hands_the_same_message_to_code():
 
 
 def test_unknown_or_forced_chat_never_hands_off():
-    llm, seen = ScriptedLLM(['```handoff\n{"agent": "deploy"}\n```', "Mình trả lời luôn."]), []
+    llm, seen = ScriptedLLM(['```handoff\n{"agent": "deploy"}\n```', "Mình trả lời luôn.", "Chào."]), []
     app = make_app(llm, seen)
-    assert send(app, AMBIGUOUS).name == "chat" and seen == []                 # unknown target: no jump
+    reply = send(app, AMBIGUOUS)                                              # unknown target: no jump, asked for the answer
+    assert reply.name == "chat" and reply.content == "Mình trả lời luôn." and seen == []
     send(app, "/chat " + AMBIGUOUS, forced="chat", thread="t2")
-    assert "CHUYỂN VIỆC" not in llm.prompts[1] and seen == []                # user picked chat explicitly
+    assert "CHUYỂN VIỆC" not in llm.prompts[2] and seen == []                # user picked chat explicitly
 
 
 def test_keyword_routes_still_skip_chat():

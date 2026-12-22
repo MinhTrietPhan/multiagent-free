@@ -189,6 +189,9 @@ def find_command(arg: str, ctx, where=None, send: bool = False) -> str:
 _ASK = re.compile(r"^(?:(?:hay|ban|giup toi) )?(?:gui|lay)(?: (?:giup|gium|ho))?(?: cho)? (?:toi|minh|em|anh|chi)\b.*"
                   r"\b(?:file|tep|anh chup|pdf|word|excel|powerpoint)\b")
 _LOOK = re.compile(r"^(?:(?:hay|ban|giup toi) )?(?:gui|lay|tim)\b.*\b(?:file|tep|pdf|word|excel|anh|video)\b")
+# "tìm file báo cáo tháng 11": a document, wherever it is; "tìm file xử lý đăng nhập" is about code
+_PAPER = re.compile(r"\b(?:bao cao|hop dong|hoa don|bang (?:luong|diem|gia)|bao gia|don (?:xin|hang)|giay (?:to|phep|khai sinh)|cv|so yeu|ho so|bai (?:tap|giang|viet|thuyet trinh)"
+                    r"|luan van|do an|tai lieu|sach|de thi|de cuong|thoi khoa bieu|lich hoc|danh sach|ke hoach|anh|hinh|video|nhac|excel|word|powerpoint|pdf|slide)\b")
 _CODE = re.compile(r"\b(?:du an|project|source|code|repo|ham|class|module|git|commit|diff)\b|\.(?:py|js|ts|java|cpp|go|rs)\b")
 
 
@@ -197,7 +200,8 @@ def natural(text: str, ctx) -> str | None:
     if "?" in text or len(folded) > 140 or _CODE.search(folded):
         return None
     wanted = parse(text)
-    if not (_ASK.match(folded) or _LOOK.match(folded) and (wanted["place"] or re.search(r"\btren may\b|\bmay tinh\b", folded))):
+    if not (_ASK.match(folded) or _LOOK.match(folded) and (wanted["place"] or re.search(r"\btren may\b|\bmay tinh\b", folded)
+                                                                or not (ctx.extra or {}).get("bound") and _PAPER.search(folded))):
         return None
     if not wanted["words"] and not wanted["newest"]:
         return None

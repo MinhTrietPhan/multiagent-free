@@ -94,6 +94,48 @@ def processes(run=subprocess.run) -> list[str]:
     return sorted({re.sub(r"\.exe$", "", n, flags=re.IGNORECASE) for n in names if n.strip()})
 
 
+def heaviest(run=subprocess.run, top: int = 4) -> list[tuple[str, float]]:
+    """(program, GB of memory) of the programs that hold the most, all their processes together."""
+    argv = ["tasklist", "/fo", "csv", "/nh"] if os.name == "nt" else ["ps", "-A", "-o", "comm=,rss="]
+    extra = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    try:
+        text = run(argv, capture_output=True, timeout=15, stdin=subprocess.DEVNULL, **extra).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        return []
+    rows = re.findall(r'(?m)^"([^"]+)".*"([\d.,\s\u00a0]+)[^"\d]*"\s*$', text) if os.name == "nt" else re.findall(r"(?m)^(.+?)\s+(\d+)\s*$", text)
+    total: dict[str, int] = {}
+    for name, kilobytes in rows:
+        name = re.sub(r"\.exe$", "", Path(name.strip()).name, flags=re.IGNORECASE)
+        total[name] = total.get(name, 0) + int(re.sub(r"\D", "", kilobytes) or 0)
+    system = {"memory compression", "system", "registry", "svchost", "system idle process"}
+    best = sorted(((n, kb / 2**20) for n, kb in total.items() if n.casefold() not in system), key=lambda x: -x[1])
+    return [(n, gb) for n, gb in best[:top] if gb >= 0.2]
+
+
+def why_slow(measure=None, heavy=None, drives=None) -> str:
+    """"máy sao chậm vậy": what the numbers say, and which programs to close. Closes nothing."""
+    from .quick import Reply
+    n, big = (measure or numbers)(), (heavy or heaviest)()
+    why = []
+    if n["cpu"] >= 80:
+        why.append(f"CPU đang bận {n['cpu']}%")
+    if n.get("ram", 0) >= 85:
+        why.append(f"RAM gần đầy ({n['ram']}% của {n['ram_total']:.0f} GB)")
+    why += [f"ổ {name} sắp đầy (còn {free:.0f}/{total:.0f} GB)" for name, free, total in (drives or fixed_drives)() if total and free / total < 0.08]
+    head = "🐢 Máy chậm vì: " + "; ".join(why) + "." if why else \
+        (f"Lúc này máy không quá tải ({_load_line(n)}). Nếu chỉ một ứng dụng hay trang web bị chậm thì thường do chính nó hoặc do mạng: "
+         "thử đóng rồi mở lại cái đó. Chậm toàn máy mà lâu chưa khởi động lại thì nên khởi động lại.")
+    rows = [f"- {name}: {gb:.1f} GB" for name, gb in big]
+    return Reply("\n".join([head, *(["", "Đang chiếm nhiều RAM nhất:", *rows] if rows else [])]),
+                 buttons=[[("Xem tình trạng máy", "/status")]])
+
+
+_SLOW = re.compile(r"(?:(?:sao|tai sao|vi sao) )?(?:cai )?(?:may(?: tinh)?|laptop|pc)(?: (?:cua )?(?:toi|minh))?(?: (?:nay|hom nay|dao nay|bay gio|dang|bi|bua nay|tu nhien))*(?: (?:sao|tai sao|vi sao|lam sao))?(?: (?:ma|lai|cu|chay|dang|bi))*"
+                   r" (?:cham|lag|giat|lac|do|i ach|nong)(?: (?:qua|the|vay|nhu rua|nhu sen|di|roi|ha|nhi|ta|troi|luon|ghe|hoai|lag|giat))*")
+_DISK = re.compile(r"(?:o|o dia|o cung|dia)(?: (?P<name>[c-h]))?(?: (?:cua )?(?:may|toi|minh))*(?: (?:con|trong|du|day))+(?: (?:trong|lai|bao nhieu|nhieu|nhiu|may|gb|dung luong|cho|khong|chua|ko|roi|vay|the))*"
+                   r"|(?:con|may con) (?:bao nhieu|nhieu|may) (?:gb |dung luong )?(?:o cung|o dia|dung luong|bo nho trong)(?: (?:trong|vay|the))*")
+
+
 def _matches(name: str, text: str) -> bool:
     words, text = [w for w in re.split(r"[^a-z0-9]+", fold(name)) if w], fold(text)
     joined = re.sub(r"[^a-z0-9]", "", text)
@@ -148,6 +190,14 @@ _NOT_A_PROGRAM = re.compile(r"\b(?:test|server|localhost|code|ham|file|du an|pro
 _NOW = re.compile(r"(?:(?:bay gio|gio)(?: la| dang la)? may gio(?: roi)?|may gio roi|(?:hom nay|nay) (?:la )?(?:thu may|ngay may|ngay bao nhieu|ngay nao)(?: ngay may)?)(?: (?:vay|the|nhi|a))?")
 
 
+def _youtube_open() -> bool:
+    from . import playing
+    try:
+        return playing.is_open()
+    except Exception:
+        return False
+
+
 def natural(text: str, ctx) -> str | None:
     raw = " ".join((text or "").split())
     folded = fold(raw).strip(" .!?,")
@@ -159,7 +209,13 @@ def natural(text: str, ctx) -> str | None:
         return f"🕐 {now:%H:%M}, {DAY_NAMES[now.weekday()]} ngày {now:%d/%m/%Y}."
     if len(folded) > 120:
         return None
-    if _WHOLE.fullmatch(folded):
+    if _SLOW.fullmatch(folded):
+        return why_slow()
+    if found := _DISK.fullmatch(folded):
+        wanted = (found["name"] or "").upper()
+        rows = [d for d in disks() if not wanted or d.upper().startswith(wanted)]
+        return "💾 " + " · ".join(rows) if rows else f"Máy không có ổ {wanted}."
+    if _WHOLE.fullmatch(folded) or re.fullmatch(r"(?:(?:may|may tinh) )?dang (?:mo|chay) (?:nhung )?(?:cai )?gi(?: vay| the| do| tren may)*", folded) and not _youtube_open():
         return status_command("", ctx)
     found = _ONE.match(folded)
     name = (found["a"] or found["b"] or "").strip() if found else ""

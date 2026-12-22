@@ -16,7 +16,7 @@ COMMANDS: list[dict] = [
     {"name": "undo", "usage": "[list | <id> | yes <id>]", "description": "Xem / hoàn tác lần sửa code gần nhất"},
     {"name": "doc", "usage": "<đường dẫn> | <câu hỏi>", "description": "Hỏi file PDF/DOCX/TXT/MD/code (1 request)"},
     {"name": "remember", "usage": "<ghi chú>", "description": "Lưu ghi chú vào memory của project đang làm"},
-    {"name": "memory", "usage": "[add <ghi chú>]", "description": "Xem / thêm user memory (mọi project)"},
+    {"name": "memory", "usage": "[thêm <…> | quên <số>]", "description": "Điều hub đang nhớ về bạn (mọi dự án)"},
     {"name": "recall", "usage": "<từ khoá>", "description": "Tìm trong lịch sử trò chuyện"},
     {"name": "open", "usage": "<trang | link | từ khoá>", "description": "Mở trang trên máy này (0 request)"},
     {"name": "compress", "usage": "[ai] [giữ N]", "description": "Nén các lượt cũ của hội thoại dài thành 1 bản tóm tắt (0 request; ai: 1)"},
@@ -84,10 +84,9 @@ def run_command(name: str, arg: str, project: str | None, store, thread: str) ->
             return "Chưa có project đang làm việc: mở một thư mục trong VS Code hoặc hỏi `/qa` một câu trước."
         return f"Đã lưu vào `{store.append_project_memory(project, arg)}`"
     if name == "memory":
-        if arg.lower().startswith("add "):
-            store.append_user_memory(arg[4:].strip())
-            return "Đã lưu ghi chú vào user memory (mọi project)."
-        return store.read_user_memory() or "User memory đang trống. Dùng `/memory add <ghi chú>`."
+        from ...memory.about import memory_command
+        from ...quick import Context
+        return memory_command(arg, Context("vscode", store=store))
     if name == "open":
         from ...opener import open_command
         return open_command(arg)

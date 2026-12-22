@@ -243,6 +243,10 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
         return None
     if text.rstrip(" .!") in _FOLLOW_UPS and last_agent in names:
         return last_agent
+    if "code" in names and (last_agent == "code" or in_project and last_agent in {None, "run", "qa", "search"}):
+        from .agents.code.followup import wants_undo
+        if wants_undo(original):
+            return "code"               # "thôi trả lại như cũ đi": the last change is taken back (0 requests)
     if "context" in names and _is_folder_path(user_words(request)):
         return "context"                # a pasted project folder alone: build its PROJECT_CONTEXT (0 requests)
     if "code" in names and _is_code_config(text):

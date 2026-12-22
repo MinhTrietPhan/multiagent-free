@@ -137,8 +137,8 @@ def build_run_graph(checkpointer=None, settings_loader=load_settings):
         if asked == "try" and not lines:
             lines = rp.test_commands(root) or rp.build_commands(root)
         if not lines:
-            what = WHAT.get(asked, "lệnh")
-            return finish(f"Không tìm thấy lệnh {what} nào trong `{root}` (không có test/pytest, package.json, "
+            what = f"lệnh {WHAT[asked]}" if asked in WHAT else "gì để chạy"
+            return finish(f"Không tìm thấy {what}{' nào' if asked in WHAT else ''} trong `{root}` (không có test/pytest, package.json, "
                           "go.mod, Cargo.toml…). Gõ lệnh cụ thể, vd `/run python main.py`.", str(root))
         commands = rp.classify(lines, root)
         if all(c.tier == cmd.DENY for c in commands):

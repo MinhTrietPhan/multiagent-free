@@ -315,6 +315,39 @@ def test_the_fix_is_accepted_only_when_the_game_can_do_it(grid_game):
     assert "360" in (grid_game / "main.py").read_text(encoding="utf-8")
 
 
+def test_a_game_that_did_not_start_is_played_once_it_does(grid_game):
+    """"vẫn không ăn được táo" on a file whose end is cut off: closing the bracket is not the fix."""
+    broken = GRID_GAME + "\nprint((1\n"
+    (grid_game / "main.py").write_text(broken, encoding="utf-8")
+    starts = modify("print((1", "print(1)", path="main.py")
+    right = modify("x, y = 350, 260", "x, y = 360, 260", path="main.py")
+    llm = FakeLLM([proposal(starts), proposal(starts, right)])
+    reply, said = run(make_app(llm, grid_game.parent), "vẫn không ăn được táo bạn ơi", ["y"])
+    assert llm.calls == 2 and "không bao giờ đúng" in llm.proposal_prompts[1] and len(said) == 1
+    assert "360" in (grid_game / "main.py").read_text(encoding="utf-8")
+
+
+def test_a_split_that_moves_almost_nothing_goes_back_once(project, tmp_path):  # noqa: F811
+    from hub.agents.code.tools import wants_split
+    parts = ["import json\n\nLIMIT = 3\n"] + [f"\n\ndef part{n}(x):\n    y = x + {n}\n    z = y * 2\n    return z\n" for n in range(12)]
+    (project / "src" / "big.py").write_text("".join(parts), encoding="utf-8")
+    weak = proposal({"path": "src/data.py", "action": "create", "content": "LIMIT = 3\n"},
+                    modify("LIMIT = 3\n", "from src.data import LIMIT\n", path="src/big.py"))
+    names = ", ".join(f"part{n}" for n in range(8))
+    good = proposal({"path": "src/parts.py", "action": "create", "content": "".join(parts[1:9]).lstrip()},
+                    {"path": "src/big.py", "action": "replace", "content": f"import json\n\nfrom src.parts import {names}\n\nLIMIT = 3\n" + "".join(parts[9:])})
+    llm = FakeLLM([weak, good])
+    run(make_app(llm, tmp_path), "file src/big.py dài quá tách ra cho gọn đi", ["y"])
+    assert llm.calls == 2 and "vẫn còn" in llm.proposal_prompts[1]
+    assert len((project / "src" / "big.py").read_text(encoding="utf-8").splitlines()) < 40
+    llm = FakeLLM([weak, weak])                                              # the same answer twice: shown, not refused for ever
+    (project / "src" / "big.py").write_text("".join(parts), encoding="utf-8")
+    (project / "src" / "parts.py").unlink()
+    _reply, said = run(make_app(llm, tmp_path), "file src/big.py dài quá tách ra cho gọn đi", ["n"], thread="u")
+    assert llm.calls == 2 and said
+    assert wants_split("chia code main.py thành nhiều module") and not wants_split("tách chuỗi theo dấu phẩy") and not wants_split("chia sẻ file")
+
+
 # --------------------------------------------------------------------------- small projects, lone pages, lite models
 def test_a_small_project_is_shown_whole(project, tmp_path):  # noqa: F811
     (project / "src" / "other.py").write_text('def helper():\n    return "other-file-body"\n')

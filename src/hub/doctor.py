@@ -67,14 +67,14 @@ def check_env_files() -> list[tuple[str, str]]:
 
 
 def check_model() -> list[tuple[str, str]]:
-    from .config import MODEL_POOL
+    from .config import MODEL_POOL, fallback_models
     from .usage import parse_limits
 
     from .providers import missing_key, ollama_reachable, provider_of
 
     rows = []
     gemini = [m for m in MODEL_POOL if not provider_of(m)]
-    others = [m for m in MODEL_POOL if provider_of(m)]
+    others = list(dict.fromkeys([*(m for m in MODEL_POOL if provider_of(m)), *fallback_models(), *fallback_models("code")]))
     key_name = next((n for n in ("GOOGLE_API_KEY", "GEMINI_API_KEY") if os.getenv(n, "").strip()), "")
     if key_name:
         rows.append((OK, f"API key Gemini: đã đặt ({key_name})"))
