@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from .agents.base import AgentSpec
 from .model_router import get_llm, TRACKER
 from .progress import report
+from .schedules import fold
 
 PROMPT = """Bạn là bộ điều phối của Agent Hub.
 Chọn agent phù hợp nhất. Chỉ giao nhiều agent khi yêu cầu thực sự có các phần việc độc lập;
@@ -199,6 +200,34 @@ _OWN_WORK = re.compile(r"\b(?:game|code|mã nguồn|dự án|project|app|ứng d
                        r"|\b(?:hiện tại|của tôi|của mình|này)\b|\.\w{1,4}\b", re.IGNORECASE)
 
 
+# Words of the computer and its players, not of a program being written (outside a run of code work)
+_COMPUTER = re.compile(r"\b(?:youtube|video|nhac|bai hat|am luong|trinh duyet|chrome|may tinh|tab|phim)\b")
+
+
+# "ừ sửa đi", "thêm nút đổi màu nền", "à thôi bỏ cái sửa tên đi": the next step of the program just worked on. Verbs that
+# are as often about something else (viết, chuyển, dịch …) are left to the other rules. On accent-free text.
+_NEXT_STEP = re.compile(
+    r"^(?:(?:u|uh|um|uk|ok|oke|okay|vay|roi|a|thoi|the|gio|bay gio|hay|ban|giup|cho|toi|minh|em|duoc|nhe|con)[\s,.!]+)*"
+    r"(?:(?:them|sua|fix|bo|xoa|go|chinh|tach|gop|cai thien|nang cap)\b(?! qua\b)|doi\b(?! \d)"
+    r"|lam (?:lai|tiep|luon|di|no|cho (?:no|trang|game|app|nut|chu|web))\b|cho (?:no|nut|trang|game|chu)\b)")
+_OTHER_WORK = re.compile(r"\b(?:nhac nho|lich|hen gio|bao thuc|ghi nho|tri nho|email|gmail|bai van|doan van|bai tho|chinh ta"
+                         r"|tieng anh|usd|vnd|tin tuc|thoi tiet)\b")
+
+
+def _goes_on(text: str, last_agent: str | None, in_project: bool) -> bool:
+    said = " ".join(fold(text).split())
+    return (last_agent == "code" or in_project and last_agent in {"qa", "search", "run"}) and len(said) <= 600 \
+        and bool(_NEXT_STEP.match(said)) and not _COMPUTER.search(said) and not _OTHER_WORK.search(said)
+
+
+def _broken_work(text: str, last_agent: str | None, in_project: bool) -> bool:
+    """"vẫn không ăn được táo", "nút bấm không có gì": the program being worked on does not do what it should."""
+    from .agents.code.followup import complains
+    if last_agent != "code" and not in_project or _COMPUTER.search(fold(text)) and not _OWN_WORK.search(text):
+        return False
+    return complains(text)
+
+
 def keyword_route(request: str, names: list[str], last_agent: str | None = None, in_project: bool = False) -> str | None:
     """Python routing for unambiguous messages; ``None`` means "ask the LLM".
 
@@ -220,6 +249,10 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
         return "code"                   # "config max_context_chars 60000": the Code Agent's own settings
     if "run" in names and _is_command_line(user_words(request)):
         return "run"                    # "pytest -x", "npm run build", "pip install -e .": run it (0 requests)
+    if "run" in names and (in_project or last_agent in {"code", "run"}):
+        from .agents.run.plan import wants_how, wants_try
+        if wants_try(text) or wants_how(text) and not _COMPUTER.search(fold(text)):
+            return "run"                # "chạy thử xem", "code này chạy sao": the program of this project (0 requests)
     if "web" in names and _URL.search(text) and _WEB_WORK.search(text) and not _CODE_FILE.search(text) \
             and not re.search(r"^\s*(?:tóm tắt|đọc|giải thích|dịch)\b|\b(?:cách|hướng dẫn|tìm hiểu|là gì)\b|\?", text):
         return "web"                    # "điền form https://… giúp tôi": asks before it sends anything
@@ -234,7 +267,8 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
         return "data"                   # "phân tích sales.xlsx", or "tổng doanh thu theo tháng" right after /data
     chat = "chat" in names
     file_or_ident = bool(_CODE_FILE.search(text) or _IDENTIFIER.search(original))
-    small_talk = len(text.split()) <= 8 and _SMALL_TALK.match(text) and not _has(text, _CODE_VERBS)
+    small_talk = len(text.split()) <= 8 and _SMALL_TALK.match(text) and not _has(text, _CODE_VERBS) \
+        and not ("code" in names and _goes_on(text, last_agent, in_project))         # "ok làm đi" after a code answer
     if chat and not file_or_ident and small_talk:      # "ok sửa luôn đi" is a follow-up, not small talk
         return "chat"
     if chat and not file_or_ident and _has(text, _ABOUT_HUB):
@@ -243,6 +277,8 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
         return "chat"                   # "xem issue mới trên github": a connected MCP server has the tools
     if "git" in names and _GIT.search(text) and "?" not in text:
         return "git"                    # "commit và push", "tạo nhánh feature/x", "mở pull request"
+    if "code" in names and not _URL.search(text) and _broken_work(text, last_agent, in_project):
+        return "code"                   # a complaint is work, not a question: evidence first, then the fix
     if "code" in names and wants_new_project(original):
         return "code"                   # "làm cho tôi game rắn ở desktop": build a new project
     if "code" in names and _OWN_WORK.search(text):
@@ -273,6 +309,8 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
             kinds.add("code")
     elif "qa" in names and question and code_like and "research" not in kinds:
         kinds.add("qa" if about_project or not chat else "chat")
+    if not kinds and "code" in names and not (question or _ASKS.search(text)) and _goes_on(text, last_agent, in_project):
+        return "code"                   # it knows the conversation and its last change (agents/code/followup.py)
     return kinds.pop() if len(kinds) == 1 else None
 
 

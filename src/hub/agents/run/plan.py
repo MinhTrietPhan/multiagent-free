@@ -3,6 +3,7 @@
 * ``/run`` / ``/run test`` -> the project's tests (pytest, npm test, go test, cargo test, dotnet test);
 * ``/run build`` -> its build (npm run build, tsc, go build, cargo build, dotnet build);
 * ``/run install`` -> its dependencies (pip install -r requirements.txt / -e . into .venv, npm install, …);
+* "chạy thử xem" -> its program (``python main.py``, the server), or its page opened in a hidden browser;
 * anything else -> the command itself, one per line (up to 6): ``python main.py``, ``pytest -k login``,
   ``npm run lint``, ``pip install requests``…
 
@@ -16,6 +17,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from ...schedules import fold
 from ..code import commands as cmd
 from ..code.checks import npm_scripts, real_test_script
 
@@ -26,6 +28,46 @@ _TARGET = re.compile(r"\s+(?:@|trong|ở|in)\s+(?P<target>(?:dự án|du an|proj
 
 
 _VI_WORD = re.compile(r"[ăâđêôơưàảãáạằẳẵắặầẩẫấậèẻẽéẹềểễếệìỉĩíịòỏõóọồổỗốộờởỡớợùủũúụừửữứựỳỷỹýỵ]")
+
+
+# "chạy thử xem", "vậy chạy lại đi": run what this project has. On accent-free text.
+_TRY = re.compile(r"^(?:(?:vay|gio|bay gio|ok|oke|roi|u|hay|ban|giup|cho|toi|minh|em)[\s,]+)*(?:(?:chay|test)\s+thu|chay\s+(?:di|luon|lai|len))"
+                  r"(?:\s+(?:xem|di|coi|lai|nhe|nha|luon|len|cho|toi|minh|giup|no|code|game|app|trang|web|chuong trinh|du an|nay|do|sao|the nao"
+                  r"|duoc|chua|khong|ko|phat|cai))*$")
+
+
+# "code này chạy sao", "giờ chạy game thế nào", "làm sao để mở app lên": how to start it
+_HOW = re.compile(r"\b(?:chay|mo|bat|khoi dong)(?:\s+(?:no|code|game|app|trang|web|chuong trinh|du an|project|nay|do|len|cai))*\s+"
+                  r"(?:sao|the nao|nhu nao|nhu the nao|kieu gi|cach nao|bang (?:gi|lenh (?:gi|nao)))\b"
+                  r"|\b(?:lam sao|cach|lenh)(?:\s+(?:de|nao|gi))*\s+(?:chay|mo|khoi dong)(?:\s+(?:no|code|game|app|trang|web|chuong trinh"
+                  r"|du an|project|nay|do|len|cai))*$")
+# Words of a sentence that no command line holds. "code" is also a program: "code này chạy sao" once opened VS Code.
+_SPOKEN = re.compile(r"\b(?:nay|sao|chay|giup|toi|minh|nhe|nha|lam|gi|the nao|duoc|khong|di|cho|xem|thu)\b")
+
+
+def wants_how(text: str) -> bool:
+    said = " ".join(fold(text).split()).strip(" .!?")
+    return len(said.split()) <= 14 and bool(_HOW.search(said))
+
+
+def is_sentence(line: str) -> bool:
+    """Words for a person, not a command: letters with Vietnamese marks outside quotes, or several spoken words."""
+    bare = re.sub(r"\"[^\"]*\"|'[^']*'", " ", line)
+    if re.match(r"\s*\$?\s*(?:python3?|node)\s+\S+\.\w+(?:\s|$)", bare):        # "python bài1.py"
+        return False
+    return bool(_VI_WORD.search(bare.casefold())) or len(set(_SPOKEN.findall(fold(bare)))) >= 2
+
+
+def wants_try(text: str) -> bool:
+    return bool(_TRY.match(" ".join(fold(text).split()).strip(" .!?")))
+
+
+def try_commands(root: Path) -> list[str]:
+    """The program of the project: its entry script, or its server. A web page is opened instead (see graph.py)."""
+    if entries := cmd.entry_candidates(root):
+        return [f"python {entries[0]}"]
+    found = cmd.server_entry(root)
+    return [found[1].text] if found else []
 
 
 def split_target(text: str) -> tuple[str, str]:
@@ -96,13 +138,17 @@ def install_commands(root: Path) -> list[str]:
 def expand(request: str, root: Path) -> tuple[list[str], str]:
     """(command lines, what was asked: 'test' | 'build' | 'install' | 'command')."""
     word = " ".join(request.split()).casefold().strip(" .!")
+    if wants_try(request):
+        return try_commands(root), "try"
     if word in TEST_WORDS:
         return test_commands(root), "test"
     if word in BUILD_WORDS:
         return build_commands(root), "build"
     if word in INSTALL_WORDS:
         return install_commands(root), "install"
-    if _VI_WORD.search(word.split(" ")[0] if word else ""):
+    if wants_how(request):
+        return try_commands(root), "how"
+    if word and "\n" not in request.strip() and is_sentence(request):
         # "chạy test giúp tôi", "cài thư viện cho dự án": words, not a command line
         for words, kind, finder in ((("test", "kiểm thử", "kiem thu"), "test", test_commands),
                                     (("build", "biên dịch", "bien dich"), "build", build_commands),

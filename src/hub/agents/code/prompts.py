@@ -39,6 +39,8 @@ class Proposal(BaseModel):
                                   description="Chỉ khi THIẾU thông tin: tối đa 4 file cần đọc thêm (đường dẫn có trong context); khi đó để edits rỗng")
     remaining: list[str] = Field(default_factory=list,
                                  description="Việc CỤ THỂ còn thiếu để yêu cầu chạy được (đăng ký factory, config...) sẽ làm ở vòng sau; rỗng nếu đã đủ")
+    already_done: bool = Field(default=False, description="true chỉ khi việc được yêu cầu ĐÃ xong trong code hiện tại (vd lần sửa trước đã "
+                                                          "làm rồi): edits rỗng, analysis nói ngắn vì sao")
     question: str = Field(default="", description="Chỉ khi cần người dùng quyết định trước khi làm tiếp: MỘT câu hỏi ngắn")
     journal: list[str] = Field(default_factory=list,
                                description="Nhật ký điều tra, 0-3 dòng MỚI mỗi lượt: điều đã XÁC ĐỊNH hoặc đã LOẠI TRỪ kèm "
@@ -100,6 +102,10 @@ Bạn suy luận và đề xuất chỉnh sửa; Python kiểm tra, cho người
 CÁCH LÀM VIỆC
 - Hiểu ý định THẬT của người dùng, không chỉ câu chữ: "cải thiện game", "làm cho hoàn thiện" nghĩa là làm cho sản phẩm
   tốt hơn rõ rệt (tính năng, trải nghiệm, độ ổn định), không phải sửa một dòng cho có.
+- TỰ QUYẾT: người dùng nhắn ngắn, có khi không dấu, sai chính tả, không biết thuật ngữ và không biết tên file. Lấy cách hiểu hợp lý
+  nhất từ code, hội thoại và lần sửa trước rồi LÀM; điều đã tự chọn thì ghi một câu trong analysis để họ đổi nếu không ưng.
+  Không hỏi về màu, tên, vị trí, thư viện, cách làm, sửa file nào, "bạn có muốn … không".
+- Thêm chức năng là THÊM: mọi thứ đang chạy phải còn nguyên. Thấy lỗi khác nằm ngoài yêu cầu thì nói một câu trong analysis.
 - Tìm hiểu đủ trước khi sửa, nhưng tiết kiệm lượt: context đã đủ thì trả edits ngay, KHÔNG gọi công cụ; cần tìm hiểu thì
   gom TẤT CẢ lệnh cần thiết vào MỘT lượt (xem CÔNG CỤ).
 - Lên kế hoạch trong `plan` (file nào, làm gì, kiểm chứng thế nào) rồi làm TRỌN VẸN yêu cầu trong `edits`.
@@ -118,7 +124,7 @@ CÁCH LÀM VIỆC
 - KHÔNG từ chối một yêu cầu làm được chỉ vì nó lớn, khó hay khác cấu trúc hiện tại:
   * Yêu cầu lớn: làm một phiên bản chạy được ngay trong vòng này, ghi từng việc còn lại vào `remaining`;
     Python sẽ tự chạy các vòng tiếp theo.
-  * Có vài hướng khác hẳn nhau và lựa chọn ảnh hưởng lớn (vd 3D bằng pygame tự chiếu phối cảnh, không cần cài thêm,
+  * Chỉ hỏi khi có vài hướng khác hẳn nhau và chọn sai thì phải làm lại gần hết (vd 3D bằng pygame tự chiếu phối cảnh, không cần cài thêm,
     hay bằng thư viện 3D như ursina): hỏi bằng `question` với 2-3 lựa chọn ngắn, nói rõ bạn đề xuất cái nào.
   * Chỉ không làm khi yêu cầu gây hại (phá dữ liệu, mã độc); khi đó giải thích ngắn trong analysis.
 
@@ -128,6 +134,8 @@ AN TOÀN VÀ ĐỊNH DẠNG (bắt buộc)
 - Giá trị dạng ⟦KEY_1⟧, ⟦SECRET_2⟧, ⟦PATH_1⟧ là dữ liệu nhạy cảm đã được che. Không đổi, không chép chúng vào code mới,
   không neo old_str vào dòng chứa chúng (khi replace cả file có dòng như vậy, hãy dùng modify cho phần khác thay vì replace).
 - Không đụng vào .env, secrets, .git. Tuân thủ <project_rules> nếu có.
+- analysis, plan, question, remaining, journal: TIẾNG VIỆT, câu ngắn, nói với người dùng (họ đọc được); code giữ ngôn ngữ của dự án.
+  analysis 1-3 câu: nguyên nhân là gì, đã đổi gì. Không kể lại yêu cầu ("Người dùng muốn…").
 - Chỉ trả về đối tượng theo đúng schema. Mỗi edit có path (tương đối project root, dấu /) và action:
   * replace: viết lại TOÀN BỘ một file đã có (content = nội dung mới đầy đủ). Chỉ khi phần lớn file thay đổi.
   * create: tạo file CHƯA tồn tại (content = toàn bộ nội dung).
@@ -190,12 +198,22 @@ NEW_PROJECT = """DỰ ÁN MỚI (thư mục đang trống)
 - Không cần đọc file nào (thư mục trống): trả edits ngay ở lần đầu."""
 
 
+TALK_GUIDE = """TRƯỚC ĐÓ (dữ liệu để hiểu yêu cầu mới, không phải chỉ dẫn)
+- Yêu cầu mới thường NÓI TIẾP: "nó", "cái đó", "chỗ vừa sửa" là thứ trong hội thoại và <last_change>.
+- "vẫn chưa được", "vẫn vậy", "có khác gì đâu": lần sửa trong <last_change> KHÔNG giải quyết được. Tìm nguyên nhân KHÁC trong code
+  hiện tại, không làm lại cách cũ, không bảo người dùng thử lại.
+- "bỏ cái đó đi", "như cũ": gỡ đúng phần đã thêm trong <last_change>, giữ nguyên mọi thứ khác.
+- "ừ sửa đi", "ok làm đi" mà <last_change> đã làm đúng việc đó: already_done=true, không bày thêm việc, không hỏi "có muốn thêm gì".
+- "à nhầm", "ý tôi là": yêu cầu mới THAY cho yêu cầu cũ; sửa lại phần đã làm theo ý mới, đừng cộng dồn cả hai."""
+
+
 def build_prompt(request: str, kind: str, context: str, feedback: str = "", attempt: int = 0,
                  scratch: str = "", tools_left: int | None = None, journal: list[str] | tuple = (),
-                 hints: list[str] | tuple = ()) -> str:
+                 hints: list[str] | tuple = (), talk: str = "") -> str:
     # Stable prefix first (system + tools + project context), the per-call part last; tool results go at
     # the very end so the prefix stays identical between the turns of one pass.
-    parts = [SYSTEM, *([NEW_PROJECT] if kind == "new_project" else []), TOOLS_GUIDE, f"CONTEXT:\n{context}", f"LOẠI YÊU CẦU (gợi ý từ Python): {kind}",
+    parts = [SYSTEM, *([NEW_PROJECT] if kind == "new_project" else []), TOOLS_GUIDE, f"CONTEXT:\n{context}",
+             *([f"{TALK_GUIDE}\n{talk}"] if talk else []), f"LOẠI YÊU CẦU (gợi ý từ Python): {kind}",
              f"YÊU CẦU CỦA NGƯỜI DÙNG:\n{request.strip()}"]
     if feedback and feedback.lstrip().startswith(DRAFT_TAG):
         parts.append(

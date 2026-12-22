@@ -150,6 +150,14 @@ def auto_repair_lines(state: dict) -> list[str]:
     return lines + [""]
 
 
+def with_venv(root: str | Path, command: str) -> str:
+    """`python main.py` as the user has to type it: with the project's own .venv when there is one."""
+    venv = next((p for p in (".venv/Scripts/python.exe", ".venv/bin/python") if (Path(root) / p).is_file()), None)
+    if venv and command.split()[0] in {"python", "python3", "py"}:
+        return " ".join([venv.replace("/", "\\") if "Scripts" in venv else venv, *command.split()[1:]])
+    return command
+
+
 def _run_hint(state: dict) -> str | None:
     """'cd <root>' + how to start the program, from the smoke runs that worked."""
     root = state.get("project_root") or ""
@@ -160,9 +168,7 @@ def _run_hint(state: dict) -> str | None:
         (c.get("text") for c in state.get("commands_plan") or [] if c.get("kind") == "smoke"), "")
     if not command:
         return None
-    venv = next((p for p in (".venv/Scripts/python.exe", ".venv/bin/python") if (Path(root) / p).is_file()), None)
-    if venv and command.split()[0] in {"python", "python3", "py"}:
-        command = " ".join([venv.replace("/", "\\") if "Scripts" in venv else venv, *command.split()[1:]])
+    command = with_venv(root, command)
     skipped = [r["cmd"] for r in state.get("command_results") or []
                if r.get("kind") in {"venv", "install", "npm"} and (r.get("skipped") or not r.get("ok"))]
     first = f"cài trước: {' rồi '.join(f'`{c}`' for c in skipped)}, sau đó " if skipped else ""

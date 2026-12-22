@@ -16,6 +16,9 @@ from langgraph.types import interrupt
 
 from ...progress import report as progress
 from ..code import commands as cmd
+from ..code import page_check
+from ..code.checks import npm_scripts
+from ..code.report import with_venv
 from ...workspace import confirm as confirm_workspace
 from ..code.settings import load_settings
 from ..qa.project import resolve_project_root
@@ -72,6 +75,34 @@ def render_results(root: str, results: list[dict], stopped: str = "") -> str:
     return "\n".join(lines)
 
 
+def render_how(root: Path, lines: list[str]) -> str:
+    """How to start this project, from its files (0 requests)."""
+    if lines:
+        typed = with_venv(root, lines[0])
+        needs = "" if ".venv" in typed or not (root / "requirements.txt").is_file() else \
+            "\n\nLần đầu cần cài thư viện: `pip install -r requirements.txt`"
+        return f"Chạy bằng lệnh này:\n```\ncd \"{root}\"\n{typed}\n```{needs}\n\nMuốn tôi chạy thử giúp thì nhắn \"chạy thử xem\"."
+    if page := page_check.main_page(root):
+        return f"Đây là trang web, không cần lệnh: mở file này bằng trình duyệt (bấm đúp vào nó):\n```\n{root / page}\n```"
+    scripts = [name for name in ("dev", "start", "serve") if name in npm_scripts(root)]
+    if scripts:
+        return f"Chạy bằng lệnh này:\n```\ncd \"{root}\"\nnpm install\nnpm run {scripts[0]}\n```"
+    return (f"Không thấy file nào là chương trình chính trong `{root}` (main.py, app.py, server, index.html). "
+            "Hỏi thêm: `/qa dự án này chạy thế nào`.")
+
+
+def render_page(result: dict, root: Path) -> str:
+    """A web page has no command to run: it was opened and its buttons pressed."""
+    lines = [f"{'✅' if result['ok'] else '❌'} Đã {result['cmd']} (`{root}`)."]
+    if result["output"]:
+        lines += ["", *(f"- {line}" for line in result["output"].splitlines())]
+    if not result["ok"]:
+        lines += ["", "Nhắn \"sửa đi\" để Code Agent sửa các lỗi này."]
+    if result.get("shot"):
+        lines += ["", f"Ảnh chụp: {result['shot']}"]
+    return "\n".join(lines)
+
+
 def build_run_graph(checkpointer=None, settings_loader=load_settings):
     def finish(text: str, root: str = "") -> dict:
         update = {"run_plan": {}, "run_done": True, "messages": [AIMessage(content=text, name="run")]}
@@ -99,6 +130,12 @@ def build_run_graph(checkpointer=None, settings_loader=load_settings):
         if not lines and asked == "unclear":
             return finish("Không hiểu đây là lệnh nào. Gõ đúng lệnh cần chạy, vd `/run pytest -x`, `/run npm run build`, "
                           "hoặc `/run test` · `/run build` · `/run install`.", str(root))
+        if asked == "how":
+            return finish(render_how(root, lines), str(root))
+        if asked == "try" and not lines and (page := page_check.main_page(root)):
+            return finish(render_page(page_check.run(root, [page])[0], root), str(root))
+        if asked == "try" and not lines:
+            lines = rp.test_commands(root) or rp.build_commands(root)
         if not lines:
             what = WHAT.get(asked, "lệnh")
             return finish(f"Không tìm thấy lệnh {what} nào trong `{root}` (không có test/pytest, package.json, "

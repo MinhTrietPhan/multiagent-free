@@ -39,7 +39,9 @@ MAX_CALLS_PER_ROUND = 3
 MAX_CATALOG_CHARS = 8000
 QUESTION_HEAD = "🔌 Agent muốn dùng tool MCP"
 _BLOCK = re.compile(r"```mcp\s*\n(.*?)```", re.DOTALL)
-_HANDOFF = re.compile(r"```handoff\s*(.*?)```", re.DOTALL)
+# "```handoff {…}```", also with the word on its own line, or the JSON alone as the whole answer
+_HANDOFF = re.compile(r"```\s*handoff\s*(.*?)```|^\s*(?:```(?:json)?\s*)?(?:handoff\s*)?(\{\s*\"agent\"[^{}]*\})\s*(?:```)?\s*$", re.DOTALL)
+_ONLY_COMMAND = re.compile(r"^\s*(?:```\w*\s*|`)?/(\w+)[ \t]+([^\n`]+?)\s*(?:```|`)?\s*$")
 HANDOFF_AGENTS = {
     "qa": "đọc code của dự án đang mở để trả lời câu hỏi về chính dự án đó (hàm X làm gì, luồng Y chạy thế nào)",
     "code": "sửa/tạo/xoá file trong dự án, sửa lỗi, thêm tính năng, viết test, tạo dự án mới (người dùng duyệt diff)",
@@ -186,8 +188,11 @@ def parse_handoff_block(reply: str, targets: list[str]) -> tuple[str, str]:
     """(agent, task) from a ```handoff block; agent is "" unless it is an allowed target."""
     match = _HANDOFF.search(reply or "")
     if not match:
+        told = _ONLY_COMMAND.match(reply or "")          # the whole answer is "/code …" for the user to type: do it instead
+        if told and told.group(1) in targets:
+            return told.group(1), " ".join(told.group(2).split())[:500] if told.group(1) == "research" else ""
         return "", ""
-    raw = match.group(1).strip()
+    raw = (match.group(1) or match.group(2) or "").strip()
     task = ""
     try:
         data = json.loads(raw) or {}

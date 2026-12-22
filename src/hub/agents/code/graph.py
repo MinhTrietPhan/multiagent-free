@@ -41,7 +41,7 @@ from ...memory.store import data_dir
 from ...model_router import TRACKER, OutputTruncated, _is_lite
 from ...progress import report as progress
 from ..qa.project import add_workspace_root, discover_projects, resolve_project_root, workspace_roots
-from . import diagnose, hints as hint_box, repro
+from . import diagnose, followup, hints as hint_box, page_check, repro
 from .symbols import stale_references_any
 from .commands import (ASK, AUTO, DENY, RUN_FAILURE, auto_smoke, classify_all, from_dicts, parse_command_answer,
                        probe_entry, render_command_question, run_command, to_dicts)
@@ -80,7 +80,7 @@ RESET = {
     "plan_cmd": "", "plan": {}, "plan_feedback": "", "plan_revisions": 0, "plan_index": -1, "step_files": [],
     "step_noop": "", "step_log_start": 0, "diagnosis": {}, "diagnosis_reply": "", "repro_pending": False,
     "journal": [], "hints": [], "escalated": "", "failure_counts": [], "budget_bonus": 0, "dry_run": {},
-    "review_notes": [],
+    "review_notes": [], "talk": "",
 }
 ROUND_RESET = {"approved_scope": [], "group_id": "", "failure_sig": "", "stalled": "", "auto_applied": False}
 # A plan step starts like a fresh task (own request budget, repairs and passes); files changed so far stay known.
@@ -123,6 +123,30 @@ TRUNCATED_NUDGE = ("Lần trả lời trước BỊ CẮT giữa chừng vì qu�
 # The model explained that the user must pick a direction but left `question` empty: ask with its own words (0 request)
 _NEEDS_CHOICE = re.compile(r"\?|lựa chọn|người dùng chọn|cần (?:bạn|người dùng) (?:chọn|quyết định)|quyết định|"
                            r"hướng nào|cách nào|choose|which (?:approach|option)", re.IGNORECASE)
+
+
+def in_short(text: str, limit: int = 260) -> str:
+    """Whole sentences up to `limit`: a summary that stops in the middle of a word helps nobody."""
+    text = " ".join(str(text or "").split())
+    if len(text) <= limit:
+        return text
+    ends = [m.end() for m in re.finditer(r"[.!?…](?=\s)", text[:limit + 1])]
+    return text[:ends[-1]] if ends and ends[-1] >= 40 else text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+
+
+# "Bạn có muốn tôi thêm tính năng nào khác không?": selling more work when the asked one is done
+_OFFERS_MORE = re.compile(r"\bcó (?:muốn|cần) (?:tôi |mình )?(?:thêm|làm thêm|bổ sung|mở rộng|cải thiện|hỗ trợ)|(?:tính năng|chức năng|việc) (?:nào|gì) khác",
+                          re.IGNORECASE)
+
+
+def nothing_left(state: dict, proposal: dict) -> bool:
+    """The request is already met by what was changed a moment ago ("ừ sửa đi" after the fix). Not believed when the user
+    says it does not work, or when the agent changed nothing here lately: then "done" is only a way out."""
+    if proposal.get("edits") or proposal.get("tool_calls") or proposal.get("need_files") or "<last_change>" not in state.get("talk", ""):
+        return False
+    if followup.complains(state.get("base_request", "")):
+        return False
+    return bool(proposal.get("already_done") or _OFFERS_MORE.search(str(proposal.get("question") or "")))
 
 
 def choice_question(analysis: str) -> str:
@@ -474,11 +498,17 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         focus = {rel: set(lines) for rel, lines in (state.get("focus_lines") or {}).items()}
         extra = list(state.get("read_next", []))
         request = state.get("base_request", "")
-        if not repair and not state.get("passes") and state.get("plan_index", -1) < 0 and settings.auto_run_tests \
-                and (state.get("kind") == "debug" or diagnose.wants_diagnosis(request) or RUN_FAILURE.search(request)) \
+        first = not repair and not state.get("passes") and state.get("plan_index", -1) < 0
+        if first:                             # what "vẫn chưa được", "bỏ cái đó đi" are about
+            update["talk"] = followup.background(state, root, backup_root)
+            if "<last_change>" in update["talk"]:
+                extra = [*followup.last_files(root, backup_root), *extra]
+        unhappy = first and followup.complains(request)
+        if first and settings.auto_run_tests \
+                and (state.get("kind") == "debug" or unhappy or diagnose.wants_diagnosis(request) or RUN_FAILURE.search(request)) \
                 and not _TRACEBACK_IN.search(request) and budget.try_spend():
             # find the REAL errors first (compile, static check, tests, run the program): 0 requests, no guessing
-            asked = diagnose.symptom(request)
+            asked = diagnose.symptom(request) or (request if unhappy and update.get("talk") else "")
             diag = diagnose.collect(root, settings.command_timeout, settings.python_path, symptom_text=asked)
             if diagnose.report_only(request) or (not diag.found and not asked):
                 update.update({"diagnosis_reply": diagnose.render_report(diag, root, diagnose.report_only(request)),
@@ -494,6 +524,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                 else "thấy lỗi" if diag.found else "biên dịch/kiểm tra tĩnh/test/chạy thử đều không báo lỗi"))
             update["diagnosis"] = {"found": diag.found, "rerun": diag.rerun, "smoke": diag.smoke_failed,
                                    "checks": diagnose.render_checks(diag), "play": diagnose.play_text(diag),
+                                   "replay": diag.replay,
                                    "shots": [p for _, p in (diag.play.shots if diag.play is not None else [])][-2:]}
             # a described logic bug that no check shows: reproduce it first (1 request): a Python script, or a test
             # in the project's own framework (vitest/jest/node:test/go test/cargo test)
@@ -586,7 +617,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                                   "\n\n".join(p for p in (state.get("feedback", ""), nudge) if p),
                                   state.get("repair_attempts", 0),
                                   scratch=scratch.render() if scratch else "", tools_left=tools_left,
-                                  journal=journal, hints=hints)
+                                  journal=journal, hints=hints, talk=state.get("talk", ""))
             if turns:
                 progress(f"Suy luận sau lượt công cụ {turns}…")
             else:
@@ -616,6 +647,8 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
             # a plan step may rightly need no change (an earlier step covered it): no second request to insist
             # nothing found by the checks: "no change" is an honest answer, never push for an invented patch
             honest = bool(state.get("diagnosis")) and not state["diagnosis"].get("found")
+            if nothing_left(state, step.model_dump()):
+                break
             if empty and not nudge and not honest and llm_calls < settings.max_llm_calls and state.get("plan_index", -1) < 0:
                 nudge = REFUSAL_NUDGE.format(reason=(step.analysis or "(không có)").strip()[:400])
                 progress("Gemini chưa đề xuất gì: yêu cầu làm lại…")
@@ -678,6 +711,9 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
     def validate(state: CodeState) -> dict:
         proposal = state.get("proposal") or {}
         edits = proposal.get("edits") or []
+        if nothing_left(state, proposal):
+            return {"need_repair": False, "diagnosis_reply": "Phần này đã xong, không cần sửa thêm.\n\n"
+                                                             + in_short(proposal.get("analysis") or "", 600)}
         if not edits:
             question = str(proposal.get("question") or "").strip() or choice_question(proposal.get("analysis") or "")
             if question:          # asking BEFORE editing (e.g. which 3D approach): a question, not a failure
@@ -693,7 +729,8 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         plan_text = "\n".join([state.get("base_request", ""), state.get("request", ""),
                                 *[str(p) for p in proposal.get("plan") or []]])
         changes, errors, warnings = build_changes(root, edits, allow_shrink=wants_shrink(state.get("base_request", "")),
-                                                  lite=_is_lite(state.get("proposal_model") or ""), plan_text=plan_text)
+                                                  lite=_is_lite(state.get("proposal_model") or ""), plan_text=plan_text,
+                                                  request=state.get("base_request", ""))
         if errors:
             feedback = "Patch bị Python từ chối:\n" + "\n".join(f"- {e}" for e in errors)
             involved = [normalize_rel(e.get("path", "")) for e in edits if e.get("path")]
@@ -729,7 +766,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
             if results is not None:
                 failed = [r for r in results if not r["ok"]]
                 update["dry_run"] = {"ok": not failed, "hash": changes_hash(changes),
-                                     "checks": [{**{k: r.get(k) for k in ("cmd", "ok", "skipped", "note")},
+                                     "checks": [{**{k: r.get(k) for k in ("cmd", "ok", "skipped", "note", "shot")},
                                                  "output": (r.get("output") or "")[-1500:]} for r in results]}
                 if failed:
                     failures = summarize_failures(results)
@@ -793,7 +830,9 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         if not auto_repair_blocker(state, settings):
             return False               # applied without asking anyway: the checks after applying are enough
         diag = state.get("diagnosis") or {}
-        if not (state.get("checks_plan") or diag.get("rerun") or diag.get("repro") or diag.get("repro_test")):
+        touches_page = any(page_check.may_change_page(c["path"]) for c in state.get("changes") or [])
+        if not (state.get("checks_plan") or touches_page or diag.get("rerun") or diag.get("repro") or diag.get("repro_test")
+                or diag.get("replay")):
             return False
         return can_repair({**state, "repair_attempts": state.get("repair_attempts", 0)})
 
@@ -813,6 +852,10 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                     if stale:
                         results.append(stale)
                 results += recheck_diagnosis(state, settings, sh.root, budget, env=env, shadow=sh)
+                pages = page_check.run(sh.root, page_check.pages_for(sh.root, changed))
+                if any(not p["ok"] for p in pages) and not (state.get("diagnosis") or {}).get("found"):
+                    pages = page_check.without_old_errors(pages, root)      # broken before this patch: not its fault
+                results += pages
                 return [{**r, "output": sh.clean_output(r.get("output") or "")} for r in results]
         except ShadowError as exc:
             progress(f"Bỏ qua chạy thử bản nháp: {exc}")
@@ -887,7 +930,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         except Exception as exc:  # review is optional: never fatal
             update["notes"] = [*update.get("notes", state.get("notes", [])), f"Bỏ qua bước rà soát ({type(exc).__name__})."]
             return
-        update["summary_log"][-1]["summary"] = (result.summary or summary or "đã áp dụng patch")[:200]
+        update["summary_log"][-1]["summary"] = in_short(result.summary or summary or "đã áp dụng patch")
         read = [r for r in result.read if r][:4] or files
         if result.status == "continue" and result.next_task.strip():
             continue_with(state, update, result.next_task.strip(), read)
@@ -917,7 +960,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         group = group or (Path(result.backup_dir).name if result.backup_dir else "")
         log = [*state.get("summary_log", []), {
             "round": state.get("round", 1), "files": [i["path"] for i in result.applied],
-            "summary": ((state.get("proposal") or {}).get("analysis") or "đã áp dụng patch")[:200]}]
+            "summary": in_short((state.get("proposal") or {}).get("analysis") or "đã áp dụng patch")}]
         applied_all = merge_applied(state.get("applied_all", []), result.applied)
         step_files = list(dict.fromkeys([*state.get("step_files", []), *(i["path"] for i in result.applied)]))
         update = {"applied_all": applied_all, "tool_calls": budget.used, "summary_log": log, "group_id": group,
@@ -950,7 +993,8 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                           stale_references_any(root, state.get("changes") or [])):
                 if stale:
                     checks = [*checks, stale]
-            checks = [*checks, *recheck_diagnosis(state, settings, root, budget)]
+            checks = [*checks, *recheck_diagnosis(state, settings, root, budget),
+                      *page_check.run(root, page_check.pages_for(root, changed))]
             update["check_results"] = checks
             update["tool_calls"] = budget.used
             failed = [c for c in checks if not c["ok"]]
@@ -1009,6 +1053,8 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                 results.append({"cmd": f"chạy thử lại {result.get('cmd') or rel}", "ok": bool(result.get("ok")),
                                 "skipped": False,
                                 "output": (result.get("output") or "")[-3000:]})
+        if diag.get("replay") and budget.try_spend():
+            results.append(diagnose.replay(root, diag["replay"], settings.python_path))
         return results
 
     def fix_lint(state, settings: CodeSettings, root: Path, budget: ToolBudget, update: dict, plan, checks,
@@ -1162,8 +1208,9 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         diag = state.get("diagnosis") or {}
         if diag.get("checks"):
             body = f"**Kiểm tra trước khi sửa:**\n{diag['checks']}\n\n{body}"
-        if diag.get("shots"):
-            body += "\n\n" + "\n".join(f"Ảnh chụp: {p}" for p in diag["shots"])
+        shots = [r["shot"] for r in state.get("check_results") or [] if r.get("shot")][-1:] or diag.get("shots") or []
+        if shots:                                 # the page as it is now, or the game that was played to find the bug
+            body += "\n\n" + "\n".join(f"Ảnh chụp: {p}" for p in shots)
         journal = state.get("journal") or []
         if len(journal) >= 2 and not went_well(state) and (state.get("repair_attempts") or diag or len(state.get("summary_log") or []) > 1):
             body += "\n\n**Nhật ký điều tra:**\n" + "\n".join(f"- {line}" for line in journal[-5:])
@@ -1335,7 +1382,7 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
         return "report" if state.get("error") else "validate"
 
     def after_validate(state):
-        if state.get("error"):
+        if state.get("error") or state.get("diagnosis_reply"):
             return "report"
         if state.get("next_action") == "ask":
             return "ask"

@@ -443,11 +443,11 @@ def files_in_notes(notes: list[str], root: Path) -> list[str]:
     return found
 
 
-_TRACE = re.compile(r"""(?:File\s+["']([^"']+\.py)["'],\s+line\s+(\d+))|(?:^|\s)([\w./\\-]+\.py):(\d+)""", re.MULTILINE)
+_TRACE = re.compile(r"""(?:File\s+["']([^"']+\.py)["'],\s+line\s+(\d+))|(?:^|\s)([\w./\\-]+\.(?:py|html?|[cm]?jsx?|tsx?|vue|svelte|css|go|rs|cs|java|php|rb)):(\d+)""", re.MULTILINE)
 
 
 def error_locations(root: Path, output: str) -> dict[str, set[int]]:
-    """{rel: {line numbers}} for project files mentioned in a traceback / pytest / ruff output."""
+    """{rel: {line numbers}} for project files mentioned in a traceback / pytest / ruff / tsc / page check output."""
     root = Path(root).resolve()
     found: dict[str, set[int]] = {}
     for match in _TRACE.finditer(output or ""):

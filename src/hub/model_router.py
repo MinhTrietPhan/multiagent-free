@@ -589,9 +589,11 @@ def _router(agent: str | None, pool: tuple[str, ...]):
 
 def answer_timeout(agent: str | None) -> float | None:
     """Seconds a model may take before the next one is asked (HUB_MODEL_TIMEOUT, 0 = no limit). The Code Agent writes
-    long patches: HUB_MODEL_TIMEOUT_CODE, 300 s."""
+    long patches: HUB_MODEL_TIMEOUT_CODE, 150 s. A chat answer takes 1-10 s; an overloaded model holds the line until
+    the end and then fails (299 s once), so waiting longer only makes the user wait."""
     code = (agent or "").startswith("code")
-    raw, default = (os.getenv("HUB_MODEL_TIMEOUT_CODE", "300"), 300.0) if code else (os.getenv("HUB_MODEL_TIMEOUT", "90"), 90.0)
+    raw, default = (os.getenv("HUB_MODEL_TIMEOUT_CODE", "150"), 150.0) if code else \
+        (os.getenv("HUB_MODEL_TIMEOUT") or ("45" if agent == "chat" else "90"), 90.0)
     try:
         value = float(raw)
     except ValueError:

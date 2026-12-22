@@ -803,6 +803,10 @@ Chỉ chạy công cụ mà dự án thực sự dùng, qua allowlist:
 - JS/TS: `tsc --noEmit` nếu có `tsconfig.json` và TypeScript trong `node_modules`; không có thì `node --check` từng file `.js` vừa sửa (bỏ qua file ESM mà Node sẽ đọc sai); `eslint` trên file vừa sửa nếu dự án có cấu hình ESLint; `npm test` nếu có script test thật (không phải mẫu mặc định, không `--watch`).
 - Go: `go vet ./...` (biên dịch cả dự án) và `go test ./...` khi có file `_test.go`. Rust: `cargo check --all-targets`. C#: `dotnet build`.
 - Công cụ chưa cài thì không chạy; không bao giờ tải gói về (không `npx` tải từ mạng). Môi trường kiểm tra có `CI=1` để test runner không vào chế độ watch.
+- **Trang web** ([page_check.py](src/hub/agents/code/page_check.py), 0 request): patch đổi file `.html`/`.js`/`.css` thì trang được mở
+  trong Chromium ẩn (cần extra `research-browser`), từng nút được bấm thử (tối đa 12). Lỗi script kèm `file:dòng`, file bị thiếu, nút không gắn xử lý hay bị
+  che là lỗi: agent tự sửa trước khi hỏi bạn. Nút bấm không thấy đổi gì thì chỉ ghi chú; lỗi có từ trước patch cũng vậy. Báo cáo kèm
+  ảnh chụp trang. Không có trình duyệt thì chỉ kiểm tra cú pháp script bằng `node --check`. Bỏ qua template (Jinja, PHP) và app cần build (Vite, Next…).
 - Kiểm tra cả dự án (tsc, go, cargo, dotnet) có thể báo **lỗi có từ trước**. Lỗi chỉ nằm ở file mà patch không sửa và không dùng tới thì không mở vòng sửa lỗi (đỡ tốn request), mà ghi chú `lỗi có sẵn ở file khác` trong báo cáo.
 
 Lệnh được chạy bằng Python của dự án: `python_path` nếu đã đặt, nếu không thì `.venv`/`venv` trong dự án, nếu không có thì Python đang chạy hub. Nếu môi trường đó thiếu thư viện (ví dụ `torch`), agent báo "bỏ qua" kèm hướng dẫn, không coi đó là lỗi patch. Biến môi trường chứa `KEY`, `TOKEN`, `SECRET`, `PASSWORD` bị loại khỏi tiến trình kiểm tra.
@@ -877,6 +881,7 @@ Số lần gọi thường gặp:
   - Bị từ chối:
     - nội dung lặp lại (một dòng lặp 25 lần liên tiếp, hoặc văn bản lặp đi lặp lại);
     - model lite `replace` file dài hơn 200 dòng;
+    - `replace` một trang/script làm mất hơn nửa số id và hàm đang có khi bạn chỉ bảo thêm (code chuyển sang file khác thì không tính là mất);
     - bản vá làm mất hàm/class hoặc khối `if __name__ == "__main__"` mà yêu cầu hay plan không ghi là xoá.
 - **Chạy thử thật:**
   - Sửa file chính của game/GUI/server chạy được không cần màn hình (pygame với `SDL_VIDEODRIVER=dummy`, Qt offscreen, Flask/FastAPI/`http.server`…) thì agent tự chạy thử vài giây, rồi dừng cả cây tiến trình.
@@ -900,7 +905,10 @@ Số lần gọi thường gặp:
     màn hình ảo, Python bấm phím hợp với mô tả (sang phải, lên, cách…) rồi ở mỗi khung hình (tối đa 2 lần/giây) ghi lại
     các biến của vòng lặp game (điểm, vị trí rắn, hướng, `game_over`…) và chụp ảnh. Model đọc các biến này như một bảng
     theo thời gian để thấy chỗ sai; ảnh chụp có trong báo cáo (Telegram gửi kèm ảnh). Model cũng tự gọi được công cụ
-    `play` với phím và thời điểm nó chọn (vd `RIGHT@0.5 DOWN@2`) để thử lại.
+    `play` với phím và thời điểm nó chọn (vd `RIGHT@0.5 DOWN@2`) để thử lại. Game có menu thì Python tự bấm Enter/Space để vào chơi.
+  - **Điều kiện không thể đúng** (0 request): trong lúc chơi thử, Python theo dõi từng câu `if` của game và chỉ ra câu không bao giờ
+    đúng được, kèm con số: "`x == foodx`: x chia 20 dư 10, foodx chia 20 dư 0, hai giá trị lệch nhau". Sau khi sửa, game được chơi
+    lại; điều kiện đó vẫn không thể đúng thì bản nháp bị trả về cho agent sửa tiếp, bạn không phải duyệt bản sai.
   - **Tái hiện lỗi trước khi sửa** ([repro.py](src/hub/agents/code/repro.py), 1 request): model viết code gọi thẳng code của
     dự án và `assert` hành vi đúng. Python chạy nó: fail ở assertion nghĩa là đã tái hiện được lỗi; phần tái hiện đi kèm khi
     đề xuất sửa và **phải chạy qua sau khi sửa** (nằm trong các kiểm tra chạy lại). Chạy qua hoặc hỏng thì model được báo
@@ -927,6 +935,20 @@ Server JS/Go/Rust (express/fastify/koa, `net/http`/gin/echo/fiber, axum/actix/ro
 khi sửa và khi tìm lỗi, như game/server Python ([commands.py](src/hub/agents/code/commands.py)). CLI và GUI không tự chạy
 (có thể ghi file hoặc cần màn hình). Cổng đang bận thì bỏ qua, không tính là lỗi.
 
+### Hiểu câu nối tiếp và lời than phiền
+
+([followup.py](src/hub/agents/code/followup.py), 0 request)
+
+- **Nhớ việc vừa làm:** "vẫn chưa được", "à nhầm, 8% thôi", "bỏ cái đó đi" được đọc cùng vài lượt chat trước và **diff của lần sửa gần
+  nhất** trong dự án (24 giờ). "Vẫn chưa được" nghĩa là lần sửa trước không trúng: model phải tìm nguyên nhân khác. Lần sửa đã `/undo` thì
+  được ghi rõ là đã hoàn tác.
+- **Than phiền là việc cần làm:** "không bấm được", "ra sai vậy", "mở lên là tắt liền", "chua duoc" (có dấu hay không) ngay sau khi sửa code,
+  hoặc trong phiên của một dự án, đi thẳng tới Code Agent, không tốn request hỏi Chat. Agent bắt đầu từ bằng chứng: chạy chương trình, mở trang, chơi thử game.
+- **Bước tiếp theo:** "ừ sửa đi", "thêm nút đổi màu nền", "cho nó chạy nhanh hơn chút" sau một câu trả lời về code cũng vào thẳng Code Agent.
+  "chạy thử xem" thì chạy chương trình của dự án, hoặc mở trang web của nó (agent `/run`); "code này chạy sao" thì trả lời lệnh cần gõ.
+  "Ừ sửa đi" khi việc đó đã xong ở lượt trước thì agent nói là đã xong, không bày thêm việc.
+- **Dự án nhỏ** (tối đa 20 file mã nguồn, vừa context) được gửi trọn ngay lần gọi đầu, khỏi tốn một lượt đọc file.
+
 ### Cách Code Agent sửa: bản nháp, nhật ký, đổi model
 
 - **Chạy thử bản nháp trước khi hỏi bạn** ([shadow.py](src/hub/agents/code/shadow.py)): patch được áp dụng vào một **bản sao
@@ -950,7 +972,7 @@ khi sửa và khi tìm lỗi, như game/server Python ([commands.py](src/hub/age
 
 Chọn model: `/code` dùng `get_llm("code")`, `get_llm("code_strong")` và khi bị kẹt `get_llm("code_alt")` của ModelRouter. Đặt `HUB_MODEL_CODE` và `HUB_MODEL_CODE_STRONG` trong `.env` để chọn model. Nếu để trống `HUB_MODEL_CODE_STRONG`, `code_strong` lấy các model không phải lite trong `HUB_MODELS` trước (flash/pro), lite để dự phòng.
 
-**Thinking** (model suy nghĩ trước khi trả lời: tốn thêm token, không tốn thêm request). Mặc định Code Agent 4096 token, Code Agent mạnh 8192, Chat/QA/Research 1024, supervisor để model tự quyết. Đổi bằng `HUB_THINKING_<AGENT>` (`-1` = model tự quyết, `0` = tắt), tắt hết bằng `HUB_THINKING=false`, hoặc trong trang Cài đặt → Model & API. Model nào không nhận cấu hình thinking (lỗi 400) thì hub tự gọi lại không có thinking và ghi nhớ cho các lần sau.
+**Thinking** (model suy nghĩ trước khi trả lời: tốn thêm token, không tốn thêm request). Mặc định Code Agent 4096 token, Code Agent mạnh 8192, Chat/QA/Research 1024, supervisor để model tự quyết. Đổi bằng `HUB_THINKING_<AGENT>` (`-1` = model tự quyết, `0` = tắt), tắt hết bằng `HUB_THINKING=false`, hoặc trong trang Cài đặt → Model & API. Model lite được tối đa 2048 (`HUB_THINKING_LITE`): cho nhiều hơn thì nó nghĩ lan man cả phút rồi câu trả lời bị cắt. Model nào không nhận cấu hình thinking (lỗi 400) thì hub tự gọi lại không có thinking và ghi nhớ cho các lần sau.
 
 ### Mã nguồn
 
@@ -968,6 +990,8 @@ src/hub/agents/code/
 ├── autofix.py     # ruff/eslint --fix trước khi gọi Gemini, nhận ra lần sửa không tiến triển
 ├── loop.py        # vòng gọi công cụ (read/grep/glob/ls/outline/refs/run_tests/run/trace/play/browse/research)
 ├── diagnose.py    # tìm lỗi thật trước khi sửa (biên dịch, kiểm tra tĩnh, test, chạy thử)
+├── page_check.py  # mở trang web vừa sửa trong trình duyệt ẩn, bấm thử các nút
+├── followup.py    # câu nối tiếp: hội thoại trước, diff lần sửa gần nhất, nhận ra lời than phiền
 ├── repro.py       # tái hiện lỗi logic bằng script/test trước khi sửa
 ├── shadow.py      # bản sao tạm của dự án: chạy thử bản nháp, log tạm, test tái hiện
 ├── trace.py       # công cụ trace: giá trị biến tại một dòng
@@ -1117,6 +1141,8 @@ HUB_RESEARCH_DEBUG=false
 | Lệnh | Làm gì |
 |---|---|
 | `/run` hoặc `/run test` | Test của project: `python -m pytest` (có file test), `npm test` (script thật), `go test ./...`, `cargo test`, `dotnet test` |
+| "code này chạy sao", "chạy cái này bằng lệnh gì" | Không chạy gì: trả lời lệnh cần gõ (có `.venv` thì dùng Python của `.venv`), hoặc file trang web cần mở |
+| "chạy thử xem", "chạy lại đi" | Chương trình của project: `python main.py`, server Node; trang web thì mở trong trình duyệt ẩn và bấm thử các nút |
 | `/run build` | `npm run build` (hoặc `npx tsc --noEmit`), `go build ./...`, `cargo build`, `dotnet build` |
 | `/run install` | `pip install -r requirements.txt` (hoặc `-e .`) vào `.venv` của project, `npm/pnpm/yarn install`, `go mod download`, `cargo fetch` |
 | `/run <lệnh>` | Đúng lệnh đó; nhiều dòng = nhiều lệnh (tối đa 6). `pytest …` được hiểu là `python -m pytest …` |

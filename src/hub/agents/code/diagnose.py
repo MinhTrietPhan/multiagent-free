@@ -27,6 +27,7 @@ from ...project_files import iter_project_files
 from .checks import language_checks
 from .commands import probe_entry
 from .explore import error_locations
+from . import page_check
 from .security import is_private_path
 from .tools import _clean_env, has_pytest, project_python
 
@@ -68,6 +69,9 @@ def symptom(text: str) -> str:
     return " ".join(rest) if len(rest) >= 2 else ""
 
 
+PLAYED = "chơi thử {} bằng phím giả (các điều kiện `if` có xảy ra được không)"
+
+
 @dataclass
 class Diagnosis:
     results: list[dict] = field(default_factory=list)      # {"cmd", "ok", "skipped", "output", "note"?}
@@ -75,6 +79,7 @@ class Diagnosis:
     smoke_failed: bool = False
     entry: str = ""                                         # the program that was run (read whole when it failed)
     rerun: list[list[str]] = field(default_factory=list)   # failing static checks, run again after the fix
+    replay: dict = field(default_factory=dict)              # {entry, keys}: play again after the fix
     play: object = None                                     # game_probe.PlayResult: the game played with keys
 
     @property
@@ -208,9 +213,13 @@ def collect(root: Path, timeout: int = 60, python: str = "", run_program: bool =
         entry = game_probe.game_entry(root)
         if entry:
             progress(f"Chơi thử {entry} bằng phím giả…")
-            played = game_probe.play(root, entry, game_probe.keys_for(symptom_text), 6, python)
+            keys = game_probe.keys_for(symptom_text, start=game_probe.start_key(root, entry))
+            played = game_probe.play(root, entry, keys, 6, python)
             diag.play = played
-            if played.crashed:
+            if stuck := [] if played.crashed else game_probe.impossible(played):
+                diag.results.append({"cmd": PLAYED.format(entry), "ok": False, "skipped": False, "output": "\n".join(stuck[:6])})
+                diag.replay = {"entry": entry, "keys": keys}
+            elif played.crashed:
                 diag.results.append({"cmd": f"chơi thử {entry} bằng phím giả", "ok": False, "skipped": False,
                                      "output": played.error})
                 diag.smoke_failed, diag.entry = True, entry
@@ -218,10 +227,24 @@ def collect(root: Path, timeout: int = 60, python: str = "", run_program: bool =
                 diag.results.append({"cmd": f"chơi thử {entry} bằng phím giả", "ok": True, "skipped": False,
                                      "output": "", "note": played.exit})
 
+    if run_program and (page := page_check.main_page(root)):
+        # a web page: opened and clicked like a person would (a dead script leaves every button dead)
+        diag.results += page_check.run(root, [page])
+
     for r in diag.failed:
         for rel, lines in error_locations(root, r["output"]).items():
             diag.locations[rel] = sorted(set(diag.locations.get(rel, [])) | set(lines))
     return diag
+
+
+def replay(root: Path, how: dict, python: str = "") -> dict:
+    """The same keys after the fix: the conditions that could never be true must be possible now."""
+    from . import game_probe
+    progress(f"Chơi thử lại {how['entry']} bằng phím giả…")
+    played = game_probe.play(root, how["entry"], how["keys"], 6, python)
+    stuck = game_probe.impossible(played)
+    return {"cmd": PLAYED.format(how["entry"]), "ok": played.ran and not played.crashed and not stuck, "skipped": False,
+            "output": played.error or "\n".join(stuck[:6]) or ("" if played.ran else played.note)}
 
 
 def _mark(r: dict) -> str:
@@ -251,13 +274,17 @@ def as_feedback(diag: Diagnosis, symptom_text: str) -> str:
         blocks = [f"$ {r['cmd']}\n{r['output'] or '(không có output)'}" for r in diag.failed]
         body = "\n\nLỗi tìm được:\n" + "\n\n".join(blocks)[-6000:] + (f"\n\n{played}" if played else "")
         task = ("\n</diagnosis>\nSửa ĐÚNG các lỗi ở trên (đọc kỹ traceback/dòng lỗi). Trong analysis giải thích ngắn: "
-                "lỗi gì, nguyên nhân, sửa thế nào. Không sửa thứ không liên quan.")
+                "lỗi gì, nguyên nhân, sửa thế nào. Không sửa thứ không liên quan."
+                + (f"\nNgười dùng mô tả: \"{symptom_text}\". Lỗi trên thường chính là nguyên nhân; sửa tới khi hiện tượng đó hết."
+                   if symptom_text else ""))
     else:
         body = "\n\nKhông kiểm tra nào báo lỗi." + (f"\n\nKết quả chơi thử game:\n{played}" if played else "")
         task = ("\n</diagnosis>\nCác kiểm tra tự động không thấy lỗi; người dùng mô tả: "
                 f"\"{symptom_text}\". Tìm lỗi LOGIC gây ra đúng hiện tượng đó trong code"
                 + (" (so sánh các biến ghi lại khi chơi thử với hành vi đúng)" if played else "")
-                + ". Nếu không chắc nguyên nhân, KHÔNG đoán bừa: để edits rỗng và dùng question hỏi người dùng thêm chi tiết.")
+                + ". Lần theo dữ liệu từ chỗ người dùng thấy sai về tới chỗ sinh ra nó; nghi ngờ thì kiểm chứng bằng trace/play/run/browse "
+                  "rồi sửa, tự quyết định cách sửa. KHÔNG đoán bừa; chỉ dùng question khi đã đọc code liên quan mà mô tả vẫn có "
+                  "hai cách hiểu dẫn tới hai cách sửa khác nhau.")
     return head + body + task
 
 

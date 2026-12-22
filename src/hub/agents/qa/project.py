@@ -113,8 +113,9 @@ def discover_projects(roots: list[Path] | None = None) -> list[Path]:
     if cached and time.monotonic() - cached[0] < _SCAN_TTL and all(p.is_dir() for p in cached[1]):
         return list(cached[1])
 
+    made = {r.casefold() for r in registered_roots()}       # built by the Code Agent: a lone index.html is a project too
     for root in roots:
-        if _is_project_dir(root):
+        if _is_project_dir(root) or str(root).casefold() in made:
             found[str(root).casefold()] = root
         root_depth = len(root.parts)
         for current, dirs, _files in os.walk(root):

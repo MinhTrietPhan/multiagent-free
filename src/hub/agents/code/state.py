@@ -14,6 +14,7 @@ class CodeState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
     active_project_root: str
 
+    talk: str               # earlier turns and the last change in this project (followup.py), for the proposal prompt
     request: str            # user request (agent prefix already stripped by CLI/Telegram)
     kind: str               # create | modify | refactor | debug | test
     project_root: str

@@ -21,7 +21,7 @@ from ...project_files import iter_project_files
 from ...privacy import has_placeholder, redact_text
 from ...progress import report as progress
 from ..context.tools.pyparse import analyze
-from .explore import focus_terms, related_files, slice_python, slice_text
+from .explore import focus_terms, is_test_path, related_files, slice_python, slice_text
 from .symbols import top_symbols_any
 from .security import PathDenied, check_read, check_write, is_allowed_command, is_private_path, normalize_rel
 from .checks import display as display_check, is_allowed_check, language_checks, unrelated_failure
@@ -298,6 +298,33 @@ def read_more(root: Path, paths: list[str], room: int, budget: ToolBudget,
     return "\n\n".join(parts), got
 
 
+_SOURCE = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".vue", ".svelte", ".html", ".htm", ".css", ".scss",
+           ".go", ".rs", ".java", ".kt", ".cs", ".c", ".h", ".cpp", ".hpp", ".php", ".rb", ".lua", ".sh", ".ps1", ".sql",
+           ".json", ".toml", ".yaml", ".yml", ".ini", ".cfg", ".txt"}
+_GENERATED = re.compile(r"(?:^|/)(?:package-lock\.json|[^/]*\.lock|[^/]*\.min\.(?:js|css)|[^/]*\.map)$", re.IGNORECASE)
+SMALL_PROJECT_FILES = 20
+
+
+def small_project(root: Path, room: int) -> list[str]:
+    """Every source file of a project that fits in `room` characters, [] for a bigger one.
+
+    A request in the user's words ("rắn không ăn được táo") names nothing in the code: with nothing shown, the model
+    spends its first request on asking for the only file there is."""
+    found, size = [], 0
+    for path in iter_project_files(Path(root), max_files=400):
+        rel = path.relative_to(root).as_posix()
+        if path.suffix.lower() not in _SOURCE or _GENERATED.search(rel) or is_private_path(rel, root):
+            continue
+        try:
+            size += path.stat().st_size
+        except OSError:
+            continue
+        found.append(rel)
+        if size > room or len(found) > SMALL_PROJECT_FILES:
+            return []
+    return sorted(found, key=lambda rel: (is_test_path(rel), rel.count("/"), rel))
+
+
 def build_context(root: Path, request: str, touched: list[str], max_chars: int,
                   budget: ToolBudget, extra: list[str] | tuple = (), *, slim: bool = False,
                   focus_lines: dict[str, set[int]] | None = None,
@@ -369,6 +396,14 @@ def build_context(root: Path, request: str, touched: list[str], max_chars: int,
                 files.append(section.replace("<file ", f'<file why="{why}" ', 1) if why else section)
                 shown.append(rel)
                 used += len(section)
+        whole = [rel for rel in small_project(root, int(max_chars * 0.6)) if rel not in shown]
+        for rel in whole if whole and budget.try_spend() else []:
+            if max_chars - used < 1500:
+                break
+            section = _file_section(root, rel, max_chars - used - 400, terms)
+            if section:                          # not in `shown`: that list says how many files the task is about
+                files.append(section)
+                used += len(section)
         for recipe in recipes:
             block = f'<recipe name="{recipe["name"]}">\n{recipe["text"][:600]}\n</recipe>'
             if used + len(block) <= max_chars:
@@ -376,7 +411,7 @@ def build_context(root: Path, request: str, touched: list[str], max_chars: int,
                 used += len(block)
         for rel in hits:
             remaining = max_chars - used
-            if remaining < 600 or rel in shown:
+            if remaining < 600 or rel in shown or rel in whole:
                 continue
             section = _related_section(root, rel, min(1500, remaining - 100))
             if section and used + len(section) <= max_chars:
@@ -486,6 +521,28 @@ def _fuzzy_replace(text: str, old: str, new: str) -> str | None:
     return text[:offset] + "\n".join(new_lines) + text[offset + length:]
 
 
+_INDENTED = (".py", ".pyi", ".yml", ".yaml", ".md", ".txt", ".pug", ".sass", ".haml", ".mk")      # spaces mean something here
+
+
+def _loose_replace(rel: str, text: str, old: str, new: str) -> str | None:
+    """Last fallback: `old` occurs once when ALL whitespace is ignored (the model broke one long line into several)."""
+    wanted = "".join(old.split())
+    if rel.lower().endswith(_INDENTED) or len(wanted) < 12:
+        return None
+    where = [i for i, c in enumerate(text) if not c.isspace()]
+    packed = "".join(text[i] for i in where)
+    start = packed.find(wanted)
+    if start < 0 or packed.find(wanted, start + 1) >= 0:
+        return None
+    return text[:where[start]] + new.strip() + text[where[start + len(wanted) - 1] + 1:]
+
+
+def squeezed(old: str, new: str) -> bool:
+    """A rewrite that put a readable file on a few endless lines (a lite model saving tokens)."""
+    before, after = old.count("\n") + 1, new.strip().count("\n") + 1
+    return before >= 10 and after * 4 <= before and len(new) >= len(old) / 2
+
+
 SHRINK_WORDS = ("rút gọn", "rut gon", "gọn lại", "xoá", "xóa", "bỏ bớt", "loại bỏ", "đơn giản hoá", "đơn giản hóa",
                 "shorten", "simplify", "remove", "delete", "trim", "strip down")
 MIN_REPLACE_RATIO = 0.5          # a replace shorter than half the old file is usually a truncated/elided answer
@@ -523,16 +580,34 @@ _ELIDED = re.compile(r"^\s*(?:#|//|/\*|<!--)?\s*(?:\.\.\.|…).*(?:unchanged|res
                      r"không đổi|same as before)", re.IGNORECASE | re.MULTILINE)
 
 
+_REWRITE = re.compile(r"\b(?:làm|viết|thiết kế|code|vẽ|dựng) lại\b|\bcải (?:thiện|tiến)\b|\bnâng cấp\b|\bthay (?:toàn bộ|hết|bằng)\b|\bthành\b"
+                      r"|\b(?:lam|viet) lai\b|\bcai thien\b|\bnang cap\b|\brewrite\b|\bredesign\b", re.IGNORECASE)
+_PAGE_NAMES = re.compile(r"\bid\s*=\s*[\"']([\w-]+)[\"']|\bfunction\s+(\w+)\s*\(|\b(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s*)?"
+                         r"(?:function\b|\([^()]*\)\s*=>|\w+\s*=>)|^\s*(?:export\s+)?class\s+(\w+)", re.MULTILINE)
+_SCRIPTED = (".html", ".htm", ".js", ".mjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte")
+
+
+def lost_parts(rel: str, old: str, new: str) -> list[str]:
+    """Element ids and functions of a page/script a rewrite dropped, when that is most of them: "thêm sửa tên" once came
+    back as another page, longer than the todo list it replaced (Python files have their own check for this)."""
+    if not rel.lower().endswith(_SCRIPTED):
+        return []
+    before = {next(filter(None, m)) for m in _PAGE_NAMES.findall(old)}
+    lost = sorted(name for name in before if not re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", new))
+    return lost if len(lost) >= 3 and len(lost) * 2 >= len(before) else []
+
+
 def wants_shrink(request: str) -> bool:
     text = (request or "").casefold()
     return any(word in text for word in SHRINK_WORDS)
 
 
 def build_changes(root: Path, edits: list[dict], allow_shrink: bool = False, lite: bool = False,
-                  plan_text: str | None = None) -> tuple[list[dict], list[str], list[str]]:
+                  plan_text: str | None = None, request: str = "") -> tuple[list[dict], list[str], list[str]]:
     """Apply edits in memory. Returns (changes, errors, warnings); nothing touches the disk.
 
     `allow_shrink`: the request asks to shorten/remove code, so a much shorter `replace` is expected.
+    `request`: the user's own words; unless they ask for a rewrite, a `replace` must keep what a page/script had.
     `lite`: the patch came from a lite model: no `replace` of files over LITE_REPLACE_MAX_LINES lines.
     `plan_text`: the request + the model's plan. When given, a Python function/class or the
     `if __name__ == "__main__"` block may only disappear if it is named there (a cut-off answer loses them)."""
@@ -555,6 +630,9 @@ def build_changes(root: Path, edits: list[dict], allow_shrink: bool = False, lit
     changes, errors, warnings = [], [], []
     for key, group in groups.items():
         rel = names[key]
+        # code this patch moves to other files ("tách ra cho gọn"): what left this file is not lost
+        elsewhere = "\n".join(str(e.get("content") or e.get("new_str") or "") for other, theirs in groups.items()
+                              if other != key for e in theirs)
         try:
             target = check_write(root, rel)
         except PathDenied as exc:
@@ -625,10 +703,20 @@ def build_changes(root: Path, edits: list[dict], allow_shrink: bool = False, lit
                                   "dùng modify cho phần cần sửa.")
                     failed = True
                 elif (not allow_shrink and original.count("\n") >= MIN_REPLACE_CHECK_LINES
-                      and len(content.strip()) < MIN_REPLACE_RATIO * len(original.strip())):
+                      and len(content.strip()) + len(elsewhere) < MIN_REPLACE_RATIO * len(original.strip())):
                     errors.append(f"{rel}: replace chỉ còn {len(content.strip()) * 100 // len(original.strip())}% "
                                   "độ dài file cũ: có vẻ bị cắt giữa chừng hoặc bỏ sót code. Viết ĐẦY ĐỦ cả file, "
                                   "hoặc dùng modify cho các chỗ cần sửa.")
+                    failed = True
+                elif squeezed(original or "", content):
+                    errors.append(f"{rel}: replace dồn cả file thành {content.strip().count(chr(10)) + 1} dòng (trước đó "
+                                  f"{original.count(chr(10)) + 1} dòng): người dùng cần đọc được code. Giữ xuống dòng, thụt lề như cũ; "
+                                  "tốt nhất dùng modify cho đúng chỗ cần sửa.")
+                    failed = True
+                elif not allow_shrink and request and not _REWRITE.search(request) \
+                        and (lost := lost_parts(rel, original or "", content + "\n" + elsewhere)):
+                    errors.append(f"{rel}: replace làm MẤT phần đang có mà người dùng không bảo bỏ: {', '.join(lost[:10])}. "
+                                  "Đây là file đang dùng: giữ nguyên mọi chức năng cũ, dùng modify để thêm/sửa đúng phần được yêu cầu.")
                     failed = True
                 elif _ELIDED.search(content) and not _ELIDED.search(original):
                     errors.append(f"{rel}: replace có dòng kiểu \"... giữ nguyên / rest unchanged\" thay cho code thật; "
@@ -649,6 +737,8 @@ def build_changes(root: Path, edits: list[dict], allow_shrink: bool = False, lit
                     count = text.count(old)
                     if count == 0:
                         fuzzy = _fuzzy_replace(text, old, new)
+                        if fuzzy is None:
+                            fuzzy = _loose_replace(rel, text, old, new)
                         if fuzzy is not None:
                             text = fuzzy
                             warnings.append(f"{rel}: old_str #{number} chỉ khớp sau khi bỏ qua khác biệt khoảng trắng/thụt lề; hãy xem kỹ diff.")
@@ -713,7 +803,9 @@ def build_changes(root: Path, edits: list[dict], allow_shrink: bool = False, lit
         before = top_symbols_any(rel, original)           # Python: AST; JS/TS/Go/Rust/C#…: definitions by pattern
         after = top_symbols_any(rel, text)
         if plan_text is not None and original is not None and rel.endswith(".py"):
-            lost = [s for s in before if s not in after and not _mentioned(s, plan_text)]
+            lost = [s for s in before if s not in after and not _mentioned(s, plan_text)
+                    and not re.search(rf"^\s*(?:async\s+def|def|class)\s+{re.escape(s)}\b|^{re.escape(s)}\s*[:=]", elsewhere,
+                                      re.MULTILINE)]
             if _main_guard_start(original) is not None and _main_guard_start(text) is None \
                     and not _mentioned("__main__", plan_text):
                 lost.append('khối if __name__ == "__main__"')
@@ -907,7 +999,18 @@ def _pyproject_text(root: Path) -> str:
 def has_pytest(root: Path) -> bool:
     root = Path(root)
     return ((root / "tests").is_dir() or (root / "pytest.ini").is_file()
-            or "[tool.pytest" in _pyproject_text(root))
+            or "[tool.pytest" in _pyproject_text(root) or _root_tests(root))
+
+
+def _root_tests(root: Path) -> bool:
+    """test_*.py next to the code, as small projects have them. All of them must hold tests: pytest imports every one,
+    and a script called test_camera.py would start working."""
+    files = [*Path(root).glob("test_*.py"), *Path(root).glob("*_test.py")]
+    try:
+        return bool(files) and all(re.search(r"^\s*(?:async\s+)?def test|^class Test", f.read_text(encoding="utf-8", errors="replace"),
+                                             re.MULTILINE) for f in files)
+    except OSError:
+        return False
 
 
 def has_ruff(root: Path) -> bool:
@@ -1018,6 +1121,14 @@ def stale_references(root: Path, changes: list[dict], limit: int = 20) -> dict |
     return {"cmd": "kiểm tra tên bị xoá/đổi tên", "ok": False, "skipped": False, "output": "\n".join(hits[:limit])}
 
 
+def _same_program(one: str, other: str) -> bool:
+    """The project's Python under two names: a draft runs in a copy whose .venv is a link to the real one."""
+    try:
+        return one == other or os.path.samefile(one, other)
+    except OSError:
+        return False
+
+
 def run_checks(root: Path, commands: list[list[str]], timeout: int, budget: ToolBudget, python: str = "",
                changed: list[str] | None = None, env: dict[str, str] | None = None) -> list[dict]:
     """Run allowlisted checks. `changed` (files of the patch) lets whole-project checks tell old errors apart."""
@@ -1026,7 +1137,8 @@ def run_checks(root: Path, commands: list[list[str]], timeout: int, budget: Tool
     results: list[dict] = []
     for argv in commands:
         label = display_command(argv)
-        if not (is_allowed_command(argv, py) or is_allowed_check(argv)):
+        ours = is_allowed_command([py, *argv[1:]], py) and _same_program(argv[0], py) if argv else False
+        if not (ours or is_allowed_check(argv)):
             results.append({"cmd": label, "ok": False, "skipped": False, "output": "Lệnh không nằm trong allowlist."})
             continue
         if not budget.try_spend():

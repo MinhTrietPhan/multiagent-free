@@ -183,6 +183,10 @@ def classify_command(text: str, root: Path) -> Command:
         return _python_command(raw, argv[1:], root)
     if name in _PIP or re.fullmatch(r"\.?venv/(scripts|bin)/pip(3)?(\.exe)?", prog):
         return _pip_command(raw, argv[1:])
+    if name in {"pytest", "pytest.exe"}:               # the same thing as `python -m pytest`, which runs without asking
+        tests = _python_command(raw, ["-m", "pytest", *argv[1:]], root)
+        if tests.tier == AUTO:
+            return tests
     if name in {"node", "node.exe"}:
         return _node_command(raw, argv[1:])
     tool = name.removesuffix(".cmd").removesuffix(".exe")

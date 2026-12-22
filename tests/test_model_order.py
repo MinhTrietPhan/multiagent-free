@@ -55,7 +55,7 @@ def test_a_slow_model_rests_and_the_next_one_answers(monkeypatch):
     assert ModelRouter([slow, Model("gemini-2.5-flash")], tracker=tracker).invoke("hi").content == "từ gemini-2.5-flash"
     assert SLOW_COOLDOWN_SECONDS - 5 <= tracker.cooldown_left("gemini-3.8-flash") <= SLOW_COOLDOWN_SECONDS
     monkeypatch.delenv("HUB_MODEL_TIMEOUT", raising=False)
-    assert answer_timeout("chat") == 90 and answer_timeout("code_strong") == 300
+    assert answer_timeout("chat") == 45 and answer_timeout("qa") == 90 and answer_timeout("code_strong") == 150
     monkeypatch.setenv("HUB_MODEL_TIMEOUT", "0")
     assert answer_timeout("chat") is None
 

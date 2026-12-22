@@ -575,7 +575,9 @@ def test_hint_only_for_anchor_mismatch(project, tmp_path):
 OTHER_PY = "def helper():\n    return 'other-file-body'\n"
 
 
-def test_need_files_reads_requested_files_but_never_secrets(project, tmp_path):
+def test_need_files_reads_requested_files_but_never_secrets(project, tmp_path, monkeypatch):
+    from hub.agents.code import tools
+    monkeypatch.setattr(tools, "SMALL_PROJECT_FILES", 0)             # as in a project too big to be shown whole
     (project / "src" / "other.py").write_text(OTHER_PY)
     (project / ".env").write_text("GOOGLE_API_KEY=TOPSECRET")
     ask_first = {"analysis": "cần xem helper", "edits": [], "need_files": ["src/other.py", ".env"]}

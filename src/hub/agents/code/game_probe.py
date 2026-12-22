@@ -7,12 +7,16 @@ it records the simple local variables of the function that drew the frame (score
 plus a screenshot. The model reads the variables as text; the screenshots are for the user (and, optionally, one
 vision request).
 
+While it plays, every `if` of the project's own code counts how often it was true. ``impossible`` reads from that what a
+player only feels: "rắn không ăn được táo" is ``if x == foodx`` where x goes 350, 370, 390 … and foodx is a multiple of 20.
+
 The game runs in its own process with the project's Python, from a harness written to the hub's data dir. Nothing
 is installed and no project file is written. Only pygame is supported (it is what the harness patches).
 """
 from __future__ import annotations
 
 import json
+import math
 import re
 import subprocess
 import time
@@ -24,7 +28,8 @@ MAX_SHOTS = 4
 KEEP_RUNS = 30
 
 HARNESS = r'''
-import json, os, sys, threading, time, traceback, runpy
+import ast, builtins, copy, json, os, re, sys, threading, time, traceback, runpy, types
+from importlib.machinery import SourceFileLoader
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
@@ -148,6 +153,83 @@ def update(*args, **kwargs):
     return real_update(*args, **kwargs)
 pygame.display.flip, pygame.display.update = flip, update
 
+conds = []
+
+def plain(node):                     # reading it once more changes nothing
+    if isinstance(node, (ast.Name, ast.Constant)):
+        return True
+    if isinstance(node, ast.Subscript):
+        return plain(node.value) and plain(node.slice)
+    if isinstance(node, ast.BinOp):
+        return plain(node.left) and plain(node.right)
+    return isinstance(node, ast.Attribute) and plain(node.value) or isinstance(node, ast.UnaryOp) and plain(node.operand)
+
+class Watch(ast.NodeTransformer):
+    def __init__(self, rel):
+        self.rel = rel
+    def visit_If(self, node):
+        text = ast.unparse(node.test)
+        pairs = [(c.left, c.comparators[0]) for c in ast.walk(node.test) if isinstance(c, ast.Compare) and len(c.ops) == 1
+                 and isinstance(c.ops[0], ast.Eq) and plain(c.left) and plain(c.comparators[0])][:4]
+        self.generic_visit(node)
+        if re.search(r"\.(key|type|button)\b|\bK_|__name__", text):
+            return node
+        conds.append({"at": "%s:%d" % (self.rel, node.lineno), "text": text[:120], "seen": 0, "true": 0,
+                      "pairs": [[ast.unparse(a), ast.unparse(b), [], []] for a, b in pairs]})
+        read = ast.Tuple([copy.deepcopy(n) for pair in pairs for n in pair], ast.Load())
+        args = ast.arguments(posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[])
+        node.test = ast.copy_location(ast.Call(ast.Name("__hub_if__", ast.Load()),
+                                               [ast.Constant(len(conds) - 1), node.test, ast.Lambda(args, read)], []), node.test)
+        return node
+
+def hub_if(number, value, read):
+    cond = conds[number]
+    cond["seen"] += 1
+    try:
+        cond["true"] += bool(value)
+        if cond["pairs"] and cond["seen"] < 5000:
+            values = read()
+            for i, pair in enumerate(cond["pairs"]):
+                for v, kept in ((values[2 * i], pair[2]), (values[2 * i + 1], pair[3])):
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and v not in kept and len(kept) < 40:
+                        kept.append(v)
+    except Exception:
+        pass
+    return value
+builtins.__hub_if__ = hub_if
+
+def watched(path):
+    with open(path, "rb") as f:
+        tree = ast.parse(f.read(), path)
+    before = len(conds)
+    try:
+        rel = os.path.relpath(os.path.abspath(path), ROOT).replace(os.sep, "/")
+        return compile(ast.fix_missing_locations(Watch(rel).visit(tree)), path, "exec")
+    except Exception:
+        del conds[before:]
+        raise
+
+real_code = SourceFileLoader.get_code
+def get_code(self, name):            # the project's own modules; compiled here, so no __pycache__ is read or written
+    path = os.path.abspath(self.path)
+    if path.startswith(ROOT + os.sep) and "site-packages" not in path:
+        try:
+            return watched(path)
+        except Exception:
+            pass
+    return real_code(self, name)
+SourceFileLoader.get_code = get_code
+
+def start():
+    try:
+        code = watched(entry)
+    except Exception:
+        return runpy.run_path(entry, run_name="__main__")
+    main = types.ModuleType("__main__")
+    main.__file__ = entry
+    sys.modules["__main__"] = main
+    exec(code, main.__dict__)
+
 def dump():
     keep = shots[-4:]
     for _, path in shots[:-4]:
@@ -157,7 +239,8 @@ def dump():
             pass
     with open(os.path.join(outdir, stamp + "_result.json"), "w", encoding="utf-8") as f:
         json.dump({"exit": state["exit"], "error": state["error"], "error_vars": state["error_vars"],
-                   "frames": state["frames"], "sent": sent, "snaps": snaps[:3] + snaps[3:][-7:], "shots": keep}, f,
+                   "frames": state["frames"], "sent": sent,
+                   "conds": [c for c in conds if c["seen"] >= 5 and not c["true"]][:40], "snaps": snaps[:3] + snaps[3:][-7:], "shots": keep}, f,
                   ensure_ascii=False, default=str)
 
 def watchdog():
@@ -168,7 +251,7 @@ def watchdog():
 threading.Thread(target=watchdog, daemon=True).start()
 
 try:
-    runpy.run_path(entry, run_name="__main__")
+    start()
     state["exit"] = "chương trình kết thúc lúc %.1fs" % now()
 except SystemExit as exc:
     state["exit"] = "sys.exit(%s) lúc %.1fs" % (exc.code, now())
@@ -204,6 +287,7 @@ class PlayResult:
     shots: list = field(default_factory=list)       # [[t, path]]
     output: str = ""
     note: str = ""
+    conds: list = field(default_factory=list)       # conditions that were never true: {at, text, seen, pairs}
 
     @property
     def crashed(self) -> bool:
@@ -244,11 +328,48 @@ _DIRECTIONS = [("RIGHT", r"phải|right|→"), ("LEFT", r"trái|left|←"), ("UP
                ("RETURN", r"enter|bắt đầu|start")]
 
 
-def keys_for(symptom: str, seconds: float = 6) -> list[list]:
+def start_key(root: Path, entry: str) -> str:
+    """The key that leaves the start screen, when the game has one: in the menu nothing can be observed."""
+    try:
+        text = (Path(root) / entry).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    if not re.search(r"menu|start|press|nhấn|bấm|bắt đầu", text, re.IGNORECASE):
+        return ""
+    return "RETURN" if "K_RETURN" in text else "SPACE" if "K_SPACE" in text else ""
+
+
+def _step(values: list) -> int:
+    whole = [int(v) for v in values if float(v).is_integer()]
+    return math.gcd(*(v - whole[0] for v in whole)) if len(whole) == len(values) and whole else 0
+
+
+def impossible(result: PlayResult) -> list[str]:
+    """`file:line: …` for each `a == b` that cannot become true: both sides move in steps that never meet."""
+    found = []
+    for cond in result.conds:
+        for left, right, a, b in cond["pairs"]:
+            if not a or not b or max(len(a), len(b)) < 4:         # too few values to know the step
+                continue
+            step = math.gcd(_step(a), _step(b))
+            if step > 1 and (int(a[0]) - int(b[0])) % step and all(float(v).is_integer() for v in (*a, *b)):
+                found.append(
+                    f"{cond['at']}: `if {cond['text']}` không bao giờ đúng (xét {cond['seen']} lần khi chơi thử): `{left}` = "
+                    f"{_few(a)} (chia {step} dư {int(a[0]) % step}), còn `{right}` = {_few(b)} (chia {step} dư {int(b[0]) % step}): "
+                    "hai giá trị lệch nhau nên không thể bằng nhau.")
+                break
+    return found
+
+
+def _few(values: list) -> str:
+    return ", ".join(f"{v:g}" for v in values[:4]) + ("…" if len(values) > 4 else "")
+
+
+def keys_for(symptom: str, seconds: float = 6, start: str = "") -> list[list]:
     """A key schedule matching the symptom; default: start, then move one way and let the game run (walls, food)."""
     text = (symptom or "").casefold()
     named = [key for key, pattern in _DIRECTIONS if re.search(pattern, text)]
-    schedule: list[list] = [[0.3, "RETURN"]] if re.search(r"menu|bắt đầu|start", text) else []
+    schedule: list[list] = [[0.3, start or "RETURN"]] if start or re.search(r"menu|bắt đầu|start", text) else []
     keys = named or ["RIGHT", "DOWN", "LEFT", "UP"]
     step = max(0.8, (seconds - 1.5) / max(1, len(keys)))
     t = 0.6
@@ -311,7 +432,7 @@ def play(root: Path, entry: str, keys: list[list], seconds: float = 6, python: s
                           note="thiếu thư viện pygame trong Python của dự án" if missing else "game không chạy tới vòng lặp")
     return PlayResult(True, entry, keys, seconds, data.get("exit", ""), data.get("error", ""), data.get("error_vars"),
                       int(data.get("frames") or 0), data.get("sent") or [], data.get("snaps") or [],
-                      data.get("shots") or [], output[-1500:])
+                      data.get("shots") or [], output[-1500:], conds=data.get("conds") or [])
 
 
 def _vars(values: dict, limit: int = 900) -> str:
@@ -333,6 +454,13 @@ def render(result: PlayResult, with_shots: bool = False) -> str:
     if result.snaps:
         lines.append("Biến trong vòng lặp game theo thời gian:")
         lines += [f"- t={s['t']}s ({s['where']}): {_vars(s['vars'])}" for s in result.snaps]
+    if stuck := impossible(result):
+        lines += ["Điều kiện KHÔNG THỂ đúng:", *(f"- {line}" for line in stuck[:5])]
+    elif result.conds:
+        lines.append("Điều kiện chưa lần nào đúng khi chơi thử (có thể là chỗ hỏng, hoặc lần chơi này chưa tới):")
+        lines += [f"- {c['at']}: `if {c['text']}` xét {c['seen']} lần"
+                  + "".join(f"; {left} = {_few(a)}, {right} = {_few(b)}" for left, right, a, b in c["pairs"] if a and b)
+                  for c in result.conds[:6]]
     if result.error:
         lines += ["Lỗi khi chạy:", result.error[-2000:]]
         if result.error_vars:

@@ -308,7 +308,7 @@ def tool_play(root: Path, entry: str, keys: str, seconds: int, settings) -> str:
     entry = normalize_rel(entry) if entry else game_probe.game_entry(root)
     if entry:
         check_read(root, entry)
-    schedule = game_probe.parse_keys(keys) or game_probe.keys_for("")
+    schedule = game_probe.parse_keys(keys) or game_probe.keys_for("", start=game_probe.start_key(root, entry))
     return game_probe.render(game_probe.play(root, entry, schedule, seconds or 6, settings.python_path))
 
 

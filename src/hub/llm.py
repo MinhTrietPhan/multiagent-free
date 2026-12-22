@@ -22,6 +22,21 @@ def no_thinking_models() -> set[str]:
     return {m.strip() for m in os.getenv("HUB_NO_THINKING_MODELS", "gemini-3.8-flash").split(",") if m.strip()}
 
 
+LITE_THINKING = 2048
+
+
+def thinking_for(model: str, budget: int | None) -> int | None:
+    """The thinking budget this model gets. A large one makes a lite model think without end: 3.1-flash-lite given 8192
+    spent 31,457 tokens and 63 s on a two-line fix, given 2048 it took 631 tokens and 3 s for the same prompt (12/2026)."""
+    if budget is None or "lite" not in model.casefold():
+        return budget
+    try:
+        most = int(os.getenv("HUB_THINKING_LITE", "") or LITE_THINKING)
+    except ValueError:
+        most = LITE_THINKING
+    return min(budget, most) if budget > 0 else budget
+
+
 def get_llm_models(model_pool=None, thinking_budget: int | None = None, max_output_tokens: int | None = None,
                    timeout: float | None = None):
     """One client per model. `thinking_budget`: None = model default, 0 = off, -1 = dynamic, N = up to N tokens
@@ -43,6 +58,7 @@ def get_llm_models(model_pool=None, thinking_budget: int | None = None, max_outp
     models = []
     quick = no_thinking_models()
     for model_name in usable:
+        thinking = thinking_for(model_name, thinking_budget)
         if provider_of(model_name):
             models.append(OpenAICompatChat.from_name(model_name, TEMPERATURE, max_output_tokens))
             continue
@@ -53,7 +69,7 @@ def get_llm_models(model_pool=None, thinking_budget: int | None = None, max_outp
             google_api_key=api_key,
             api_version="v1beta",
             **({"thinking_budget": 0} if model_name in quick else
-               {"thinking_budget": thinking_budget} if thinking_budget is not None else {}),
+               {"thinking_budget": thinking} if thinking is not None else {}),
             **({"max_output_tokens": max_output_tokens} if max_output_tokens else {}),
             **({"timeout": timeout} if timeout else {}),
             max_retries=client_retries(),       # the router moves to the next model; 6 quiet retries took minutes
