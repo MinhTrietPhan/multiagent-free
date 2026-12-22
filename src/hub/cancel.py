@@ -45,6 +45,7 @@ class Turn:
     agent: str = ""                             # who works on it, once known
     step: str = ""                              # the last progress line
     owner: object = None                        # who started it (see OWNER)
+    waits: bool = False                         # not running: its result waits for the user's yes (see hub.side)
 
     @property
     def seconds(self) -> float:

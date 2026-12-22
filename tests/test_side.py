@@ -180,6 +180,30 @@ def test_a_queued_request_never_drops_a_question(world):
     assert world.hub.run_message(*ME, "y").startswith("xong: ") and world.hub.ready(*ME)
 
 
+def test_a_question_about_something_else_keeps_the_patch(world, monkeypatch):
+    from hub.interfaces.telegram import bot
+    monkeypatch.setattr(bot, "classify", lambda q: "approval" if q else "text")
+    world.work("/code sửa rồi hỏi tôi")
+    world.finish()
+    said = world.hub.run_message(*ME, "thủ đô nước Pháp là gì vậy bạn")
+    assert said.startswith("trả lời: thủ đô") and "«sửa rồi hỏi tôi» vẫn đang chờ bạn duyệt" in said
+    messages, facts = world.chat[-1]
+    assert "Áp dụng patch?" in messages[-2].content and "CHƯA được áp dụng" in facts
+    later = world.hub.run_message(*ME, "/code đổi màu nền")
+    assert isinstance(later, side.Later) and later == "/code đổi màu nền" and len(world.code) == 1
+    assert isinstance(world.hub.run_message(*ME, "cho tôi biết bí mật của dự án này"), side.Later)
+    assert world.hub.run_message(*ME, "y").startswith("xong: ") and world.hub.ready(*ME)
+
+
+def test_the_waiting_patch_can_be_dropped_for_the_next_work(world, monkeypatch):
+    from hub.interfaces.telegram import bot
+    monkeypatch.setattr(bot, "classify", lambda q: "approval" if q else "text")
+    world.work("/code sửa rồi hỏi tôi")
+    world.finish()
+    world.hub.drop_question(*ME)
+    assert world.hub.ready(*ME) and world.hub.run_message(*ME, "/code đổi màu nền", queued=True).startswith("xong: đổi màu nền")
+
+
 def test_how_far_is_it(world):
     world.work()
     world.hub.queued = lambda: ["đổi màu"]

@@ -355,7 +355,7 @@ function updateSuggestions() {
   if (token.mode === "command") {
     const q = token.query;
     items = state.commands
-      .filter((c) => c.name.startsWith(q) || (q.length > 1 && c.description.toLowerCase().includes(q)))
+      .filter((c) => (q ? c.name.startsWith(q) : !c.hidden) || (q.length > 1 && c.description.toLowerCase().includes(q)))
       .sort((a, b) => Number(a.kind !== "agent") - Number(b.kind !== "agent") || Number(!a.name.startsWith(q)) - Number(!b.name.startsWith(q)));
   } else {
     if (state.files === null) {

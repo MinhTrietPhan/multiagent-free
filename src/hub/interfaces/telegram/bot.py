@@ -38,7 +38,7 @@ from ...documents import DocumentError, answer_document, check_name, extract_tex
 from ...images import (PRIVACY_NOTE, ImageError, answer_images, describe_images, images_enabled, is_image_path,
                        load_image, max_image_bytes, with_image_text)
 from ...privacy import is_secret_name
-from ... import speak, voice
+from ... import menu, speak, voice
 from ...faults import swallowed
 from ...review import run_review
 from .buttons import buttons_for, decode, encode, question_token
@@ -268,17 +268,6 @@ class TelegramHub:
         return projects.Desk(f"telegram:{key}", self.store, lambda: self.sessions.get_thread(key),
                              lambda thread: self.sessions.set_thread(key, thread), "telegram", self.busy)
 
-    def _restore_messages(self, thread_id: str):
-        messages = []
-        for item in self.store.load_history(thread_id):
-            if item["role"] == "user":
-                messages.append(HumanMessage(content=item["content"]))
-            else:
-                messages.append(
-                    AIMessage(content=item["content"], name=item.get("agent"))
-                )
-        return messages
-
     def _offer_memory(self, key: str, message: str, root: str | None) -> None:
         from ...memory.suggest import offer
         try:
@@ -394,6 +383,22 @@ class TelegramHub:
             drop_pending(self.app, config)
         self._pending_questions.pop(thread_id, None)
 
+    def _kept_question(self, thread_id: str, config: dict, forced: str | None, text: str) -> cancel.Turn | None:
+        """A patch (or commands) waits for a yes and this message is about something else: the question stays, and the
+        message is answered beside it. None = no such question, or this is the answer to it."""
+        asked = pending_interrupt(self.app, config)
+        kind = classify(asked) if asked else ""
+        if kind not in side.KEPT or forced is None and looks_like_answer(kind, text, asked):
+            return None
+        values = self.app.get_state(config).values
+        label = " ".join(self._pending_questions.get(thread_id, "").split())[:80]
+        return cancel.Turn(label, agent=values.get("handoff") or values.get("next") or "", step=asked, waits=True)
+
+    def drop_question(self, user_id: int, chat_id: int) -> None:
+        """Say no to the patch that waits, so that the next work can start."""
+        thread_id = self.sessions.get_thread(self._chat_key(user_id, chat_id))
+        self._drop_if_new(thread_id, {"configurable": {"thread_id": thread_id}}, "/drop")
+
     def _answer_needs_pin(self, config: dict, answer: str) -> bool:
         """The waiting question is about something the PIN protects (a patch, a command, a folder), and this is not a no."""
         if answer.strip().casefold() in _SHORT_NO:
@@ -447,6 +452,12 @@ class TelegramHub:
             return side.Later(text, body) if queued else self._answer_beside(user_id, chat_id, text, running, on_progress, new_turn)
         if queued and pending_interrupt(self.app, config) is not None:
             return side.Later(text, body)
+        if session_key is None and allow_resume and (waits := self._kept_question(thread_id, config, forced, body)):
+            reply = self._answer_beside(user_id, chat_id, text, waits, on_progress, new_turn)
+            if isinstance(reply, (side.Later, guard.Ask)):
+                return reply
+            note = f"{reply}\n\n⏸ {side.describe(waits)}"
+            return reply.with_text(note) if isinstance(reply, quick.Reply) else note
         if forced is None and session_key is None and allow_resume:
             self._drop_if_new(thread_id, config, body)
         if forced is None and (scheduled or session_key is None and allow_resume and thread_id not in self._pending_questions
@@ -487,7 +498,7 @@ class TelegramHub:
                     if not has_state(self.app, config):
                         # Empty checkpoint (new bot database, HUB_CHECKPOINT=memory): replay the
                         # durable SQLite history once so the agents keep the conversation context.
-                        messages = self._restore_messages(thread_id) + messages
+                        messages = side.conversation(self.store, thread_id) + messages
                         self._talked.pop(thread_id, None)            # the saved history has them
                     else:
                         messages = [m for q, a in self._talked.pop(thread_id, []) for m in (HumanMessage(q), AIMessage(a))] + messages
@@ -534,7 +545,7 @@ class TelegramHub:
         if forced is None and side.asks_progress(body):
             return side.progress_text(running, self.queued())
         thread_id = self.sessions.get_thread(self._chat_key(user_id, chat_id))
-        same = thread_id == self._main_thread
+        same = running.waits or thread_id == self._main_thread
         if forced and forced not in side.ALLOWED or not same and self.waiting_question(user_id, chat_id) is not None:
             return side.Later(text, body)
         ctx = self.quick_context(user_id, chat_id)
@@ -550,9 +561,7 @@ class TelegramHub:
                         return self.run_quick(user_id, chat_id, command, on_progress)
                     if done := quick.natural(text, ctx):
                         return done
-                messages = self._restore_messages(thread_id)
-                if same and running.label:
-                    messages += [HumanMessage(running.label), AIMessage("(đang làm, chưa xong)", name=running.agent or None)]
+                messages = side.conversation(self.store, thread_id, running if same else None)
                 payload = {"messages": [*messages, HumanMessage(body)], "forced": forced}
                 if root := ctx.extra.get("bound") or ctx.project:
                     payload["active_project_root"] = root
@@ -835,50 +844,6 @@ def hint_first_processor():
     return make_processor(is_hint_update)
 
 
-# The menu Telegram shows when you type "/" (setMyCommands), most used first.
-MENU = [
-    ("youtube", "Phát video YouTube trên máy tính; «tìm …» để chọn video"),
-    ("open", "Mở trang trên máy tính: youtube, gmail, link…"),
-    ("research", "Tra web có nguồn"),
-    ("chat", "Trò chuyện, hỏi Agent Hub làm được gì"),
-    ("project", "Chọn dự án để làm việc (hội thoại và bộ nhớ riêng)"),
-    ("sessions", "Mở lại phiên cũ của dự án"),
-    ("new", "Phiên mới trong dự án"),
-    ("qa", "Hỏi về source code của dự án"),
-    ("code", "Sửa hoặc tạo code trong dự án"),
-    ("run", "Chạy test, build, lệnh trong dự án"),
-    ("git", "Trạng thái, diff, commit, pull request"),
-    ("search", "Tìm hàm, chuỗi trong code"),
-    ("data", "Phân tích file CSV / Excel / JSON"),
-    ("browse", "Xem một trang web: lỗi, nội dung, ảnh chụp"),
-    ("web", "Làm việc trên web: điền form, đặt lịch (hỏi trước khi gửi)"),
-    ("pc", "Dùng ứng dụng trên máy tính: PMT Studio, Word… (hỏi trước khi xoá, gửi)"),
-    ("context", "Tạo PROJECT_CONTEXT.md cho dự án"),
-    ("doc", "Hỏi tài liệu PDF / DOCX / TXT"),
-    ("review", "Review thay đổi chưa commit hoặc một PR"),
-    ("undo", "Hoàn tác một lần sửa code"),
-    ("schedule", "Lịch chạy: 8h mỗi sáng, mỗi thứ 2…"),
-    ("model", "Đổi model ngay trong chat"),
-    ("compress", "Nén hội thoại dài"),
-    ("recall", "Tìm trong hội thoại cũ"),
-    ("reset", "Bắt đầu hội thoại mới"),
-    ("usage", "Lượng request đã dùng"),
-    ("privacy", "Những gì đã gửi lên model"),
-    ("doctor", "Kiểm tra cấu hình"),
-    ("agents", "Danh sách agent"),
-    ("help", "Hướng dẫn"),
-]
-
-
-def menu_commands(agent_names) -> list[tuple[str, str]]:
-    """MENU, keeping only agents that exist here; commands never offered when their handler is missing."""
-    known = set(agent_names)
-    agents = {"research", "chat", "qa", "code", "run", "git", "search", "data", "browse", "web", "pc", "context"}
-    listed = {name for name, _text in MENU}
-    extra = [(c.name, c.description) for c in quick.COMMANDS if c.name not in listed]
-    return [(name, text) for name, text in [*MENU[:2], *extra, *MENU[2:]] if name not in agents or name in known]
-
-
 class BotHandlers:
     """What the bot does with each kind of message; one object per running bot."""
 
@@ -943,12 +908,14 @@ class BotHandlers:
             update.effective_message,
             "Agent Hub đã kết nối. Gửi câu hỏi bình thường để Supervisor định tuyến.\n"
             "Gửi một link để tóm tắt, gửi file PDF/DOCX/TXT hoặc ảnh (caption là câu hỏi) để hỏi.\n"
-            "Lệnh: /qa, /research, /search, /context, /code, /review, /undo, /doc, /doctor, "
-            "/agents, /reset, /help",
+            "Gõ / để xem các lệnh hay dùng, /help để xem hướng dẫn.",
         )
 
     async def help_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self.authorized(update) or update.effective_message is None:
+            return
+        if not menu.wants_all(" ".join(context.args or [])):
+            await _send_text(update.effective_message, menu.short_help())
             return
         lines = ["Agent Hub Telegram", "Gửi câu hỏi bình thường để Supervisor tự chọn agent.", ""]
         lines.extend(f"/{name} <nội dung>" for name in self.agent_names)
@@ -1080,7 +1047,7 @@ class BotHandlers:
         from .service import mark_ready
         mark_ready(getattr(app.bot, "username", "") or "")        # Telegram accepted the token
         try:          # the "/" menu in Telegram; a failure here must not stop the bot
-            await app.bot.set_my_commands([BotCommand(name, text) for name, text in menu_commands(self.hub.agent_names)])
+            await app.bot.set_my_commands([BotCommand(name, text) for name, text in menu.MAIN])
         except Exception:
             LOGGER.warning("Could not set the Telegram command menu", exc_info=True)
         app.create_task(self.scheduler_loop(app))
@@ -1106,8 +1073,11 @@ class BotHandlers:
         rows = [[("✖ Bỏ việc này", f"w|{job.id}|x")]]
         if running is not None and running.agent == "code" and hints.running() and not label.startswith("/"):
             rows.insert(0, [("💡 Đưa luôn vào việc đang làm", f"w|{job.id}|h")])
+        waits = running is None and await asyncio.to_thread(self.hub.waiting_question, *job.chat)
+        if waits:
+            rows.insert(0, [("↪ Huỷ bản sửa cũ, làm việc này luôn", f"w|{job.id}|r")])
         markup = self.InlineKeyboardMarkup([[self.InlineKeyboardButton(text, callback_data=data) for text, data in row] for row in rows])
-        await _send_text(update.effective_message, side.queued_text(label, running, ahead), markup)
+        await _send_text(update.effective_message, side.queued_text(label, running, ahead, bool(waits)), markup)
         await self.line.go()                                       # the work may have ended just now
 
     async def when_free(self, update: Update, label: str, do) -> None:
@@ -1123,6 +1093,10 @@ class BotHandlers:
             text = None
         elif choice == "h" and hints.running():
             text = f"💡 «{job.label}»\n{hints.add_hint(job.label)}"
+        elif choice == "r":                                   # no to the patch that waits; this one comes next
+            await asyncio.to_thread(self.hub.drop_question, *job.chat)
+            self.line.jobs.insert(0, job)
+            text = f"✖ Đã huỷ bản sửa cũ. Làm ngay: «{job.label}»"
         elif choice == "h":                                   # the agent has just finished: it keeps its place
             self.line.jobs.insert(0, job)
             text = f"Việc trước đã xong, «{job.label}» được làm ngay sau đây."

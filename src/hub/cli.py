@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 from .agents.code.undo import undo_command
-from . import act, cancel, projects, quick
+from . import act, cancel, menu, projects, quick
 from .checkpoint import compact_thread, delete_thread, drop_pending, has_state, pending_interrupt
 from .doctor import run_doctor
 from .documents import ask_file
@@ -719,8 +719,8 @@ class Repl:
             return undo_command(arg, self.root())
         return None
 
-    def show_help(self, cmd: str, _arg: str) -> None:
-        print(help_text())
+    def show_help(self, cmd: str, arg: str) -> None:
+        print(help_text() if cmd == "/agents" or menu.wants_all(arg) else menu.short_help() + " · exit để thoát")
         if cmd == "/agents":
             for agent in AGENTS:
                 print(f"  {agent.name}: {agent.description}")

@@ -318,10 +318,12 @@ def test_telegram_menu_matches_the_handlers():
     from hub import quick
     from hub.interfaces.telegram import bot
     from hub.registry import AGENTS
-    menu = bot.menu_commands({a.name for a in AGENTS})
+    from hub.menu import MAIN as menu
+    from hub.menu import short_help
     source = Path(bot.__file__).read_text(encoding="utf-8")
     handled = set(re.findall(r'CommandHandler\("(\w+)"', source)) | {"open", "youtube"} | {a.name for a in AGENTS} \
         | {c.name for c in quick.COMMANDS}
-    assert menu[0][0] == "youtube" and len(menu) <= 100
+    assert [name for name, _ in menu] == ["code", "research", "project", "new", "sessions", "undo", "youtube", "screen", "status", "stop", "lock", "help"]
+    assert "/help tất cả" in short_help() and "/privacy" not in short_help()
     for name, text in menu:
         assert name in handled and re.fullmatch(r"[a-z0-9_]{1,32}", name) and 3 <= len(text) <= 256

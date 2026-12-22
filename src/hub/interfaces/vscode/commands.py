@@ -49,7 +49,10 @@ def command_list() -> list[dict]:
                **({"client": True} if c.get("client") else {})} for c in COMMANDS]
     from ...quick import COMMANDS as QUICK
     items += [{"name": c.name, "usage": c.usage, "description": c.description, "kind": "command"} for c in QUICK if c.name not in {i["name"] for i in items}]
-    return items
+    from ...menu import MAIN, NAMES
+    order = [name for name, _text in MAIN]
+    items.sort(key=lambda c: order.index(c["name"]) if c["name"] in NAMES else len(order))          # the rest keeps its order
+    return [c if c["name"] in NAMES else {**c, "hidden": True} for c in items]                      # hidden: found by typing its name
 
 
 def help_text() -> str:
@@ -65,7 +68,8 @@ def help_text() -> str:
 def run_command(name: str, arg: str, project: str | None, store, thread: str) -> str:
     """Text reply of a server command (may call Gemini for review/doc/doctor ping)."""
     if name == "help":
-        return help_text()
+        from ...menu import short_help, wants_all
+        return help_text() if wants_all(arg) else short_help()
     if name == "review":
         from ...review import run_review
         return run_review(arg, project)

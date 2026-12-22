@@ -12,13 +12,14 @@ nothing is written to disk before the user answers, so the client can diff it ag
 from __future__ import annotations
 
 import threading
+import uuid
 from pathlib import Path
 from typing import Callable
 
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
 
-from ... import act, cancel, progress, quick
+from ... import act, cancel, progress, quick, side
 from ...checkpoint import compact_thread, delete_thread, drop_pending, pending_interrupt
 from ...faults import swallowed
 from ...questions import APPROVAL, CHOICE, cancel_answer, choice_options, classify, looks_like_answer
@@ -27,6 +28,7 @@ Emit = Callable[[dict], None]
 MAX_SELECTION_CHARS = 8000
 MAX_ATTACHMENT_CHARS = 20_000           # per text file
 MAX_ATTACHMENTS_CHARS = 60_000          # all text files of one message
+_ALONE = {"undo", "compress", "auto", "skill", "project"}          # commands that never run beside an agent or a waiting patch
 CHANGE_FIELDS = ("path", "action", "new_text", "newline", "orig_hash", "added", "removed")
 AUTO_MODE_ERROR = ("Code Agent đang ở approval_mode=auto: sửa file mà không cho bạn xem diff. "
                    "VS Code chỉ dùng chế độ duyệt: đặt approval_mode thành approve trong code-agent.json.")
@@ -105,11 +107,15 @@ def with_files(reply: str) -> str:
 
 
 class HubSession:
+    interface = "vscode"                   # who asks: quick.Context, usage log
+
     def __init__(self, app=None, store=None):
         self._app, self._store = app, store
         self.lock = threading.Lock()       # one graph run at a time: agents share caches and the gateway
         self._asked: dict[str, tuple[str, str | None]] = {}     # thread -> (question, forced agent)
         self._approved: set[str] = set()       # threads whose patch the user approved this turn (offer /undo)
+        self._working = ""                     # the thread whose turn holds the lock
+        self._talked: dict[str, list[tuple[str, str]]] = {}      # thread -> answered beside its work, for its next turn
 
     @property
     def app(self):
@@ -125,71 +131,99 @@ class HubSession:
             self._store = MemoryStore()
         return self._store
 
-    @staticmethod
-    def _config(chat_id: str) -> dict:
-        return {"configurable": {"thread_id": thread_id_for(chat_id)}}
+    def thread(self, chat_id: str) -> str:
+        return thread_id_for(chat_id)
+
+    def _config(self, chat_id: str) -> dict:
+        return {"configurable": {"thread_id": self.thread(chat_id)}}
 
     # ------------------------------------------------------------------ public API
     def send(self, chat_id: str, text: str, emit: Emit, root: str | None = None, file: str | None = None,
              selection: dict | None = None, attachments: list[str] | None = None) -> None:
-        from ...model_router import TRACKER
-        from .commands import SERVER_COMMANDS
+        """One message. While another one is worked on: answered beside it, or it waits until that is over."""
         text = (text or "").strip()
         files = [Path(a) for a in attachments or [] if a]
         if not text and not files:
             return emit({"type": "error", "message": "Tin nhắn trống."})
+        if not self.lock.acquire(blocking=False):
+            running = next(iter(cancel.running()), None)
+            if running and not files and self._beside(chat_id, text, running, root, emit):
+                return
+            emit({"type": "progress", "text": side.queued_text(text or files[0].name, running, 0)})
+            self.lock.acquire()
+        self._working = self.thread(chat_id)
+        try:
+            waits = self._send(chat_id, text, emit, root, file, selection, files)
+        finally:
+            self.lock.release()
+        if waits is None:
+            return
+        if files or not self._beside(chat_id, text, waits, root, emit):          # work: after the patch is settled
+            emit({"type": "error", "later": text, "message": f"{side.describe(waits)} Bạn duyệt hoặc huỷ nó trước, rồi gửi lại yêu cầu này."})
+        if question := self.pending(chat_id):
+            emit({**question, "again": True})
+
+    def _send(self, chat_id: str, text: str, emit: Emit, root: str | None, file: str | None, selection: dict | None,
+              files: list[Path]) -> cancel.Turn | None:
+        """The patch that waits for a yes when this message is about something else (nothing was done with it yet)."""
+        from ...model_router import TRACKER
+        from .commands import SERVER_COMMANDS
         config = self._config(chat_id)
-        with self.lock:
-            pending = pending_interrupt(self.app, config)
-            if pending:
-                kind = classify(pending)
-                if not files and looks_like_answer(kind, text, pending):      # typed instead of using the buttons
-                    return self._run(chat_id, Command(resume=text), emit)
-                if not self._dismiss(chat_id, kind, emit):
-                    return emit({"type": "error", "message": "Agent đang chờ bạn trả lời câu hỏi ở trên."})
-            head = text.split()[0].lower() if text else ""
-            if head.startswith("/") and head[1:] in SERVER_COMMANDS:
-                return self._command(chat_id, head[1:], text[len(head):].strip(), root, emit)
-            if not files:
-                found = quick.find(quick.as_command(text, self._quick_context(chat_id, root)) or text)
-                if found:
-                    return self._quick(chat_id, found[0], found[1], text, root, emit)
-                done = quick.natural(text, self._quick_context(chat_id, root))      # "mở youtube …": code, 0 requests
-                if done:
-                    return emit({"type": "reply", "agent": "open", "text": with_files(done), "cost": "", "models": []})
-            from ...cli import parse_route
-            from ...registry import AGENTS
-            forced, body = parse_route(text, [a.name for a in AGENTS])
-            if forced and not body and not files:
-                from ...registry import default_request
-                body = default_request(forced)
-            if forced and not body and not files:
-                return emit({"type": "error", "message": f"Thêm nội dung sau /{forced}."})
-            if text.startswith("/") and forced is None:
-                return emit({"type": "error", "message": f"Không có lệnh `{head}`. Gõ `/` để xem danh sách."})
-            if self._approval_mode() == "auto":
-                return emit({"type": "error", "message": AUTO_MODE_ERROR})
-            TRACKER.begin_turn()
-            names = [f.name for f in files]
-            asked = (body or "") + (f" [đính kèm: {', '.join(names)}]" if names else "")
-            try:
-                with progress.listening(lambda t: emit({"type": "progress", "text": t})), cancel.turn(asked):
-                    body, direct = self._with_attachments(body, forced, files)
-            except cancel.Stopped:
-                return emit({"type": "error", "message": cancel.stopped_text()})
-            except Exception as exc:
-                return emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
-            if direct is not None:
-                return self._direct_reply(chat_id, asked, direct[0], direct[1], emit)
-            payload = {"messages": [HumanMessage(editor_context(body, root, file, selection))], "forced": forced}
-            project = self._workspace_root(root)
-            if project:
-                payload["active_project_root"] = project
-            self._asked[thread_id_for(chat_id)] = (asked, forced)
-            self._run(chat_id, payload, emit)
+        pending = pending_interrupt(self.app, config)
+        if pending:
+            kind = classify(pending)
+            if not files and looks_like_answer(kind, text, pending):      # typed instead of using the buttons
+                return self._run(chat_id, Command(resume=text), emit)
+            if kind in side.KEPT:
+                asked = self._asked.get(self.thread(chat_id), ("", None))[0]
+                return cancel.Turn(" ".join(asked.split())[:80], agent="code", step=pending, waits=True)
+            if not self._dismiss(chat_id, kind, emit):
+                return emit({"type": "error", "message": "Agent đang chờ bạn trả lời câu hỏi ở trên."})
+        head = text.split()[0].lower() if text else ""
+        if head.startswith("/") and head[1:] in SERVER_COMMANDS:
+            return self._command(chat_id, head[1:], text[len(head):].strip(), root, emit)
+        if not files:
+            found = quick.find(quick.as_command(text, self._quick_context(chat_id, root)) or text)
+            if found:
+                return self._quick(chat_id, found[0], found[1], text, root, emit)
+            done = quick.natural(text, self._quick_context(chat_id, root))      # "mở youtube …": code, 0 requests
+            if done:
+                return emit({"type": "reply", "agent": "open", "text": with_files(done), "cost": "", "models": []})
+        from ...cli import parse_route
+        from ...registry import AGENTS
+        forced, body = parse_route(text, [a.name for a in AGENTS])
+        if forced and not body and not files:
+            from ...registry import default_request
+            body = default_request(forced)
+        if forced and not body and not files:
+            return emit({"type": "error", "message": f"Thêm nội dung sau /{forced}."})
+        if text.startswith("/") and forced is None:
+            return emit({"type": "error", "message": f"Không có lệnh `{head}`. Gõ `/` để xem danh sách."})
+        if self._approval_mode() == "auto":
+            return emit({"type": "error", "message": AUTO_MODE_ERROR})
+        TRACKER.begin_turn()
+        names = [f.name for f in files]
+        asked = (body or "") + (f" [đính kèm: {', '.join(names)}]" if names else "")
+        try:
+            with progress.listening(lambda t: emit({"type": "progress", "text": t})), cancel.turn(asked):
+                body, direct = self._with_attachments(body, forced, files)
+        except cancel.Stopped:
+            return emit({"type": "error", "message": cancel.stopped_text()})
+        except Exception as exc:
+            return emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+        if direct is not None:
+            return self._direct_reply(chat_id, asked, direct[0], direct[1], emit)
+        said = [m for q, a in self._talked.pop(self.thread(chat_id), []) for m in (HumanMessage(q), AIMessage(a))]
+        payload = {"messages": [*said, HumanMessage(editor_context(body, root, file, selection))], "forced": forced}
+        project = self._workspace_root(root)
+        if project:
+            payload["active_project_root"] = project
+        self._asked[self.thread(chat_id)] = (asked, forced)
+        self._run(chat_id, payload, emit)
 
     def answer(self, chat_id: str, text: str, emit: Emit) -> None:
         with self.lock:
+            self._working = self.thread(chat_id)
             if not pending_interrupt(self.app, self._config(chat_id)):
                 return emit({"type": "error", "message": "Không có câu hỏi nào đang chờ trả lời."})
             self._run(chat_id, Command(resume=str(text)), emit)
@@ -200,15 +234,76 @@ class HubSession:
             return self._question_event(self._config(chat_id))
 
     def history(self, chat_id: str, limit: int = 40) -> list[dict]:
-        return self.store.load_history(thread_id_for(chat_id), limit)
+        return self.store.load_history(self.thread(chat_id), limit)
 
     def reset(self, chat_id: str) -> None:
         with self.lock:
-            thread = thread_id_for(chat_id)
+            thread = self.thread(chat_id)
             delete_thread(getattr(self.app, "checkpointer", None), thread)
             self._asked.pop(thread, None)
 
     # ------------------------------------------------------------------ internals
+    def _beside(self, chat_id: str, text: str, running: cancel.Turn, root: str | None, emit: Emit) -> bool:
+        """Answer while ``running`` goes on (or waits for a yes), in a throw-away graph thread that starts from the saved
+        conversation. False: this is work that has to wait; nothing was done."""
+        from ...cli import parse_route
+        from ...model_router import TRACKER
+        from ...registry import AGENTS
+        from ...usage import record_turn
+        from .commands import SERVER_COMMANDS
+        forced, body = parse_route(text, [a.name for a in AGENTS])
+        if forced is None and side.asks_progress(body):
+            emit({"type": "reply", "agent": "hub", "text": side.progress_text(running, []), "cost": "", "models": [], "beside": True})
+            return True
+        if forced and (forced not in side.ALLOWED or not body):
+            return False
+        ctx, thread = self._quick_context(chat_id, root), self.thread(chat_id)
+        name, _, arg = text[1:].partition(" ") if text.startswith("/") and forced is None else ("", "", "")
+        if name:
+            found = quick.find(text)
+            if name in _ALONE or not found and name not in SERVER_COMMANDS:
+                return False
+            if found:
+                self._quick(chat_id, found[0], found[1], text, root, emit)
+            else:
+                self._command(chat_id, name, arg.strip(), root, emit)
+            return True
+        own = {"configurable": {"thread_id": f"{thread}:beside:{uuid.uuid4().hex}"}}
+        with progress.listening(lambda t: emit({"type": "progress", "text": t})), cancel.turn(text), act.acting(ctx), side.beside(running):
+            TRACKER.begin_turn()
+            try:
+                if forced is None:
+                    if command := quick.find(quick.as_command(text, ctx) or ""):
+                        if command[0].name in _ALONE:
+                            return False
+                        self._quick(chat_id, command[0], command[1], text, root, emit)
+                        return True
+                    if done := quick.natural(text, ctx):
+                        emit({"type": "reply", "agent": "hub", "text": with_files(done), "cost": "", "models": [], "beside": True})
+                        return True
+                payload = {"messages": [*side.conversation(self.store, thread, running if running.waits or thread == self._working else None), HumanMessage(body)], "forced": forced}
+                if project := ctx.project:
+                    payload["active_project_root"] = project
+                result = self.app.invoke(payload, own)
+                last = (result.get("messages") or [AIMessage("")])[-1]
+                if "__interrupt__" in result or "hub_later" in (last.additional_kwargs or {}):
+                    return False
+                reply = with_files(act.unpack(last))
+                agent = result.get("handoff") or result.get("next") or forced or "hub"
+                self.store.save_turn(thread, body, reply, agent)
+                record_turn(body, agent, self.interface)
+                self._talked.setdefault(thread, []).append((body, reply[:2000]))
+                emit({"type": "reply", "agent": agent, "text": reply, "cost": TRACKER.turn_summary(), "models": list(TRACKER.turn_models), "beside": True})
+            except quick.Busy:
+                return False
+            except cancel.Stopped:
+                emit({"type": "error", "message": cancel.stopped_text()})
+            except Exception as exc:
+                emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+            finally:
+                delete_thread(getattr(self.app, "checkpointer", None), own["configurable"]["thread_id"])
+        return True
+
     @staticmethod
     def _approval_mode() -> str:
         from ...agents.code.settings import load_settings_checked
@@ -264,9 +359,9 @@ class HubSession:
 
     def _direct_reply(self, chat_id: str, asked: str, agent: str, reply: str, emit: Emit) -> None:
         from ...model_router import TRACKER
-        self.store.save_turn(thread_id_for(chat_id), asked, reply, agent)
+        self.store.save_turn(self.thread(chat_id), asked, reply, agent)
         from ...usage import record_turn
-        record_turn(asked, agent, "vscode", source="command")
+        record_turn(asked, agent, self.interface, source="command")
         emit({"type": "reply", "agent": agent, "text": reply, "cost": TRACKER.turn_summary(),
               "models": list(TRACKER.turn_models)})
 
@@ -275,7 +370,7 @@ class HubSession:
         answer = cancel_answer(kind)
         if answer is None:
             return False
-        config, thread = self._config(chat_id), thread_id_for(chat_id)
+        config, thread = self._config(chat_id), self.thread(chat_id)
         for _ in range(4):                            # an agent asking again: cancel that too
             try:
                 result = self.app.invoke(Command(resume=answer), config)
@@ -290,9 +385,9 @@ class HubSession:
         return pending_interrupt(self.app, config) is None
 
     def _quick_context(self, chat_id: str, root: str | None) -> quick.Context:
-        thread = thread_id_for(chat_id)
+        thread = self.thread(chat_id)
         project = self.store.get_active_project(thread) or self._workspace_root(root)
-        interface = "schedule" if chat_id.startswith("schedule-") else "vscode"
+        interface = "schedule" if chat_id.startswith("schedule-") else self.interface
         return quick.Context(interface, project=project, store=self.store, thread=thread)
 
     def _quick(self, chat_id: str, command: quick.Quick, arg: str, text: str, root: str | None, emit: Emit) -> None:
@@ -315,7 +410,7 @@ class HubSession:
     def _command(self, chat_id: str, name: str, arg: str, root: str | None, emit: Emit) -> None:
         from ...model_router import TRACKER
         from .commands import USES_LLM, run_command
-        thread = thread_id_for(chat_id)
+        thread = self.thread(chat_id)
         if name == "compress":                     # works on this chat's graph state, not a helper's
             from ...compress import compress_thread
             TRACKER.begin_turn()
@@ -341,7 +436,7 @@ class HubSession:
 
     def _run(self, chat_id: str, payload, emit: Emit) -> None:
         from ...model_router import TRACKER
-        config, thread = self._config(chat_id), thread_id_for(chat_id)
+        config, thread = self._config(chat_id), self.thread(chat_id)
         if isinstance(payload, Command) and self._is_yes_to_approval(config, payload.resume):
             self._approved.add(thread)
         try:
@@ -360,7 +455,7 @@ class HubSession:
         if question is not None:
             from ...usage import record_turn
             asked = self._asked.get(thread, ("", None))[0]
-            record_turn(asked, TRACKER.handoff or TRACKER.route_agent, "vscode", paused=True)
+            record_turn(asked, TRACKER.handoff or TRACKER.route_agent, self.interface, paused=True)
             return emit(question)
         last = result["messages"][-1]
         agent = result.get("handoff") or result.get("next") or getattr(last, "name", None)
@@ -368,7 +463,7 @@ class HubSession:
         reply = with_files(act.unpack(last))
         self.store.save_turn(thread, asked, reply, agent or forced)
         from ...usage import record_turn
-        record_turn(asked, agent or forced, "vscode")
+        record_turn(asked, agent or forced, self.interface)
         root = result.get("active_project_root")
         if root:
             self.store.set_active_project(thread, root)
@@ -411,7 +506,7 @@ class HubSession:
         items = Inbox(self.store.directory / "schedule_inbox.json").take()
         if chat_id:
             for item in items:
-                self.store.save_turn(thread_id_for(chat_id), item["title"], item["text"], "schedule")
+                self.store.save_turn(self.thread(chat_id), item["title"], item["text"], "schedule")
         return items
 
     def decide_memory(self, suggestion_id: str, accept: bool) -> str:

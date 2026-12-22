@@ -3,6 +3,9 @@
 The interface runs such a message in ``beside(turn)``. Only agents that read and answer may take it (``ALLOWED``). When
 it turns out to be work that changes something, the graph ends at its "later" node and the interface gets ``Later``: the
 request to send again once the running work is over, so two agents never write files at the same time.
+
+A patch that waits for the user's yes counts as such work (``Turn.waits``): a question about something else does not
+cancel it.
 """
 from __future__ import annotations
 
@@ -11,7 +14,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 from .cancel import Turn
+from .questions import APPROVAL, COMMAND
 
+KEPT = {APPROVAL, COMMAND}              # questions that stay while the user talks about something else
 ALLOWED = {"chat", "qa", "research", "search"}
 NAMES = {"code": "Code Agent", "run": "Run Agent", "git": "Git Agent", "research": "Research", "web": "Web Agent", "pc": "PC Agent"}
 _during: ContextVar[Turn | None] = ContextVar("hub_beside", default=None)
@@ -46,6 +51,21 @@ def must_wait(agent: str) -> bool:
     return during() is not None and agent not in ALLOWED
 
 
+def _so_far(turn: Turn) -> str:
+    """What the conversation says about work that is not over: for a patch that waits, what it changes."""
+    return f"(đề xuất, CHƯA áp dụng, đang chờ người dùng duyệt)\n{turn.step[:3000]}" if turn.waits else "(đang làm, chưa xong)"
+
+
+def conversation(store, thread: str, running: Turn | None = None) -> list:
+    """The saved messages of a conversation, and the request that is being worked on in it."""
+    from langchain_core.messages import AIMessage, HumanMessage
+    messages = [HumanMessage(m["content"]) if m["role"] == "user" else AIMessage(m["content"], name=m.get("agent"))
+                for m in store.load_history(thread)]
+    if running and (running.label or running.waits):
+        messages += [HumanMessage(running.label or "(yêu cầu sửa code trước đó)"), AIMessage(_so_far(running), name=running.agent or None)]
+    return messages
+
+
 def _time(seconds: float) -> str:
     minutes, rest = divmod(int(seconds), 60)
     return f"{minutes} phút {rest} giây" if minutes else f"{rest} giây"
@@ -54,12 +74,16 @@ def _time(seconds: float) -> str:
 def describe(turn: Turn) -> str:
     """"Code Agent đang làm «thêm nút xoá» · 2 phút 5 giây · Chạy test"."""
     who = NAMES.get(turn.agent, "Hub")
+    if turn.waits:
+        return f"Bản sửa{f' «{turn.label}»' if turn.label else ''} vẫn đang chờ bạn duyệt."
     return " · ".join(filter(None, (f"{who} đang làm «{turn.label}»" if turn.label else f"{who} đang làm việc", _time(turn.seconds), turn.step)))
 
 
 def facts() -> str:
     """For the chat agent: what is going on behind this answer."""
     turn = during()
+    if turn and turn.waits:
+        return f"[Hệ thống] {describe(turn)} Nó CHƯA được áp dụng; đừng nói là đã sửa xong."
     return f"[Hệ thống] Đang chạy nền, CHƯA xong: {describe(turn)}. Đừng nói việc này đã xong; bạn không dừng hay đổi được nó." if turn else ""
 
 
@@ -76,12 +100,14 @@ def asks_progress(text: str) -> bool:
 
 
 def progress_text(turn: Turn, waiting: list[str]) -> str:
-    lines = [f"⏳ {describe(turn)}"]
+    lines = [f"{'⏸' if turn.waits else '⏳'} {describe(turn)}"]
     if waiting:
         lines.append("Đang xếp hàng: " + ", ".join(f"«{w}»" for w in waiting))
     return "\n".join([*lines, "Dừng hết: /stop"])
 
 
-def queued_text(label: str, turn: Turn | None, ahead: int) -> str:
+def queued_text(label: str, turn: Turn | None, ahead: int, waits: bool = False) -> str:
+    if waits:
+        return f"📥 Đã xếp hàng «{label}». Bản sửa trước còn chờ bạn duyệt: bạn bấm Duyệt hoặc Huỷ ở tin đó, xong tôi làm việc này ngay."
     first = f"📥 Đã xếp hàng «{label}»" + (f", sau {ahead} việc khác" if ahead else "") + "."
     return first + (f"\n⏳ {describe(turn)}. Xong tôi làm ngay." if turn else "")

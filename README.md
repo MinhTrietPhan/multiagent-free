@@ -562,6 +562,8 @@ Bật / Dừng / Khởi động lại / Xem log.
 - Log không chứa token. Token sai hoặc đã bị thu hồi thì bot dừng hẳn và log ghi cách sửa, không chạy lại mãi.
 - `hub update` tự khởi động lại bot đang chạy nền.
 
+Gõ `/` để thấy 12 lệnh hay dùng: `/code`, `/research`, `/project`, `/new`, `/sessions`, `/undo`, `/youtube`, `/screen`, `/status`, `/stop`, `/lock`, `/help`. Các lệnh khác vẫn gõ được; `/help tất cả` liệt kê hết.
+
 Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <từ khoá>`, `/compress`, `/model`, `/open`, `/youtube`, `/review`, `/undo`, `/doctor`, `/doc` và một lệnh cho mỗi agent (`/qa`, `/search`, `/context`, `/research`, `/code`, `/git`, `/run`, `/data`, `/browse`).
 
 - **Tin nhắn trạng thái:** ngay khi bạn gửi, bot trả lời `⏳ Đang xử lý… · 0s` rồi sửa tin nhắn đó theo từng bước (`⏳ Đọc trang 2/4 · 9s`), đồng thời giữ trạng thái "đang nhập…". Có câu trả lời thì tin nhắn trạng thái được xoá.
@@ -606,6 +608,8 @@ Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <
 
 Khi agent cần hỏi lại (chọn project, duyệt patch, câu hỏi của Code Agent), bot gắn **nút bấm** dưới câu hỏi: `✅ Áp dụng` / `❌ Huỷ` / `📄 Diff` cho patch, số thứ tự khi chọn dự án, `1 · map`… cho menu context, `⏹ Dừng` cho câu hỏi của Code Agent. Nút chỉ gửi đúng chữ bạn có thể gõ (`y`, `n`, `diff 2`, `1`…). Mỗi nút gắn với đúng câu hỏi đã hiện: bấm nút của một câu hỏi cũ (patch trước, trang diff đã qua) bị từ chối, nên không thể duyệt nhầm patch khác. Vẫn có thể **trả lời bằng tin nhắn tiếp theo**; tin nhắn đó được dùng làm câu trả lời. Câu hỏi đang chờ được lưu trong checkpoint SQLite, nên restart bot vẫn trả lời tiếp được. Gửi một lệnh agent (`/qa …`, `/code …`) thay vì trả lời thì yêu cầu đang chờ bị bỏ (không có file nào bị ghi trước khi bạn duyệt).
 
+Bản sửa đang chờ duyệt **không mất** khi bạn hỏi chuyện khác: câu hỏi được trả lời riêng, nút duyệt vẫn dùng được. Một việc sửa code mới thì xếp hàng sau nó, kèm nút `↪ Huỷ bản sửa cũ, làm việc này luôn`.
+
 ## VS Code
 
 Extension trong `vscode-extension/` đưa hub vào VS Code: khung chat ở thanh bên trái, tự gửi kèm file đang mở và đoạn đang chọn. Khi Code Agent đề xuất sửa file, mỗi file mở trong **trình diff của VS Code** (trái: file trên đĩa, phải: bản đề xuất). Bấm **Chấp nhận** hoặc **Từ chối** trong khung chat hoặc trên thông báo. Chưa có gì được ghi trước khi bạn chấp nhận.
@@ -614,7 +618,7 @@ Extension trong `vscode-extension/` đưa hub vào VS Code: khung chat ở thanh
 
 **Cách dùng**
 - Biểu tượng **Agent Hub** ở thanh bên trái → gõ câu hỏi như trong CLI. Không có prefix thì hub tự định tuyến.
-- Gõ **`/`** để hiện danh sách agent và lệnh (`/code`, `/qa`, `/research`, `/review`, `/undo`, `/doc`, `/models`, `/usage`, `/help`…); dùng mũi tên và Enter để chọn.
+- Gõ **`/`** để hiện 12 lệnh hay dùng; gõ thêm chữ để tìm các lệnh và agent khác (`/qa`, `/review`, `/doc`…, `/help tất cả` liệt kê hết); dùng mũi tên và Enter để chọn.
 - **Đính kèm file:** nút 📎, gõ **`@`** để chọn file trong workspace, kéo file từ Explorer vào ô nhập (giữ Shift), hoặc dán ảnh chụp màn hình bằng Ctrl+V. Một file tài liệu hoặc ảnh không kèm agent được trả lời trực tiếp (1 request); kèm `/code`, `/qa`… thì nội dung file được đưa cho agent đó.
 - File đang mở hiện thành chip trên ô nhập (bấm để tắt gửi kèm). Đường dẫn file trong câu trả lời bấm được để mở; khối code có nút sao chép và chèn vào editor; sau khi Code Agent sửa file có nút **Hoàn tác**.
 - Chuột phải vào đoạn code đang chọn → **Agent Hub: Hỏi về đoạn đang chọn**.

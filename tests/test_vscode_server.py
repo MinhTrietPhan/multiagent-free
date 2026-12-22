@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import MemorySaver
 
 from hub import build_hub
@@ -184,13 +185,18 @@ def test_command_list_has_agents_and_commands():
     assert items["code"]["kind"] == "agent" and items["review"]["kind"] == "command"
     assert items["new"].get("client") is True
     assert "/undo" in help_text() and "/qa" in help_text()
+    from hub.menu import NAMES
+    shown = {c["name"] for c in command_list() if not c.get("hidden")}
+    assert shown == NAMES & set(items) and "code" in shown and items["qa"]["hidden"]
 
 
 def test_local_command_answers_without_graph(project, tmp_path):
     session = make_session(tmp_path, FakeLLM([]))
     events, emit = collect()
     session.send("c1", "/help", emit, root=str(project))
-    assert events[-1]["type"] == "reply" and events[-1]["agent"] == "help" and "/review" in events[-1]["text"]
+    assert events[-1]["type"] == "reply" and events[-1]["agent"] == "help" and "/review" not in events[-1]["text"]
+    session.send("c1", "/help tất cả", emit)
+    assert "/review" in events[-1]["text"]
     session.send("c1", "/memory add thích tiếng Việt", emit)
     session.send("c1", "/memory", emit)
     assert "Thích tiếng Việt" in events[-1]["text"]
@@ -272,6 +278,49 @@ def test_looks_like_answer():
     assert looks_like_answer(APPROVAL, "y") and looks_like_answer(APPROVAL, "diff 2")
     assert not looks_like_answer(APPROVAL, "thêm cả hàm nhân nữa được không")
     assert looks_like_answer(MENU, "1") and looks_like_answer(TEXT, "một câu dài bất kỳ " * 5)
+
+
+def hub_with_a_patch(tmp_path):
+    """/code asks for a yes; the chat agent answers, and hands "bí mật" over to /code."""
+    from langgraph.types import interrupt
+    seen = []
+
+    def code(state):
+        answer = interrupt("Sửa a.py\ny = áp dụng, n = huỷ")
+        return {"messages": [AIMessage(f"đã {answer}", name="code")]}
+
+    def chat(state):
+        seen.append([str(m.content) for m in state["messages"]])
+        if "bí mật" in seen[-1][-1]:
+            return {"handoff": "code", "handoff_task": ""}
+        return {"messages": [AIMessage(f"trả lời: {seen[-1][-1]}", name="chat")]}
+    app = build_hub([AgentSpec("chat", "c", chat), AgentSpec("code", "c", code)], checkpointer=MemorySaver())
+    return HubSession(app=app, store=MemoryStore(tmp_path / "hub.sqlite3")), seen
+
+
+def test_a_question_about_something_else_keeps_the_patch(tmp_path):
+    session, seen = hub_with_a_patch(tmp_path)
+    events, emit = collect()
+    session.send("c1", "/code thêm nút", emit)
+    assert events[-1]["kind"] == "approval"
+    events.clear()
+    session.send("c1", "thủ đô nước Pháp là gì vậy bạn", emit)
+    kinds = [e["type"] for e in events if e["type"] != "progress"]
+    assert kinds == ["reply", "question"], events
+    assert "thủ đô" in events[-2]["text"] and events[-1]["again"]
+    assert "Sửa a.py" in seen[-1][-2] and "CHƯA áp dụng" in seen[-1][-2]           # it knows what waits
+    events.clear()
+    session.send("c1", "/code đổi màu nền trang chủ", emit)                       # work: not now, and nothing is lost
+    assert [e["type"] for e in events] == ["error", "question"] and events[0]["later"] == "/code đổi màu nền trang chủ"
+    events.clear()
+    session.send("c1", "cho tôi biết bí mật của dự án này", emit)
+    assert [e["type"] for e in events if e["type"] != "progress"] == ["error", "question"]
+    events.clear()
+    session.answer("c1", "y", emit)
+    assert events[-1]["text"] == "đã y" and session.pending("c1") is None
+    session.send("c1", "cảm ơn bạn nhiều lắm nhé", emit)
+    assert sum("thủ đô nước Pháp là gì vậy bạn" == m for m in seen[-1]) == 1
+    assert not [t for t in session.app.checkpointer.storage if ":beside:" in str(t)]
 
 
 def test_a_new_request_skips_the_pending_project_question(project, tmp_path, monkeypatch):
