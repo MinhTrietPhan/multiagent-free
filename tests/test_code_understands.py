@@ -1,5 +1,4 @@
 """The Code Agent understands the user's own words: complaints, follow-ups, its last change, pages that do not work."""
-import os
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -212,11 +211,11 @@ def test_a_draft_runs_with_the_projects_own_venv(tmp_path, monkeypatch):
     rel = Path("Scripts/python.exe") if sys.platform == "win32" else Path("bin/python")
     (root / ".venv" / rel).parent.mkdir(parents=True)
     (root / "main.py").write_text("print(1)\n")
-    try:
-        os.link(sys.executable, root / ".venv" / rel)
-    except OSError:
+    if sys.platform == "win32":
         import shutil
         shutil.copy2(sys.executable, root / ".venv" / rel)
+    else:                                                        # as `python -m venv` does it there
+        (root / ".venv" / rel).symlink_to(sys.executable)
     plan = ct.plan_checks(root, ["main.py"])
     assert str(root / ".venv") in plan[0][0]
     monkeypatch.setattr(ct.subprocess, "run", lambda argv, **kw: ct.subprocess.CompletedProcess(argv, 0, "", ""))
