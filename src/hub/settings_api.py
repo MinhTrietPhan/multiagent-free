@@ -5,7 +5,8 @@ Sections:
 * env       — a curated set of `.env` keys (models, privacy, research, Telegram...). Secrets are never
               returned, only "set / not set" plus the last 4 characters; an empty secret field keeps the value;
 * code      — Code Agent settings (`code-agent.json`, same validation as `/code config`; `auto` stays hand-only);
-* mcp       — MCP servers the hub connects to (`mcp.json`) + a connection test, and how to use the hub AS a server;
+* mcp       — MCP servers the hub connects to (`mcp.json`) + a connection test, and how to use the hub AS a server.
+              Keys in them go out masked, and a masked value that comes back means "as it was";
 * reports   — /usage, /privacy, /doctor text.
 
 Writing `.env` keeps comments and unknown keys, backs the old file up to `.env.bak`, and refuses values with
@@ -14,10 +15,12 @@ newlines. A changed `.env` needs a backend restart (the VS Code extension does i
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import shutil
 import sys
+import threading
 from dataclasses import asdict, fields
 from pathlib import Path
 
@@ -117,7 +120,7 @@ def env_path() -> Path:
 def _read_env_file(path: Path) -> dict[str, str]:
     from dotenv import dotenv_values
     try:
-        return {k: v or "" for k, v in dotenv_values(path).items()} if path.is_file() else {}
+        return {k: v or "" for k, v in dotenv_values(path, encoding="utf-8-sig").items()} if path.is_file() else {}
     except OSError:
         return {}
 
@@ -190,19 +193,29 @@ def _quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+_env_lock = threading.Lock()
+
+
 def save_env(changes: dict[str, str | None]) -> dict:
-    """Update only the given keys. None/"" removes a key (default applies); an empty secret means unchanged."""
+    """Update only the given keys. None/"" removes a key (default applies); for a secret "" means unchanged, None removes it."""
+    from .memory.store import data_dir
+    from .schedules import _FileLock
+    with _env_lock, _FileLock(data_dir() / "env.lock"):              # VS Code and the window may save at the same time
+        return _save_env(changes)
+
+
+def _save_env(changes: dict[str, str | None]) -> dict:
     clean: dict[str, str] = {}
     for key, value in changes.items():
         if key not in _ENV_KEYS:
             raise ValueError(f"{key}: không chỉnh được từ trang cài đặt")
-        if _ENV_KEYS[key][2] == "secret" and not str(value or "").strip():
+        if _ENV_KEYS[key][2] == "secret" and value is not None and not str(value).strip():
             continue
         clean[key] = _validate_env(key, value)
     if not clean:
         return {"changed": [], "path": str(env_path())}
     path = env_path()
-    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    lines = path.read_text(encoding="utf-8-sig").splitlines() if path.is_file() else []
     if path.is_file():
         shutil.copy2(path, path.with_name(".env.bak"))
     done: set[str] = set()
@@ -310,15 +323,78 @@ def overview() -> dict:
 def remove_created_project(path: str) -> dict:
     """Forget a project the Code Agent created (the folder itself is not touched)."""
     from .agents.qa.project import _registry_path, registered_roots
-    import json
     roots = [r for r in registered_roots() if r.casefold() != str(path).casefold()]
     _registry_path().write_text(json.dumps({"roots": roots}, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"created_projects": roots}
 
 
 # --------------------------------------------------------------------------- mcp
+HIDDEN = "•"
+_WORD = r"[\w-]*(?:key|token|secret|passw(?:or)?d|pwd|authorization|credential)[\w-]*"
+_NAMED_KEY = re.compile(rf"(?i)(\b{_WORD}\s*[=:]\s*(?:(?:bearer|basic|token)\s+)?)([^\s&\"']+)")
+_KEY_FLAG = re.compile(rf"(?i)-{{1,2}}{_WORD}")
+_IN_ADDRESS = re.compile(r"(?i)(?<=://)([^\s:/@]+:)([^\s@/]+)(?=@)")
+_LONG_PART = re.compile(r"(?<=/)(?=[^/?#]*\d)(?=[^/?#]*[A-Za-z])[\w~.-]{24,}(?=[/?#]|$)")          # …/s/<a key as part of the path>/mcp
+
+
+def _hide(text: str) -> str:
+    """An argument or an address without the keys in it."""
+    from .privacy import _KEY_PATTERNS
+    text = _IN_ADDRESS.sub(lambda m: m[1] + _mask(m[2]), text)
+    text = _NAMED_KEY.sub(lambda m: m[1] + (m[2] if HIDDEN in m[2] else _mask(m[2])), text)
+    if re.match(r"https?://", text):
+        text = _LONG_PART.sub(lambda m: _mask(m[0]), text)
+    for pattern in _KEY_PATTERNS:
+        text = pattern.sub(lambda m: _mask(m[0]), text)
+    return text
+
+
+def _hide_args(args: list[str]) -> list[str]:
+    return [_mask(a) if n and _KEY_FLAG.fullmatch(args[n - 1]) else _hide(a) for n, a in enumerate(args)]
+
+
+def shown_mcp(state: dict) -> dict:
+    """``mcp_state`` for a page: no key in it."""
+    servers = {}
+    for name, entry in state["servers"].items():
+        entry = servers[name] = dict(entry)
+        for part in ("env", "headers"):
+            if part in entry:
+                entry[part] = {k: _mask(v) if v else "" for k, v in entry[part].items()}
+        if entry.get("args"):
+            entry["args"] = _hide_args(entry["args"])
+        if entry.get("url"):
+            entry["url"] = _hide(entry["url"])
+    return {**state, "servers": servers}
+
+
+def unmask(entry: dict, old: dict) -> dict:
+    """The entry a page sends back, with the keys it was not shown. A key is only put back where it was: not at a new address."""
+    from .tools.mcp_http import origin
+    entry = dict(entry)
+
+    def real(value: str, kept: dict, what: str) -> str:
+        if HIDDEN not in str(value):
+            return value
+        if value not in kept:
+            raise ValueError(f"{what}: hãy nhập lại giá trị.")
+        return kept[value]
+    if entry.get("url"):
+        entry["url"] = real(entry["url"], {_hide(old["url"]): old["url"]} if old.get("url") else {}, "Địa chỉ")
+    if isinstance(entry.get("args"), list):
+        was = old.get("args") or []
+        kept = dict(zip(_hide_args(was), was))
+        entry["args"] = [real(a, kept, "Lệnh chạy") for a in entry["args"]]
+    moved = bool(entry.get("url")) and origin(entry["url"]) != origin(old.get("url"))
+    for part in ("env", "headers"):
+        if isinstance(entry.get(part), dict):
+            before = {} if moved else old.get(part) or {}
+            entry[part] = {k: real(v, {_mask(before[k]): before[k]} if before.get(k) else {}, k) for k, v in entry[part].items()}
+    return entry
+
+
 def mcp_state() -> dict:
-    from .tools.mcp import load_mcp_servers, mcp_config_path
+    from .tools.mcp import file_warning, load_mcp_servers, mcp_config_path
     python = sys.executable.replace("\\", "/")
     hub = str(HUB_DIR).replace("\\", "/")
     from .tools.mcp_client import _read_cache, config_hash
@@ -329,7 +405,7 @@ def mcp_state() -> dict:
         fresh = cached.get("hash") == config_hash(entry)
         entry["tools"] = [t["name"] for t in cached.get("tools") or []] if fresh else None   # None: not listed yet
     return {
-        "servers": servers, "path": str(mcp_config_path()), "server_ready": _has("mcp"),
+        "servers": servers, "warning": file_warning(), "path": str(mcp_config_path()), "server_ready": _has("mcp"),
         "install": f'"{python}" -m pip install -e "{hub}[mcp]"',
         "as_server": {
             "claude_code": f'claude mcp add agent-hub -- "{python}" -m hub.mcp_server',
@@ -340,28 +416,29 @@ def mcp_state() -> dict:
 
 
 def save_mcp_server(name: str, entry: dict, old_name: str = "") -> dict:
-    from .tools.mcp import load_mcp_servers, save_mcp_servers
-    servers = {k: v for k, v in load_mcp_servers().items() if v.get("source") != "env"}
-    if "allowed_tools" not in entry and (old_name or name) in servers:      # the form does not edit this list
-        entry = {**entry, "allowed_tools": servers[old_name or name].get("allowed_tools") or []}
-    before = servers.get(old_name or name) or {}
-    if "plugin" in before:                                                  # nor where it came from, nor how it signs in
-        entry = {**entry, "plugin": before["plugin"]}
-    if "auth" in before and entry.get("url") == before.get("url"):
-        entry = {**entry, "auth": before["auth"]}
-    if old_name and old_name != name:
-        servers.pop(old_name, None)
-    servers[name] = entry
-    save_mcp_servers(servers)
+    from .tools.mcp import _clean, editing
+    with editing() as servers:
+        before = servers.get(old_name or name) or {}
+        if "allowed_tools" not in entry:                                    # the form does not edit this list
+            entry = {**entry, "allowed_tools": before.get("allowed_tools") or []}
+        if before and any(_clean(name, entry).get(k) != before.get(k) for k in ("url", "command", "args")):
+            entry = {**entry, "allowed_tools": []}                          # "always" was said about another server
+        if "plugin" in before:                                              # nor where it came from, nor how it signs in
+            entry = {**entry, "plugin": before["plugin"]}
+        if "auth" in before and entry.get("url") == before.get("url"):
+            entry = {**entry, "auth": before["auth"]}
+        if old_name and old_name != name:
+            servers.pop(old_name, None)
+        servers[name] = entry
     return mcp_state()
 
 
 def delete_mcp_server(name: str) -> dict:
-    from .tools.mcp import load_mcp_servers, save_mcp_servers
-    servers = {k: v for k, v in load_mcp_servers().items() if v.get("source") != "env"}
-    gone = (servers.pop(name, None) or {}).get("url")
-    save_mcp_servers(servers)
-    if gone and all(v.get("url") != gone for v in servers.values()):
+    from .tools.mcp import editing
+    with editing() as servers:
+        gone = (servers.pop(name, None) or {}).get("url")
+        still = {v.get("url") for v in servers.values()}
+    if gone and gone not in still:
         from .tools import mcp_oauth
         mcp_oauth.forget(gone)
     return mcp_state()
@@ -392,22 +469,28 @@ def _import_sources() -> dict[str, Path]:
 
 
 def import_mcp(source: str) -> dict:
-    """Copy servers from another app's MCP config (only names the hub does not have yet)."""
-    import json
-    from .tools.mcp import load_mcp_servers, save_mcp_servers
+    """Copy servers from another app's MCP config (only names the hub does not have yet); ``skipped``: those it cannot use."""
+    from .tools.mcp import _clean, editing, load_mcp_servers
     path = _import_sources().get(source)
     if path is None or not path.is_file():
         raise ValueError(f"Không tìm thấy cấu hình MCP của {source}")
-    data = json.loads(path.read_text(encoding="utf-8"))
-    servers = {k: v for k, v in load_mcp_servers().items() if v.get("source") != "env"}
-    added = []
-    for name, raw in (data.get("mcpServers") or {}).items():
-        if name in servers or name == "agent-hub":
-            continue
-        servers[name] = {**raw, "enabled": False}      # imported disabled: the user turns them on
-        added.append(name)
-    save_mcp_servers(servers)
-    return {**mcp_state(), "added": added}
+    try:
+        found = json.loads(path.read_text(encoding="utf-8-sig")).get("mcpServers") or {}
+        listed = list(found.items())
+    except (OSError, ValueError, AttributeError) as exc:
+        raise ValueError(f"Không đọc được cấu hình MCP của {source}.") from exc
+    added, skipped, taken = [], [], load_mcp_servers()
+    with editing() as servers:
+        for label, raw in listed:
+            name = re.sub(r"[^\w.-]+", "-", str(label)).strip("-._")[:64]
+            if name in servers or name in taken or name == "agent-hub":
+                continue
+            try:
+                servers[name] = _clean(name, {**raw, "enabled": False} if isinstance(raw, dict) else raw)      # the user turns them on
+                added.append(name)
+            except ValueError:
+                skipped.append(str(label))
+    return {**mcp_state(), "added": added, "skipped": skipped}
 
 
 # --------------------------------------------------------------------------- reports
@@ -461,7 +544,12 @@ def telegram_action(action: str, params: dict) -> dict:
 
 def get_all() -> dict:
     return {"overview": overview(), "env": env_fields(), "env_sections": ENV_SECTIONS, "code": code_settings(),
-            "mcp": mcp_state(), "telegram": telegram_state()}
+            "mcp": shown_mcp(mcp_state()), "telegram": telegram_state()}
+
+
+def _from_page(params: dict, name: str) -> dict:
+    from .tools.mcp import load_mcp_servers
+    return unmask(params.get("entry") or {}, load_mcp_servers().get(name) or {})
 
 
 def handle(method: str, params: dict) -> dict:
@@ -476,15 +564,16 @@ def handle(method: str, params: dict) -> dict:
     if method == "settings.report":
         return {"text": report(str(params.get("name") or ""))}
     if method == "settings.mcpSave":
-        return {"mcp": save_mcp_server(str(params.get("name") or ""), params.get("entry") or {},
-                                       str(params.get("old_name") or ""))}
+        name, old_name = str(params.get("name") or ""), str(params.get("old_name") or "")
+        return {"mcp": shown_mcp(save_mcp_server(name, _from_page(params, old_name or name), old_name))}
     if method == "settings.mcpDelete":
-        return {"mcp": delete_mcp_server(str(params.get("name") or ""))}
+        return {"mcp": shown_mcp(delete_mcp_server(str(params.get("name") or "")))}
     if method == "settings.mcpTest":
-        test = test_mcp_server(str(params.get("name") or ""), params.get("entry"))
-        return {"test": test, "mcp": mcp_state()}
+        name = str(params.get("name") or "")
+        test = test_mcp_server(name, _from_page(params, str(params.get("old_name") or name)) if params.get("entry") is not None else None)
+        return {"test": test, "mcp": shown_mcp(mcp_state())}
     if method == "settings.mcpImport":
-        return {"mcp": import_mcp(str(params.get("source") or ""))}
+        return {"mcp": shown_mcp(import_mcp(str(params.get("source") or "")))}
     if method == "settings.telegram":
         return telegram_action(str(params.get("action") or ""), params)
     if method == "settings.forgetProject":

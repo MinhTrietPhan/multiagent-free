@@ -9,6 +9,7 @@ slow disk cannot make a timer late.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -57,7 +58,14 @@ def _programs(now) -> list[Event]:
     return [Event("🖥 Ứng dụng", text) for text in due(now)]
 
 
-SOURCES = [_reminders]
+def _connections(_now) -> list[Event]:
+    """Servers this process runs that were switched off or deleted in another window (or in the bot) end here."""
+    if client := sys.modules.get("hub.tools.mcp_client"):
+        client.stop_unused()
+    return []
+
+
+SOURCES = [_reminders, _connections]
 SLOW = [_alerts, _backup, _programs]
 _ready: list[Event] = []
 _slow_thread: threading.Thread | None = None

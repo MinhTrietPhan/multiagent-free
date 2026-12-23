@@ -321,7 +321,7 @@ def test_leaving(server):
     assert launch._ask_to_leave(old) is False
     server.hub.listeners.drop("w", box)
     assert launch._ask_to_leave({**old, "token": "wrong"}) is None and not server.closing.is_set()
-    assert launch._ask_to_leave(old) is True and server.closing.is_set()
+    assert launch._ask_to_leave(old) is True and server.closing.wait(5)            # it answers first, then ends
 
 
 def test_the_window_has_its_own_profile_and_no_extensions(monkeypatch):

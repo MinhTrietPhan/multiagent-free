@@ -43,6 +43,7 @@ MAX_ROUNDS = 3
 MAX_CALLS_PER_ROUND = 3
 MAX_CATALOG_CHARS = 8000
 QUESTION_HEAD = "🔌 Agent muốn dùng tool MCP"
+MAX_QUESTION_CHARS = 3000                    # of the arguments of all calls: one Telegram message
 _BLOCK = re.compile(r"```mcp\s*\n(.*?)```", re.DOTALL)
 # "```handoff {…}```", also with the word on its own line, or the JSON alone as the whole answer
 _HANDOFF = re.compile(r"```\s*handoff\s*(.*?)```|^\s*(?:```(?:json)?\s*)?(?:handoff\s*)?(\{\s*\"agent\"[^{}]*\})\s*(?:```)?\s*$", re.DOTALL)
@@ -179,9 +180,12 @@ def render_log(log: list[dict]) -> str:
 
 def render_question(calls: list[dict]) -> str:
     lines = [f"{QUESTION_HEAD}:"]
+    room = MAX_QUESTION_CHARS // max(1, len(calls))
     for call in calls:
         args = json.dumps(call["arguments"], ensure_ascii=False)
-        lines.append(f"• {call['server']} · {call['tool']}\n  {args[:600]}")
+        if len(args) > room:                 # the user must know that this is not all of it; the end is seen too
+            args = f"{args[:room * 3 // 4]}\n  ⚠️ …({len(args) - room * 3 // 4 - room // 4} ký tự không hiện ở đây)…\n  {args[-(room // 4):]}"
+        lines.append(f"• {call['server']} · {call['tool']}\n  {args}")
     lines.append("\ny = cho phép · a = luôn cho phép (không hỏi lại các tool này) · n = bỏ qua")
     return "\n".join(lines)
 

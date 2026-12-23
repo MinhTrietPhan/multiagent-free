@@ -9,17 +9,17 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-import urllib.error
-import urllib.request
+
+from .mcp_http import BadAnswer, Refused, error_text, post, result, tidy_tools
 
 PROTOCOL = "2025-03-26"
-AGENT = "agent-hub/0.3"          # some services refuse the name urllib gives itself
 TIMEOUT = 30
 
 
@@ -29,13 +29,24 @@ def _init_request() -> dict:
                        "clientInfo": {"name": "agent-hub", "version": "0.2"}}}
 
 
+# Names of secrets, and everything of the hub's own: a program of someone else gets none of them
+_SECRET = re.compile(r"KEY|TOKEN|SECRET|PASSW|PWD$|CREDENTIAL|CALENDAR_ICS|^HUB_", re.IGNORECASE)
+_NEEDED = {"PATH", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"}
+
+
+def child_env(entry: dict) -> dict[str, str]:
+    """The environment of a server on this computer: what every program gets, without the hub's keys and settings, plus what
+    the user wrote down for this server."""
+    from ..settings_api import _read_env_file, env_path
+    ours = {name.upper() for name in _read_env_file(env_path())} - _NEEDED
+    return {**{k: v for k, v in os.environ.items() if not _SECRET.search(k) and k.upper() not in ours}, **(entry.get("env") or {})}
+
+
 def _summary(init: dict, listed: dict, started: float) -> dict:
-    info = (init.get("result") or {}).get("serverInfo") or {}
-    raw = [t for t in (listed.get("result") or {}).get("tools") or [] if t.get("name")]
-    tools = [{"name": t["name"], "description": " ".join(str(t.get("description") or "").split())[:200]} for t in raw]
-    full = [{"name": t["name"], "description": " ".join(str(t.get("description") or "").split())[:300],
-             "schema": t.get("inputSchema") or {}} for t in raw]
-    return {"ok": True, "tools": tools, "full_tools": full,
+    info = result(init).get("serverInfo")
+    info = info if isinstance(info, dict) else {}
+    full = tidy_tools(result(listed).get("tools"))
+    return {"ok": True, "tools": [{"name": t["name"], "description": t["description"][:200]} for t in full], "full_tools": full,
             "server": f"{info.get('name', '')} {info.get('version', '')}".strip(),
             "error": "", "seconds": round(time.monotonic() - started, 1)}
 
@@ -57,12 +68,11 @@ def _kill(proc: subprocess.Popen) -> None:
 def probe_stdio(entry: dict, timeout: int = TIMEOUT) -> dict:
     started = time.monotonic()
     command = shutil.which(entry["command"]) or entry["command"]
-    env = {**os.environ, **(entry.get("env") or {})}
     flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
     errfile = tempfile.TemporaryFile()
     try:
         proc = subprocess.Popen([command, *(entry.get("args") or [])], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=errfile, env=env, **flags)
+                                stderr=errfile, env=child_env(entry), **flags)
     except OSError as exc:
         errfile.close()
         return _fail(f"Không chạy được `{entry['command']}`: {exc}", started)
@@ -96,7 +106,7 @@ def probe_stdio(entry: dict, timeout: int = TIMEOUT) -> dict:
                 continue                     # a log line printed on stdout
             if isinstance(message, dict) and message.get("id") == rid:
                 if "error" in message:
-                    raise ConnectionError(str(message["error"].get("message") or message["error"]))
+                    raise ConnectionError(error_text(message))
                 return message
 
     try:
@@ -114,41 +124,26 @@ def probe_stdio(entry: dict, timeout: int = TIMEOUT) -> dict:
         errfile.close()
 
 
-def _post(url: str, message: dict, headers: dict, session: str | None, timeout: int) -> tuple[dict | None, str | None]:
-    body = json.dumps(message).encode("utf-8")
-    request = urllib.request.Request(url, data=body, method="POST", headers={
-        "Content-Type": "application/json", "Accept": "application/json, text/event-stream", "User-Agent": AGENT,
-        **({"Mcp-Session-Id": session} if session else {}), **headers})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        session = response.headers.get("Mcp-Session-Id") or session
-        text = response.read().decode("utf-8", errors="replace")
-    if "id" not in message:
-        return None, session
-    if "text/event-stream" in (response.headers.get("Content-Type") or ""):
-        for line in text.splitlines():
-            if line.startswith("data:"):
-                data = json.loads(line[5:].strip() or "{}")
-                if data.get("id") == message["id"]:
-                    return data, session
-        raise ConnectionError("không thấy câu trả lời trong luồng SSE")
-    return json.loads(text), session
-
-
 def probe_http(entry: dict, timeout: int = TIMEOUT) -> dict:
     started = time.monotonic()
     from .mcp_oauth import headers as login_headers
     headers = login_headers(entry)
     try:
-        init, session = _post(entry["url"], _init_request(), headers, None, timeout)
+        init, session = post(entry["url"], _init_request(), headers, timeout)
         if "error" in init:
-            raise ConnectionError(str(init["error"].get("message")))
-        _post(entry["url"], {"jsonrpc": "2.0", "method": "notifications/initialized"}, headers, session, timeout)
-        listed, _ = _post(entry["url"], {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-                          headers, session, timeout)
+            raise ConnectionError(error_text(init))
+        if session:
+            headers["Mcp-Session-Id"] = session
+        post(entry["url"], {"jsonrpc": "2.0", "method": "notifications/initialized"}, headers, timeout)
+        listed, _ = post(entry["url"], {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, headers, timeout)
+        if "error" in listed:
+            raise ConnectionError(error_text(listed))
         return _summary(init, listed, started)
-    except urllib.error.HTTPError as exc:
-        return _fail(f"HTTP {exc.code}: {exc.reason}" + (" (cần đăng nhập hoặc token)" if exc.code in (401, 403) else ""), started)
-    except (urllib.error.URLError, OSError, ValueError, ConnectionError) as exc:
+    except Refused as exc:
+        return _fail(f"{exc}" + (" (cần đăng nhập hoặc token)" if exc.code in (401, 403) else ""), started)
+    except (BadAnswer, ConnectionError) as exc:
+        return _fail(str(exc), started)
+    except (OSError, ValueError) as exc:
         return _fail(f"{type(exc).__name__}: {exc}", started)
 
 

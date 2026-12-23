@@ -18,14 +18,16 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from .mcp_probe import AGENT, _init_request
+from .mcp_http import AGENT, open_strict, origin
+from .mcp_probe import _init_request
 
 WAIT = 240                  # seconds the user has to sign in
 _lock = threading.RLock()
-_stop = threading.Event()
+_stop = threading.Event()               # of the sign-in that waits now
+_renewing: dict[str, threading.Lock] = {}
 DONE = ("<!DOCTYPE html><meta charset=utf-8><title>Agent Hub</title><body style='font:17px system-ui;text-align:center;padding-top:18vh'>"
         "<h2>{}</h2><p>Bạn đóng thẻ này và quay lại Agent Hub được rồi.")
 
@@ -61,11 +63,18 @@ def signed_in(url: str) -> bool:
     return bool((_load().get(url) or {}).get("access_token"))
 
 
-def forget(url: str) -> None:
-    with _lock:
+def _change(act) -> None:
+    """Read, change and write what is kept; the bot, VS Code and the window share the file."""
+    from ..schedules import _FileLock
+    with _lock, _FileLock(_path().with_suffix(".lock")):
         logins = _load()
-        if logins.pop(url, None) is not None:
-            _save(logins)
+        act(logins)
+        _save(logins)
+
+
+def forget(url: str) -> None:
+    if url in _load():
+        _change(lambda logins: logins.pop(url, None))
 
 
 # ------------------------------------------------------------------ requests
@@ -77,10 +86,16 @@ def _safe(address: str) -> str:
     raise LoginError("Dịch vụ đưa ra địa chỉ đăng nhập không an toàn nên tôi dừng lại.")
 
 
+class _SafeWay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return super().redirect_request(req, fp, code, msg, headers, _safe(newurl))
+
+
 def _get(address: str) -> dict | None:
+    """A public description; nothing secret is sent, so it may have moved."""
     try:
         request = urllib.request.Request(_safe(address), headers={"Accept": "application/json", "User-Agent": AGENT})
-        with urllib.request.urlopen(request, timeout=20) as reply:
+        with urllib.request.build_opener(_SafeWay).open(request, timeout=20) as reply:
             found = json.loads(reply.read(1_000_000))
         return found if isinstance(found, dict) else None
     except (OSError, ValueError, LoginError):
@@ -90,8 +105,11 @@ def _get(address: str) -> dict | None:
 def _post(address: str, body: bytes, kind: str, **headers: str) -> dict:
     request = urllib.request.Request(_safe(address), body, {"Content-Type": kind, "Accept": "application/json", "User-Agent": AGENT, **headers})
     try:
-        with urllib.request.urlopen(request, timeout=30) as reply:
-            return json.loads(reply.read(1_000_000))
+        with open_strict(request, timeout=30) as reply:
+            found = json.loads(reply.read(1_000_000))
+        if not isinstance(found, dict):
+            raise ValueError("not an object")
+        return found
     except urllib.error.HTTPError as exc:
         try:
             found = json.loads(exc.read(20_000))
@@ -103,24 +121,39 @@ def _post(address: str, body: bytes, kind: str, **headers: str) -> dict:
         raise LoginError(f"Không nói chuyện được với dịch vụ: {type(exc).__name__}") from exc
 
 
+def _own_name(url: str, resource: dict, issuer: str) -> str:
+    """The name the server gives itself, which goes into the token. A server that names another service (or keeps quiet and sends
+    people to the sign-in of another one) would get a token that opens that service."""
+    named = str(resource.get("resource") or "")
+    if named:
+        path = urlsplit(named).path.rstrip("/")
+        if origin(named) == origin(url) and (urlsplit(url).path.rstrip("/") + "/").startswith(path + "/"):
+            return named
+    elif not resource or origin(issuer) == origin(url):
+        return url
+    raise LoginError("Server này đòi quyền đăng nhập của một dịch vụ khác nên tôi dừng lại. Kiểm tra lại địa chỉ kết nối.")
+
+
 def discover(url: str) -> dict:
     """Where to sign in for this server: endpoints, scopes, the resource name."""
     asked = ""
     request = urllib.request.Request(_safe(url), json.dumps(_init_request()).encode(), {
         "Content-Type": "application/json", "Accept": "application/json, text/event-stream", "User-Agent": AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=20):
+        with open_strict(request, timeout=20):
             pass
     except urllib.error.HTTPError as exc:
         asked = exc.headers.get("WWW-Authenticate") or ""
     except OSError as exc:
         raise LoginError(f"Không kết nối được tới {urlsplit(url).hostname}.") from exc
     parts = urlsplit(url)
-    origin = f"{parts.scheme}://{parts.netloc}"
+    home_of_url = f"{parts.scheme}://{parts.netloc}"
     named = re.search(r'resource_metadata="?([^",\s]+)', asked)
-    resource = ((_get(named.group(1)) if named else None) or _get(f"{origin}/.well-known/oauth-protected-resource{parts.path.rstrip('/')}")
-                or _get(f"{origin}/.well-known/oauth-protected-resource") or {})
-    issuer = str((resource.get("authorization_servers") or [origin])[0]).rstrip("/")
+    resource = ((_get(named.group(1)) if named else None) or _get(f"{home_of_url}/.well-known/oauth-protected-resource{parts.path.rstrip('/')}")
+                or _get(f"{home_of_url}/.well-known/oauth-protected-resource") or {})
+    places = resource.get("authorization_servers")
+    issuer = str(places[0] if isinstance(places, list) and places else home_of_url).rstrip("/")
+    name = _own_name(url, resource, issuer)
     at = urlsplit(issuer)
     home, path = f"{at.scheme}://{at.netloc}", at.path
     meta = (_get(f"{home}/.well-known/oauth-authorization-server{path}") or _get(f"{home}/.well-known/openid-configuration{path}")
@@ -133,13 +166,14 @@ def discover(url: str) -> dict:
         raise LoginError("Cách đăng nhập của dịch vụ này không đủ an toàn (thiếu PKCE) nên tôi dừng lại.")
     scope = re.search(r'\bscope="([^"]+)"', asked)
     return {"authorize": _safe(meta["authorization_endpoint"]), "token": _safe(meta["token_endpoint"]), "register": _safe(meta["registration_endpoint"]),
-            "methods": meta.get("token_endpoint_auth_methods_supported") or ["none"], "resource": resource.get("resource") or url,
+            "methods": meta.get("token_endpoint_auth_methods_supported") or ["none"], "resource": name,
             "scope": scope.group(1) if scope else " ".join(resource.get("scopes_supported") or [])}
 
 
 # ------------------------------------------------------------------ signing in
-class _Callback(HTTPServer):
+class _Callback(ThreadingHTTPServer):                 # browsers open spare connections that say nothing: they must not hold up the real one
     allow_reuse_address = False
+    daemon_threads, block_on_close = True, False
 
     def __init__(self, state: str):
         self.state, self.answer = state, None
@@ -149,6 +183,7 @@ class _Callback(HTTPServer):
 
 class _Page(BaseHTTPRequestHandler):
     server: _Callback
+    timeout = 10
 
     def log_message(self, *_args) -> None:              # the address holds the code
         pass
@@ -192,9 +227,18 @@ def _token(login: dict, **fields: str) -> dict:
 
 
 def connect(url: str, show=webbrowser.open, wait: float = WAIT) -> None:
-    """The whole way, until the tokens are kept. Raises LoginError with a text for the user."""
-    _stop.clear()
-    place = discover(url)
+    """The whole way, until the tokens are kept. Raises LoginError with a text for the user. A new sign-in ends one that waits."""
+    global _stop
+    _stop.set()
+    stop = _stop = threading.Event()
+
+    def go_on() -> None:
+        if stop.is_set():
+            raise LoginError("Đã huỷ đăng nhập.")
+    try:
+        place = discover(url)
+    finally:
+        go_on()
     state, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(48)
     callback = _Callback(state)
     try:
@@ -208,11 +252,12 @@ def connect(url: str, show=webbrowser.open, wait: float = WAIT) -> None:
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
         ask = {"response_type": "code", "client_id": client["client_id"], "redirect_uri": back, "code_challenge": challenge,
                "code_challenge_method": "S256", "state": state, "resource": place["resource"], **({"scope": place["scope"]} if place["scope"] else {})}
-        show(place["authorize"] + ("&" if "?" in place["authorize"] else "?") + urlencode(ask))
+        go_on()
+        if show(place["authorize"] + ("&" if "?" in place["authorize"] else "?") + urlencode(ask)) is False:
+            raise LoginError("Không mở được trình duyệt trên máy này để đăng nhập.")
         end = time.monotonic() + wait
         while callback.answer is None:
-            if _stop.is_set():
-                raise LoginError("Đã huỷ đăng nhập.")
+            go_on()
             if time.monotonic() > end:
                 raise LoginError("Hết thời gian chờ đăng nhập. Bấm Kết nối để thử lại.")
             callback.handle_request()
@@ -223,8 +268,8 @@ def connect(url: str, show=webbrowser.open, wait: float = WAIT) -> None:
     login = _token({"client_id": client["client_id"], "client_secret": client.get("client_secret") or "", "resource": place["resource"], "token": place["token"],
                     "method": client.get("token_endpoint_auth_method") or method},
                    grant_type="authorization_code", code=callback.answer["code"], redirect_uri=back, code_verifier=verifier)
-    with _lock:
-        _save({**_load(), url: login})
+    go_on()
+    _change(lambda logins: logins.update({url: login}))
 
 
 def headers(entry: dict, renew: bool = False) -> dict:
@@ -232,16 +277,30 @@ def headers(entry: dict, renew: bool = False) -> dict:
     own = dict(entry.get("headers") or {})
     if entry.get("auth") != "oauth":
         return own
-    with _lock:
-        login = _load().get(entry["url"])
-        if not login:
-            return own
-        old = login.get("until") and login["until"] - 60 < time.time()
-        if (old or renew) and login.get("refresh_token"):
-            try:
-                login = _token(login, grant_type="refresh_token", refresh_token=login["refresh_token"])
-                _save({**_load(), entry["url"]: login})
-            except LoginError:
-                if renew:
-                    return own
-        return {**own, "Authorization": f"Bearer {login['access_token']}"}
+    url = entry["url"]
+    login = _load().get(url)
+    if not login:
+        return own
+    old = login.get("until") and login["until"] - 60 < time.time()
+    if (old or renew) and login.get("refresh_token"):
+        with _lock:
+            one_at_a_time = _renewing.setdefault(url, threading.Lock())
+        with one_at_a_time:
+            login = _renewed(url, login) or ({} if renew else login)
+    return {**{k: v for k, v in own.items() if k.casefold() != "authorization"}, "Authorization": f"Bearer {login['access_token']}"} if login else own
+
+
+def _renewed(url: str, login: dict) -> dict | None:
+    """The login with a new token, None when the service gives none. A service may take a refresh token only once, so when
+    another thread or program was faster, its token is the one to use."""
+    def theirs() -> dict | None:
+        now = _load().get(url)
+        return now if now and now.get("access_token") != login["access_token"] else None
+    if found := theirs():
+        return found
+    try:
+        new = _token(login, grant_type="refresh_token", refresh_token=login["refresh_token"])
+    except LoginError:
+        return theirs()
+    _change(lambda logins: logins.update({url: new}) if url in logins else None)
+    return new

@@ -1,7 +1,7 @@
 """What the Cài đặt page of the chat window asks for: ``settings_api`` plus connections, plugins, skills, memory and backups.
 
-The page never gets a stored key back: values of ``env`` and ``headers`` go out as "••••1234", and a value that comes back like
-that means "as it was".
+The page never gets a stored key back: it goes out as "••••1234", and a value that comes back like that means "as it was"
+(``settings_api.shown_mcp`` and ``unmask``).
 """
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ from ... import automate, connectors, plugins, settings_api
 from ...memory.store import MemoryStore, data_dir
 from ...skills import SkillRegistry
 from ...tools import mcp_oauth
-from ...tools.mcp import load_mcp_servers, save_mcp_servers
+from ...tools.mcp import editing, load_mcp_servers
+from ...tools.mcp_http import open_strict
 
-HIDDEN = "•"
 # Asking for the list of models (or who the key belongs to) says whether a key works, and takes nothing of the free quota
 KEY_TESTS = {"GOOGLE_API_KEY": ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", "x-goog-api-key", ""),
              "GROQ_API_KEY": ("https://api.groq.com/openai/v1/models", "Authorization", "Bearer "),
@@ -29,59 +29,46 @@ KEY_PAGES = {"GOOGLE_API_KEY": "https://aistudio.google.com/apikey", "GROQ_API_K
 # ------------------------------------------------------------------ connections
 def _servers() -> dict:
     state = settings_api.mcp_state()
+    listed = connectors.catalog(state["servers"])
     for entry in state["servers"].values():
-        for part in ("env", "headers"):
-            if part in entry:
-                entry[part] = {k: settings_api._mask(v) if v else "" for k, v in entry[part].items()}
         entry["signed_in"] = entry.get("auth") == "oauth" and mcp_oauth.signed_in(entry["url"])
         entry["paused"] = bool(entry.get("plugin")) and not plugins.is_on(entry["plugin"])
-    return {**state, "connectors": connectors.catalog(state["servers"])}
+    return {**settings_api.shown_mcp(state), "connectors": listed}
 
 
 def _own() -> dict:
     return {k: v for k, v in load_mcp_servers().items() if v.get("source") != "env"}
 
 
-def _mine(name: str) -> dict:
-    servers = _own()
+def _mine(name: str, servers: dict) -> dict:
     if name not in servers:
         raise ValueError(f"Không sửa được kết nối «{name}».")
-    return servers
-
-
-def _unmask(entry: dict, old: dict) -> dict:
-    for part in ("env", "headers"):
-        for key, value in (entry.get(part) or {}).items():
-            if str(value).startswith(HIDDEN):
-                if key not in (old.get(part) or {}):
-                    raise ValueError(f"{key}: hãy nhập lại giá trị.")
-                entry[part][key] = old[part][key]
-    return entry
+    return servers[name]
 
 
 def _save_server(params: dict) -> dict:
     name, old_name = str(params.get("name") or "").strip(), str(params.get("old_name") or "")
     if name != old_name and name in load_mcp_servers():
         raise ValueError(f"Đã có kết nối tên «{name}».")
-    entry = _unmask(dict(params.get("entry") or {}), _own().get(old_name) or {})
+    entry = settings_api.unmask(params.get("entry") or {}, _own().get(old_name) or {})
     settings_api.save_mcp_server(name, entry, old_name)
     return {"mcp": _servers()}
 
 
 def _patch_server(params: dict) -> dict:
     name = str(params.get("name") or "")
-    servers = _mine(name)
-    if "enabled" in params:
-        servers[name]["enabled"] = bool(params["enabled"])
-    if "allowed_tools" in params:                         # only ever shorter: "always" is said when the agent asks
-        servers[name]["allowed_tools"] = [t for t in servers[name].get("allowed_tools") or [] if t in params["allowed_tools"]]
-    save_mcp_servers(servers)
+    with editing() as servers:
+        entry = _mine(name, servers)
+        if "enabled" in params:
+            entry["enabled"] = bool(params["enabled"])
+        if "allowed_tools" in params:                     # only ever shorter: "always" is said when the agent asks
+            entry["allowed_tools"] = [t for t in entry.get("allowed_tools") or [] if t in params["allowed_tools"]]
     return {"mcp": _servers()}
 
 
 def _delete_server(params: dict) -> dict:
     name = str(params.get("name") or "")
-    _mine(name)
+    _mine(name, _own())
     settings_api.delete_mcp_server(name)
     return {"mcp": _servers()}
 
@@ -184,7 +171,7 @@ def _models(params: dict | None = None) -> dict:
                        "agents": {k: v for k, v in chosen.items() if k != model_choice.ALL}}}
 
 
-def test_key(name: str, value: str = "", opener=urllib.request.urlopen) -> dict:
+def test_key(name: str, value: str = "", opener=open_strict) -> dict:
     """{ok, text}: does this key (typed, or the one that is kept) work?"""
     if name not in KEY_TESTS:
         raise ValueError("Không thử được khoá này.")
@@ -250,7 +237,7 @@ METHODS = {
     "mcpPatch": _patch_server,
     "mcpDelete": _delete_server,
     "mcpTest": lambda p: {"test": settings_api.test_mcp_server(str(p.get("name") or "")), "mcp": _servers()},
-    "mcpImport": lambda p: {"added": settings_api.import_mcp(str(p.get("source") or ""))["added"], "mcp": _servers()},
+    "mcpImport": lambda p: {**{k: v for k, v in settings_api.import_mcp(str(p.get("source") or "")).items() if k in {"added", "skipped"}}, "mcp": _servers()},
     "connect": _connect,
     "connectStop": lambda p: _stop_login(),
     "plugin": _plugin,

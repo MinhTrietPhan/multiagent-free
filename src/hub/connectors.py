@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 
 from .tools import mcp_oauth
-from .tools.mcp import load_mcp_servers, save_mcp_servers
+from .tools.mcp import editing, load_mcp_servers
 from .tools.mcp_client import remember_tools
 from .tools.mcp_probe import probe
 
@@ -50,16 +50,24 @@ def catalog(servers: dict) -> list[dict]:
     return [{**asdict(c), "server": by_url.get(c.url, "")} for c in CATALOG]
 
 
-def _keep(name: str, entry: dict) -> dict:
-    """Test the server and keep it when it answers."""
+def _keep(entry: dict, place) -> dict:
+    """Test the server and keep it when it answers. ``place(servers)``: the name it gets among the servers there are now."""
     result = probe(entry, 60)
     if result["ok"]:
-        servers = {k: v for k, v in load_mcp_servers().items() if v.get("source") != "env"}
-        entry = {**entry, "allowed_tools": (servers.get(name) or {}).get("allowed_tools") or []}
-        save_mcp_servers({**servers, name: entry})
+        with editing() as servers:
+            result["name"] = name = place(servers)
+            servers[name] = {**entry, "allowed_tools": (servers.get(name) or {}).get("allowed_tools") or []}
         remember_tools(name, load_mcp_servers()[name], result["full_tools"])
     result.pop("full_tools", None)
     return result
+
+
+def _name_for(service: Connector, servers: dict) -> str:
+    """The server that is this service already, else a name nobody has: the user may have a "github" of their own."""
+    if same := next((name for name, s in servers.items() if s.get("url") == service.url), ""):
+        return same
+    taken = {*servers, *load_mcp_servers()}
+    return next(name for name in (service.id, *(f"{service.id}-{n}" for n in range(2, 1000))) if name not in taken)
 
 
 def add(connector_id: str, key: str = "", login=mcp_oauth.connect) -> dict:
@@ -76,7 +84,7 @@ def add(connector_id: str, key: str = "", login=mcp_oauth.connect) -> dict:
     if service.auth == "login":
         entry["auth"] = "oauth"
         login(service.url)
-    result = _keep(service.id, entry)
+    result = _keep(entry, lambda servers: _name_for(service, servers))
     if not result["ok"] and service.auth == "login":
         mcp_oauth.forget(service.url)
     return result
@@ -87,6 +95,14 @@ def login(name: str, sign_in=mcp_oauth.connect) -> dict:
     entry = load_mcp_servers().get(name)
     if entry is None or not entry.get("url") or entry.get("source") == "env":
         raise ValueError("Chỉ đăng nhập được vào kết nối có địa chỉ web.")
-    sign_in(entry["url"])
+    url = entry["url"]
+    sign_in(url)
+
+    def place(servers: dict) -> str:
+        if (servers.get(name) or {}).get("url") != url:                  # deleted or changed while the user was signing in
+            if all(s.get("url") != url for s in servers.values()):
+                mcp_oauth.forget(url)
+            raise ValueError(f"Kết nối «{name}» vừa bị xoá hoặc đổi địa chỉ nên tôi không lưu.")
+        return name
     headers = {k: v for k, v in (entry.get("headers") or {}).items() if k.casefold() != "authorization"}
-    return _keep(name, {**entry, "headers": headers, "auth": "oauth", "enabled": True})
+    return _keep({**entry, "headers": headers, "auth": "oauth", "enabled": True}, place)

@@ -1,7 +1,7 @@
 """Dependency-free MCP client used by the agents: keeps one session per server alive and calls tools.
 
-* stdio servers are started once per hub process (first call) and stopped at exit or when their config
-  changes; HTTP servers keep their ``Mcp-Session-Id``.
+* stdio servers are started once per hub process (first call) and stopped at exit or when they are changed,
+  switched off or deleted (``stop_unused``); HTTP servers keep their ``Mcp-Session-Id`` until the server ends it.
 * The tool list of each server is cached in ``<HUB_DATA_DIR>/mcp-tools.json`` (keyed by a hash of the
   server's config), so building a prompt never has to start a server. "Kiểm tra kết nối" on the settings
   page and the first use of a server refresh it.
@@ -20,13 +20,14 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.error
-import urllib.request
 
-from .mcp_probe import AGENT, PROTOCOL, _kill
+from ..faults import swallowed
+from .mcp_http import BadAnswer, Refused, error_text, post, result, tidy_tools
+from .mcp_probe import PROTOCOL, _kill, child_env
 
 CALL_TIMEOUT = 60
 START_TIMEOUT = 30
+TRY_AGAIN = 300              # seconds a server that failed is left alone while prompts are built
 MAX_RESULT_CHARS = 6000
 
 
@@ -41,6 +42,10 @@ class McpError(RuntimeError):
     pass
 
 
+class _Ended(McpError):
+    """The server forgot this session, so it did nothing with the message."""
+
+
 class _Session:
     def __init__(self, name: str, entry: dict):
         self.name, self.entry, self.hash = name, entry, config_hash(entry)
@@ -50,6 +55,7 @@ class _Session:
         self.http_session: str | None = None
         self.next_id = 1
         self.started = False
+        self.over = False                    # switched off, deleted or changed: never started again
         self.errfile = None
 
     # ---------------------------------------------------------------- transport
@@ -61,7 +67,7 @@ class _Session:
         try:
             self.proc = subprocess.Popen([command, *(entry.get("args") or [])], stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=self.errfile,
-                                         env={**os.environ, **(entry.get("env") or {})}, **flags)
+                                         env=child_env(entry), **flags)
         except OSError as exc:
             raise McpError(f"không chạy được `{entry['command']}`: {exc}") from exc
         lines = self.lines
@@ -120,45 +126,35 @@ class _Session:
         if not notify:
             message["id"] = self.next_id
             self.next_id += 1
-        request = urllib.request.Request(self.entry["url"], data=json.dumps(message).encode("utf-8"), method="POST",
-                                         headers={"Content-Type": "application/json",
-                                                  "Accept": "application/json, text/event-stream", "User-Agent": AGENT,
-                                                  **({"Mcp-Session-Id": self.http_session} if self.http_session else {}),
-                                                  **login_headers(self.entry, renew=again)})
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                self.http_session = response.headers.get("Mcp-Session-Id") or self.http_session
-                kind = response.headers.get("Content-Type") or ""
-                text = response.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as exc:
+            reply, session = post(self.entry["url"], message, {**({"Mcp-Session-Id": self.http_session} if self.http_session else {}),
+                                                               **login_headers(self.entry, renew=again)}, timeout)
+        except Refused as exc:
             if exc.code == 401 and self.entry.get("auth") == "oauth":
                 if not again:                    # refused before anything was done: once more with a new token
                     return self._rpc_http(method, params, timeout, notify, again=True)
                 raise McpError(f"{self.name} cần đăng nhập lại: Cài đặt > Kết nối trong cửa sổ chat") from exc
-            raise McpError(f"HTTP {exc.code}: {exc.reason}") from exc
-        except OSError as exc:
+            if self.http_session and (exc.code == 404 or exc.code == 400 and "session" in exc.body.casefold()):
+                raise _Ended("server đã kết thúc phiên kết nối") from exc
+            raise McpError(str(exc)) from exc
+        except BadAnswer as exc:
+            raise McpError(str(exc)) from exc
+        except (OSError, ValueError) as exc:
             raise McpError(f"{type(exc).__name__}: {exc}") from exc
-        if notify:
-            return {}
-        if "text/event-stream" in kind:
-            for line in text.splitlines():
-                if line.startswith("data:"):
-                    data = json.loads(line[5:].strip() or "{}")
-                    if data.get("id") == message["id"]:
-                        return data
-            raise McpError("không thấy câu trả lời trong luồng SSE")
-        return json.loads(text)
+        self.http_session = session or self.http_session
+        return reply
 
     def rpc(self, method: str, params: dict | None = None, timeout: int = CALL_TIMEOUT, notify: bool = False) -> dict:
         send = self._rpc_http if self.entry.get("url") else self._rpc_stdio
         reply = send(method, params, timeout, notify)
         if "error" in reply:
-            error = reply["error"]
-            raise McpError(str(error.get("message") if isinstance(error, dict) else error))
-        return reply.get("result") or {}
+            raise McpError(error_text(reply))
+        return result(reply)
 
     # ---------------------------------------------------------------- lifecycle
     def ensure(self) -> None:
+        if self.over:
+            raise McpError(f"{self.name} đã được tắt hoặc sửa")
         if self.started and (self.entry.get("url") or (self.proc and self.proc.poll() is None)):
             return
         self.close()
@@ -173,24 +169,37 @@ class _Session:
             raise
         self.started = True
 
-    def list_tools(self) -> list[dict]:
+    def _in_session(self, act):
+        """Run ``act``; when the server ended the session meanwhile, once more in a new one."""
         with self.lock:
             self.ensure()
-            tools, cursor = [], None
-            for _ in range(10):
-                result = self.rpc("tools/list", {"cursor": cursor} if cursor else {})
-                tools.extend(result.get("tools") or [])
-                cursor = result.get("nextCursor")
-                if not cursor:
-                    break
-            return [{"name": t.get("name", ""), "description": " ".join(str(t.get("description") or "").split())[:300],
-                     "schema": t.get("inputSchema") or {}} for t in tools if t.get("name")]
+            try:
+                return act()
+            except _Ended:
+                self.close()
+                self.ensure()
+                return act()
+
+    def _all_tools(self) -> list[dict]:
+        tools, cursor = [], None
+        for _ in range(10):
+            page = self.rpc("tools/list", {"cursor": cursor} if cursor else {})
+            tools.extend(tidy_tools(page.get("tools")))
+            cursor = page.get("nextCursor")
+            if not cursor:
+                break
+        return tools
+
+    def list_tools(self) -> list[dict]:
+        return self._in_session(self._all_tools)
 
     def call(self, tool: str, arguments: dict) -> str:
-        with self.lock:
-            self.ensure()
-            result = self.rpc("tools/call", {"name": tool, "arguments": arguments or {}})
-        return render_result(result)
+        return render_result(self._in_session(lambda: self.rpc("tools/call", {"name": tool, "arguments": arguments or {}})))
+
+    def discard(self) -> None:
+        """Stop for good; a call that waits for an answer ends with an error."""
+        self.over = True
+        self.close()
 
     def close(self) -> None:
         if self.proc is not None:
@@ -213,12 +222,15 @@ class _Session:
 
 def render_result(result: dict) -> str:
     parts = []
-    for block in result.get("content") or []:
+    content = result.get("content")
+    for block in content if isinstance(content, list) else []:
+        if not isinstance(block, dict):
+            continue
         kind = block.get("type")
         if kind == "text":
             parts.append(str(block.get("text") or ""))
         elif kind == "resource":
-            resource = block.get("resource") or {}
+            resource = block["resource"] if isinstance(block.get("resource"), dict) else {}
             parts.append(str(resource.get("text") or f"[resource {resource.get('uri', '')}]"))
         else:
             parts.append(f"[{kind} — không hiển thị]")
@@ -233,6 +245,8 @@ def render_result(result: dict) -> str:
 # ---------------------------------------------------------------- manager
 _SESSIONS: dict[str, _Session] = {}
 _LOCK = threading.Lock()
+_CACHE_LOCK = threading.Lock()
+_FAILED: dict[str, tuple[str, float]] = {}          # server: (hash of its config, when to try it again)
 
 
 def _cache_path():
@@ -242,7 +256,8 @@ def _cache_path():
 
 def _read_cache() -> dict:
     try:
-        return json.loads(_cache_path().read_text(encoding="utf-8"))
+        found = json.loads(_cache_path().read_text(encoding="utf-8"))
+        return {k: v for k, v in found.items() if isinstance(v, dict)} if isinstance(found, dict) else {}
     except (OSError, ValueError):
         return {}
 
@@ -255,9 +270,11 @@ def _write_cache(cache: dict) -> None:
 
 
 def remember_tools(name: str, entry: dict, tools: list[dict]) -> None:
-    cache = _read_cache()
-    cache[name] = {"hash": config_hash(entry), "tools": tools, "at": int(time.time())}
-    _write_cache(cache)
+    with _CACHE_LOCK:
+        cache = _read_cache()
+        cache[name] = {"hash": config_hash(entry), "tools": tools, "at": int(time.time())}
+        _write_cache(cache)
+        _FAILED.pop(name, None)
 
 
 def _session(name: str, entry: dict) -> _Session:
@@ -265,7 +282,7 @@ def _session(name: str, entry: dict) -> _Session:
         session = _SESSIONS.get(name)
         if session is None or session.hash != config_hash(entry):
             if session is not None:
-                session.close()
+                session.discard()
             session = _SESSIONS[name] = _Session(name, entry)
         return session
 
@@ -276,18 +293,41 @@ def enabled_servers() -> dict[str, dict]:
     return {n: e for n, e in load_mcp_servers().items() if e.get("enabled", True) and (not e.get("plugin") or is_on(e["plugin"]))}
 
 
+def stop_unused() -> None:
+    """End the servers that were switched off, deleted or changed (also from another program) since they were started."""
+    if not _SESSIONS:
+        return
+    wanted = {name: config_hash(entry) for name, entry in enabled_servers().items()}
+    with _LOCK:
+        gone = [_SESSIONS.pop(name) for name, session in list(_SESSIONS.items()) if wanted.get(name) != session.hash]
+    for session in gone:
+        session.discard()
+
+
+def stop_plugin(plugin: str) -> None:
+    """End the servers that run from a plugin's folder, so that its files can be replaced."""
+    with _LOCK:
+        gone = [_SESSIONS.pop(name) for name, session in list(_SESSIONS.items()) if session.entry.get("plugin") == plugin]
+    for session in gone:
+        session.discard()
+
+
 def available_tools(refresh_missing: bool = True) -> dict[str, list[dict]]:
-    """{server: [tool...]} for enabled servers. Uses the cache; lists a server only when its cache is stale."""
+    """{server: [tool...]} for enabled servers. Uses the cache; lists a server only when its cache is stale.
+    A server that fails is left out, and not asked again for a while: every message of the chat comes here."""
+    stop_unused()
     cache = _read_cache()
     out: dict[str, list[dict]] = {}
     for name, entry in enabled_servers().items():
         cached = cache.get(name) or {}
         if cached.get("hash") == config_hash(entry):
             out[name] = cached.get("tools") or []
-        elif refresh_missing:
+        elif refresh_missing and not (_FAILED.get(name, ("", 0))[0] == config_hash(entry) and time.monotonic() < _FAILED[name][1]):
             try:
                 tools = _session(name, entry).list_tools()
-            except McpError:
+            except Exception:                    # whatever one server does, the others stay
+                swallowed()
+                _FAILED[name] = (config_hash(entry), time.monotonic() + TRY_AGAIN)
                 continue
             remember_tools(name, entry, tools)
             out[name] = tools
@@ -305,8 +345,9 @@ def call_tool(server: str, tool: str, arguments: dict) -> str:
 def close_all() -> None:
     with _LOCK:
         for session in _SESSIONS.values():
-            session.close()
+            session.discard()
         _SESSIONS.clear()
+    _FAILED.clear()
 
 
 atexit.register(close_all)

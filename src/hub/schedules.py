@@ -533,15 +533,15 @@ class _FileLock:
             try:
                 os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
                 return self
-            except FileExistsError:
+            except (FileExistsError, PermissionError):               # Windows refuses the name while the old file goes away
                 try:
                     if time.time() - self.path.stat().st_mtime > 30:
                         self.path.unlink()
                         continue
                 except OSError:
-                    continue
+                    pass
                 if time.monotonic() > deadline:
-                    raise TimeoutError(f"Lịch đang bị khoá: {self.path}") from None
+                    raise TimeoutError(f"Chương trình khác đang ghi, thử lại sau ({self.path.name})") from None
                 time.sleep(0.05)
 
     def __exit__(self, *_exc):

@@ -15,11 +15,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from .registry import ToolRegistry, ToolSpec
 
 _NAME = re.compile(r"^[A-Za-z0-9][\w.-]{0,63}$")
+_lock = threading.RLock()
 
 
 def mcp_config_path() -> Path:
@@ -65,18 +69,53 @@ def _clean(name: str, raw: dict) -> dict:
     return entry
 
 
+class Damaged(ValueError):
+    """mcp.json is there but cannot be understood."""
+
+
+def _file() -> dict:
+    """What mcp.json holds, {} when there is none yet. Raises Damaged, or OSError when it cannot be read now."""
+    try:
+        text = mcp_config_path().read_text(encoding="utf-8-sig")               # Notepad puts a mark in front
+        data = json.loads(text) if text.strip() else {}
+    except FileNotFoundError:
+        return {}
+    except ValueError as exc:
+        raise Damaged(str(exc)) from exc
+    if not isinstance(data, dict) or not isinstance(data.get("servers") or {}, dict):
+        raise Damaged("servers")
+    return data
+
+
+def _sorted_out(data: dict) -> tuple[dict[str, dict], dict[str, str]]:
+    """(servers that can be used, why each of the others cannot)."""
+    servers, wrong = {}, {}
+    for name, raw in (data.get("servers") or {}).items():
+        try:
+            servers[name] = _clean(name, raw)
+        except ValueError as exc:
+            wrong[name] = str(exc)
+    return servers, wrong
+
+
+def file_warning() -> str:
+    """What the settings page says about mcp.json when something in it is not used."""
+    try:
+        wrong = _sorted_out(_file())[1]
+    except Damaged:
+        return ("File mcp.json bị hỏng nên các kết nối cũ không hiện ra. Bạn sửa file đó thì chúng trở lại. "
+                "Nếu bạn lưu một kết nối ở đây trước, bản hỏng được cất riêng bên cạnh, không mất.")
+    except OSError:
+        return "Chưa đọc được file mcp.json (chương trình khác đang giữ nó?)."
+    return "Có mục trong mcp.json không dùng được: " + "; ".join(f"«{name}» ({why})" for name, why in wrong.items()) + "." if wrong else ""
+
+
 def load_mcp_servers() -> dict[str, dict]:
     """All configured servers (file first; env entries the file does not define are added)."""
-    servers: dict[str, dict] = {}
     try:
-        data = json.loads(mcp_config_path().read_text(encoding="utf-8"))
-        for name, raw in (data.get("servers") or {}).items():
-            try:
-                servers[name] = _clean(name, raw)
-            except ValueError:
-                continue
-    except (OSError, ValueError, AttributeError):
-        pass
+        servers = _sorted_out(_file())[0]
+    except (OSError, ValueError):
+        servers = {}
     raw_env = os.getenv("HUB_MCP_SERVERS", "").strip()
     if raw_env:
         try:
@@ -91,14 +130,46 @@ def load_mcp_servers() -> dict[str, dict]:
     return servers
 
 
-def save_mcp_servers(servers: dict[str, dict]) -> Path:
-    """Validate and write the file (entries that came from HUB_MCP_SERVERS are not copied into it)."""
+def _write(servers: dict[str, dict]) -> Path:
+    """Entries that came from HUB_MCP_SERVERS are not copied into the file; what is in it and cannot be used is not thrown away."""
     clean = {name: _clean(name, raw) for name, raw in servers.items() if (raw or {}).get("source") != "env"}
     path = mcp_config_path()
+    try:
+        data = _file()
+    except Damaged:
+        os.replace(path, path.with_name(f"mcp.hong-{time.strftime('%Y%m%d-%H%M%S')}.json"))
+        data = {}
+    except OSError as exc:
+        raise ValueError("Chưa đọc được file mcp.json nên tôi không ghi đè. Đóng chương trình đang mở nó rồi thử lại.") from exc
+    unusable = {name: data["servers"][name] for name in _sorted_out(data)[1] if name not in clean}
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"servers": clean}, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.write_text(json.dumps({**data, "servers": {**clean, **unusable}}, ensure_ascii=False, indent=2), encoding="utf-8")
+    if os.name != "nt":
+        tmp.chmod(0o600)
     os.replace(tmp, path)
     return path
+
+
+@contextmanager
+def editing():
+    """``with editing() as servers:`` change the servers of the file; written at the end, unless something is raised. One at a
+    time, also across programs (the bot, VS Code and the window share the file). Not to be nested."""
+    from ..schedules import _FileLock
+    from .mcp_client import stop_unused
+    with _lock, _FileLock(mcp_config_path().with_suffix(".lock")):
+        servers = {name: entry for name, entry in load_mcp_servers().items() if entry.get("source") != "env"}
+        yield servers
+        _write(servers)
+    stop_unused()
+
+
+def save_mcp_servers(servers: dict[str, dict]) -> Path:
+    """Replace all servers of the file with these (validated)."""
+    with editing() as kept:
+        wanted = dict(servers)
+        kept.clear()
+        kept.update(wanted)
+    return mcp_config_path()
 
 
 def has_mcp_servers() -> bool:
@@ -121,10 +192,6 @@ async def load_mcp_tools(registry: ToolRegistry):
 
 def allow_tool(server: str, tool: str) -> None:
     """Remember "always allow" for one tool of a server (asked once, then called without a question)."""
-    servers = {k: v for k, v in load_mcp_servers().items() if v.get("source") != "env"}
-    if server not in servers:
-        return
-    allowed = set(servers[server].get("allowed_tools") or [])
-    allowed.add(tool)
-    servers[server]["allowed_tools"] = sorted(allowed)
-    save_mcp_servers(servers)
+    with editing() as servers:
+        if server in servers:
+            servers[server]["allowed_tools"] = sorted({*(servers[server].get("allowed_tools") or []), tool})

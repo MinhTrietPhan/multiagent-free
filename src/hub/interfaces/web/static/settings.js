@@ -166,8 +166,10 @@ function keyRow(f) {
     result.textContent = got.text;
     result.className = `set-result ${got.ok ? "good" : "bad"}`;
   }));
+  const drop = f.set && f.in_file && button("Xoá", () => sure(acts, "Xoá khoá này?", "Xoá", async () => { await put1("saveEnv", { values: { [f.key]: null } }); delete S.env[f.key]; S.restart = true; said("Đã xoá khoá."); draw(); }), "quiet");
+  const acts = h("span", { class: "acts" }, drop);
   const get = !f.set && S.data.key_pages[f.key] && button("Lấy khoá", () => work(get, () => api("visit", { url: S.data.key_pages[f.key] })));
-  return row(f.label, f.help, h("div", { class: "set-with" }, box, get, f.set || S.env[f.key] ? test : null, result), true);
+  return row(f.label, f.help, h("div", { class: "set-with" }, box, get, f.set || S.env[f.key] ? test : null, drop ? acts : null, result), true);
 }
 const fieldsOf = (id) => S.data.env.filter((f) => (ELSEWHERE[f.key] ? ELSEWHERE[f.key] === id : (ENV_IN[id] || []).includes(f.section)));
 const envRows = (id, keep = () => true) => fieldsOf(id).filter(keep).map(fieldRow);
@@ -301,12 +303,13 @@ function connectPage() {
   const mcp = S.data.mcp, servers = Object.entries(mcp.servers), free = mcp.connectors.filter((c) => !c.server);
   const named = (name) => mcp.connectors.find((c) => c.server === name);
   return [
+    mcp.warning ? h("p", { class: "set-warn" }, mcp.warning) : null,
     note("Cho agent dùng dữ liệu và công cụ của dịch vụ khác, ngay trong lúc chat. Mỗi lần dùng, agent hỏi bạn trước."),
     group("Đang có", servers.length ? servers.map(([name, s]) => serverCard(name, s, named(name))) : empty("Chưa kết nối dịch vụ nào.")),
     free.length ? group("Thêm kết nối", h("div", { class: "set-grid" }, ...free.map(connectorCard))) : null,
     group("Kết nối khác", note("Gmail, Google Drive, Slack… chưa có ở trên vì họ chỉ cho ứng dụng đã được duyệt trước đăng nhập. Dịch vụ nào có MCP server và token thì thêm được ở đây."),
       h("div", { class: "acts" }, button("Tự thêm", (e) => e.currentTarget.parentNode.replaceWith(serverForm())),
-        ...mcp.imports.map((from) => button(`Lấy từ ${from}`, (e) => work(e.currentTarget, async () => { const got = await put1("mcpImport", { source: from }); said(got.added.length ? `Đã thêm ${got.added.join(", ")}, đang tắt.` : "Không có kết nối mới."); draw(); }))))),
+        ...mcp.imports.map((from) => button(`Lấy từ ${from}`, (e) => work(e.currentTarget, async () => { const got = await put1("mcpImport", { source: from }); said((got.added.length ? `Đã thêm ${got.added.join(", ")}, đang tắt.` : "Không có kết nối mới.") + (got.skipped.length ? ` Không dùng được: ${got.skipped.join(", ")}.` : "")); draw(); }))))),
   ];
 }
 
@@ -345,7 +348,7 @@ function connectorCard(c) {
     key.focus();
   };
   const go = button("Kết nối", start);
-  const connect = (node, key = "") => work(node || go, async () => { const got = await put1("connect", { id: c.id, key }); if (!got.test.ok) throw new Error(got.test.error); draw(c.id); said(`Đã kết nối ${c.name}. ${TESTED(got.test)}`); });
+  const connect = (node, key = "") => work(node || go, async () => { const got = await put1("connect", { id: c.id, key }); if (!got.test.ok) throw new Error(got.test.error); draw(got.test.name); said(`Đã kết nối ${c.name}. ${TESTED(got.test)}`); });
   go.setAttribute("aria-label", `Kết nối ${c.name}`);
   box.append(h("div", { class: "card-top" }, letter(c.name), h("div", { class: "grow" }, h("b", {}, c.name), h("small", {}, c.about)), go));
   return box;
@@ -354,16 +357,17 @@ function connectorCard(c) {
 /** The sign-in page opens in the user's own browser; this window waits for it. */
 async function signIn(box, what, label = "") {
   const mine = ++S.login, before = [...box.childNodes];
-  const stop = button("Thôi", () => api("settings.connectStop"));
+  const back = () => { box.classList.remove("full"); box.replaceChildren(...before); before.find((b) => b.focus)?.focus(); };
+  const stop = button("Thôi", () => { S.login++; S.waits = false; back(); said("Đã huỷ đăng nhập."); api("settings.connectStop").catch(() => {}); });
   box.classList.add("full");
   box.replaceChildren(h("div", { class: "card-top" }, h("span", { class: "spin" }), h("div", { class: "grow", role: "status" }, h("b", {}, "Đang chờ bạn đăng nhập trên trình duyệt"), h("small", {}, "Một thẻ mới đã mở. Đăng nhập và bấm cho phép ở đó, rồi quay lại đây.")), stop));
   stop.focus();
   let test;
   S.waits = true;
   try { test = (await put1("connect", what)).test; } catch (err) { test = { ok: false, error: err.message }; }
-  S.waits = false;
   if (mine !== S.login) return;
-  if (test.ok) { draw(what.id || what.name); said(`Đã kết nối ${label || what.name}. ${TESTED(test)}`); } else { box.classList.remove("full"); box.replaceChildren(...before); said(test.error, true); }
+  S.waits = false;
+  if (test.ok) { draw(test.name || what.name); said(`Đã kết nối ${label || what.name}. ${TESTED(test)}`); } else { back(); said(test.error, true); }
 }
 
 function serverForm(name = "", s = {}) {

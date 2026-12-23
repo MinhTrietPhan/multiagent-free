@@ -23,6 +23,8 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from .faults import swallowed
+
 MAX_DOWNLOAD = 60 * 2**20
 MAX_FILES, MAX_BYTES = 4000, 60 * 2**20            # of one plugin
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
@@ -72,8 +74,10 @@ def _switch(which: str, name: str, on: bool) -> None:
 
 
 def switch_plugin(name: str, on: bool) -> None:
+    from .tools.mcp_client import stop_unused
     _folder(name)
     _switch("off_plugins", name, on)
+    stop_unused()
 
 
 def switch_skill(name: str, on: bool) -> None:
@@ -226,13 +230,21 @@ def _unpack(data: bytes, into: Path) -> Path:
 
 def _keep(look: _Look) -> str:
     with _lock:
-        while len(_looks) >= 4:
+        while len(_looks) >= 6:
             old = _looks.pop(next(iter(_looks)))
             if old.keep and all(old.keep is not other.keep for other in _looks.values()):
                 old.keep.cleanup()
         token = secrets.token_hex(8)
         _looks[token] = look
     return token
+
+
+def _seen(token: str) -> _Look | None:
+    """What was looked at; using it again keeps it longer than the others."""
+    with _lock:
+        if token in _looks:
+            _looks[token] = _looks.pop(token)
+        return _looks.get(token)
 
 
 def _choices(folder: Path) -> list[dict]:
@@ -304,7 +316,7 @@ def _address(source: str, inside: str) -> str:
 
 def look_inside(token: str, inside: str) -> dict:
     """One plugin of a list that was looked at."""
-    parent = _looks.get(token)
+    parent = _seen(token)
     folder = _inside(parent.folder, inside) if parent else None
     if parent is None or folder is None or not folder.is_dir():
         raise PluginError("Danh sách này đã cũ, hãy xem lại link.")
@@ -342,10 +354,14 @@ def _place(value, folder: Path) -> str:
 
 
 def _add_servers(name: str, folder: Path) -> None:
-    from .tools.mcp import _clean, load_mcp_servers, save_mcp_servers
-    servers = {k: v for k, v in load_mcp_servers().items() if v.get("source") != "env"}
-    before = {k: v for k, v in servers.items() if v.get("plugin") == name}
-    servers = {k: v for k, v in servers.items() if k not in before}
+    from .tools.mcp import editing
+    with editing() as servers:
+        _put_servers(name, folder, servers)
+
+
+def _put_servers(name: str, folder: Path, servers: dict) -> None:
+    from .tools.mcp import _clean
+    before = {k: servers.pop(k) for k in [k for k, v in servers.items() if v.get("plugin") == name]}
     for label, raw in _servers(folder).items():
         key = re.sub(r"[^\w.-]+", "-", label).strip("-.")[:50] or name
         key = key if key not in servers else f"{name}-{key}"[:64]
@@ -362,12 +378,38 @@ def _add_servers(name: str, folder: Path) -> None:
             servers[key] = _clean(key, entry)
         except ValueError:
             continue                                      # not something this hub can connect to
-    save_mcp_servers(servers)
+
+
+def _set_aside(folder: Path) -> Path:
+    """Move an installed plugin out of the way in one step: all of it, or (a file is open) nothing."""
+    from .tools.mcp_client import stop_plugin
+    stop_plugin(folder.name)                              # its own server may be the one that holds the files
+    aside = plugins_dir() / f".old-{secrets.token_hex(4)}-{folder.name}"
+    try:
+        os.replace(folder, aside)
+    except OSError as exc:
+        raise PluginError(f"Plugin «{folder.name}» đang được dùng nên chưa thay đổi gì. Tắt nó đi, chờ vài giây rồi thử lại ({exc.strerror or exc}).") from exc
+    return aside
+
+
+def _sweep(removed: str = "") -> None:
+    """Clear what installing left behind. A plugin that could not go back to its place earlier goes back now."""
+    for left in plugins_dir().glob(".new-*"):
+        shutil.rmtree(left, ignore_errors=True)
+    for left in plugins_dir().glob(".old-*"):
+        name = left.name.split("-", 2)[-1]
+        if name == removed or (plugins_dir() / name).is_dir():
+            shutil.rmtree(left, ignore_errors=True)
+        else:
+            try:
+                os.replace(left, plugins_dir() / name)
+            except OSError:
+                swallowed()
 
 
 def install(token: str) -> str:
     """Copy what was looked at into the hub; returns its name. The same name again replaces it."""
-    found = _looks.get(token)
+    found = _seen(token)
     if found is None:
         raise PluginError("Bản xem trước này đã cũ, hãy xem lại link.")
     name = _describe(found.folder, found.name)["name"]
@@ -375,39 +417,55 @@ def install(token: str) -> str:
         raise PluginError("Thư mục này chứa chính dữ liệu của Agent Hub, hãy chọn đúng thư mục của plugin.")
     target, fresh = plugins_dir() / name, plugins_dir() / f".new-{token}"
     with _lock:
+        before, existed, aside, done = _state(), target.is_dir(), None, False
         try:
             _copy(found.folder, fresh)
-            if target.is_dir():
-                shutil.rmtree(target)
+            aside = _set_aside(target) if existed else None
             os.replace(fresh, target)
-        except OSError as exc:
-            raise PluginError(f"Không chép được plugin: {exc.strerror or exc}") from exc
+            _save({**before, "from": {**before["from"], name: found.source}, "off_plugins": [p for p in before["off_plugins"] if p != name]})
+            _add_servers(name, target)
+            done = True
+        except PluginError:
+            raise
+        except (OSError, ValueError) as exc:
+            raise PluginError(f"Không cài được plugin: {getattr(exc, 'strerror', None) or exc}") from exc
         finally:
-            shutil.rmtree(fresh, ignore_errors=True)
-        state = _state()
-        state["from"][name] = found.source
-        state["off_plugins"] = [p for p in state["off_plugins"] if p != name]
-        _save(state)
-        _add_servers(name, target)
+            if not done:
+                _put_back(target, aside, before, existed)
+            _sweep()
     return name
+
+
+def _put_back(target: Path, aside: Path | None, state: dict, existed: bool) -> None:
+    """An installation went wrong: the plugin that was there is there again."""
+    try:
+        if aside is not None:
+            shutil.rmtree(target, ignore_errors=True)
+            os.replace(aside, target)
+        elif not existed:
+            shutil.rmtree(target, ignore_errors=True)
+        _save(state)
+    except OSError:
+        swallowed()
 
 
 def remove(name: str) -> None:
     """The copy in the hub, its connections and their logins. The place it came from is not touched."""
     from .tools import mcp_oauth
-    from .tools.mcp import load_mcp_servers, save_mcp_servers
+    from .tools.mcp import editing
     folder = _folder(name)
     with _lock:
-        servers = {k: v for k, v in load_mcp_servers().items() if v.get("source") != "env"}
-        left = {k: v for k, v in servers.items() if v.get("plugin") != name}
-        if len(left) != len(servers):
-            save_mcp_servers(left)
-            for url in {v.get("url") for v in servers.values() if v.get("plugin") == name} - {v.get("url") for v in left.values()} - {None}:
-                mcp_oauth.forget(url)
+        aside = _set_aside(folder)
         try:
-            shutil.rmtree(folder)
-        except OSError as exc:
-            raise PluginError(f"Không xoá hết được plugin (có file đang mở?): {exc.strerror or exc}") from exc
+            with editing() as servers:
+                gone = [servers.pop(k).get("url") for k in [k for k, v in servers.items() if v.get("plugin") == name]]
+                left = {v.get("url") for v in servers.values()}
+        except (OSError, ValueError) as exc:
+            os.replace(aside, folder)
+            raise PluginError(f"Không gỡ được plugin: {exc}") from exc
+        for url in {*gone} - left - {None}:
+            mcp_oauth.forget(url)
+        _sweep(removed=name)
         state = _state()
         state["from"].pop(name, None)
         state["off_plugins"] = [p for p in state["off_plugins"] if p != name]
