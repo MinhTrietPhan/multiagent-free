@@ -12,7 +12,7 @@ import json
 import re
 import time
 
-from . import chrome, player, windows
+from . import chrome, intent, player, windows
 from .memory.store import data_dir
 from .schedules import fold
 
@@ -208,6 +208,8 @@ ON_SCREEN = re.compile(
 def action_of(text: str) -> str | None:
     """The window action a short sentence asks for, else None."""
     from .opener import _NOT_OURS
+    if intent.no_wish(text or ""):
+        return None                                          # "đừng full màn hình"
     folded = " ".join(fold(text or "").split()).strip(" .!,;:…?")
     if not folded or folded.startswith("/") or len(folded.split()) > 20 or _NOT_OURS.search(folded):
         return None

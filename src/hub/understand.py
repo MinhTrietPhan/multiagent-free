@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 
-from . import activity
+from . import activity, intent
 from .schedules import fold
 
 FRESH = 600                                     # seconds: how long "nữa đi" still means the last act
@@ -48,6 +48,10 @@ def volume(text: str, last: str = "") -> tuple[str, int] | None:
     """("set", percent) or ("up" | "down", steps); steps 0 = the usual amount. ``last``: the volume was just talked about
     ("up", "down", "set"), so "nữa đi" or "70 thôi" are about it too."""
     folded = _words(text)
+    if intent.refused(text or "") and not re.search(r"\b(?:to|nho) qua\b", folded):                  # "không tăng âm lượng"; "đừng to quá" is a wish
+        return None
+    if re.search(r"\btieng (?:anh(?! oi)|on)\b", folded):                    # "tăng tiếng anh", "giảm tiếng ồn"
+        return None
     if not folded or "?" in (text or "") or len(folded.split()) > 14 or not _only(folded, _FILLERS, _VOLUME_WORDS):
         return None
     if re.search(r"\b(?:tat|bat|mo) (?:lai )?(?:tieng|am thanh|am)(?: lai| len)?$|\b(?:gio|phut|giay)\b|\b(?:mot|phan) nua\b", folded):

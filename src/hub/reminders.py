@@ -15,7 +15,7 @@ import re
 import unicodedata
 from datetime import datetime, timedelta
 
-from . import activity, pc
+from . import activity, intent, pc
 from .memory.store import data_dir
 from .schedules import DAY_NAMES, Schedule, ScheduleStore, WhenError, describe, fold, next_run, parse_when
 
@@ -43,15 +43,17 @@ _UNITS = {"giay": 1, "s": 1, "second": 1, "seconds": 1, "phut": 60, "p": 60, "m"
           "ngay": 86400, "day": 86400, "days": 86400, "tuan": 604800, "week": 604800, "weeks": 604800}
 _REL = re.compile(
     r"\b(?:(?P<pre>sau|trong|in|after)\s+(?:khoang\s+)?)?"
-    r"(?P<num>\d+(?:[.,]\d+)?|" + "|".join(_NUMBERS) + r")\s*"
+    r"(?P<num>\d+(?:[.,]\d+)?|(?:" + "|".join(_NUMBERS) + r")(?![a-z]))\s*"
     r"(?P<unit>" + "|".join(sorted(_UNITS, key=len, reverse=True)) + r")(?![a-z])"
     r"(?:\s+(?P<half>ruoi)\b|\s*(?P<more>\d{1,2})(?:\s*(?:phut|p))?\b)?"
     r"(?:\s+(?P<post>nua|later)\b)?")
 
 
-def relative(folded: str, loose: bool = False) -> tuple[timedelta, int, int] | None:
+def relative(folded: str, loose: bool = False, raw: str = "") -> tuple[timedelta, int, int] | None:
     """(delay, start, end) of "30 phút nữa" / "sau 1 tiếng rưỡi"; ``loose``: a bare "45 phút" counts too."""
     for match in _REL.finditer(folded):
+        if match["pre"] in {"sau", "in", "trong"} and not match["post"] and _is_clock(folded, match, raw):
+            continue                                   # "sau 23h", "sau 5h chiều": from that moment on
         if not (match["pre"] or match["post"] or loose and match["unit"] not in {"h", "gio"}):
             continue                                   # "/timer 23h tắt máy" is a clock time, "/timer 45 phút" a delay
         number = _NUMBERS.get(match["num"])
@@ -66,6 +68,16 @@ def relative(folded: str, loose: bool = False) -> tuple[timedelta, int, int] | N
     return None
 
 
+def _is_clock(folded: str, match: re.Match, raw: str = "") -> bool:
+    if re.search(r"\b(?:tuan|thang|nam|hom|lan|bai|phan)\s+$", folded[:match.start()]):
+        return True                                    # "tuần sau 9h"
+    if match["unit"] not in {"h", "gio"}:
+        return False
+    return match["num"].isdigit() and int(match["num"]) >= 13 or bool(
+        re.match(r"\s*(?:sang|trua|chieu|dem|khuya|evening|am|pm)\b", folded[match.end():])
+        or re.match(r"\s*(?:tối|toi)\b", raw[match.end():].casefold()))             # not "tôi"
+
+
 _REPEAT = re.compile(r"\b(?:moi|hang|every|daily|weekly|each)\b")
 _EXPLICIT = re.compile(r"\b(?:sang|trua|chieu|toi|dem|khuya|am|pm|hom|nay|mai|kia|morning|evening|night|afternoon)\b"
                        r"|\b0\d|\d{1,2}/\d{1,2}|\d(?:am|pm)\b")
@@ -78,8 +90,16 @@ def _absolute_rule(phrase: str, now: datetime) -> dict:
     text = re.sub(r"\b(sang|trua|chieu|toi|dem) nay\b", r"\1 hom nay", text, flags=re.IGNORECASE)
     rule = parse_when(text, now)
     folded = fold(phrase)
-    if rule["kind"] in {"every", "cron"} or _REPEAT.search(folded) or rule.get("dom") and "thang" in folded:
+    if rule["kind"] == "once" and now.hour >= 5 and re.search(r"\b(?:dem|khuya) nay\b", folded) and all(h < 5 for h, _m in rule["times"]):
+        rule = {**rule, "date": (now.date() + timedelta(days=1)).isoformat()}      # "1h đêm nay": tonight, past midnight
+    if rule["kind"] in {"every", "cron"} or _REPEAT.search(folded) or rule.get("dom") and "thang" in folded or rule.get("step") \
+            or len(rule.get("days") or []) > 2:                       # "thứ 2 đến thứ 6"
         return rule
+    if len(rule["times"]) > 1:                                         # "lúc 18h và 21h", once: a reminder for each
+        each = sorted(filter(None, (next_run({**rule, "times": [t]}, now) for t in rule["times"])))
+        if not each:
+            raise WhenError("Thời điểm đó đã qua.")
+        return {"kind": "at", "at": each[0].isoformat(timespec="seconds"), "also": [a.isoformat(timespec="seconds") for a in each[1:]]}
     hour, _minute = rule["times"][0]
     vague = 1 <= hour <= 11 and not _EXPLICIT.search(folded)           # "lúc 3h": 3h sáng or 15h, whichever comes first
     choices = [rule]
@@ -93,14 +113,61 @@ def _absolute_rule(phrase: str, now: datetime) -> dict:
     return {"kind": "at", "at": (min(moments) if vague else moments[0]).isoformat(timespec="seconds")}
 
 
+_TENS = {"hai": 20, "ba": 30, "bon": 40, "nam": 50, "sau": 60, "bay": 70, "tam": 80, "chin": 90}
+_ONES = {"mot": 1, "hai": 2, "ba": 3, "bon": 4, "tu": 4, "nam": 5, "lam": 5, "sau": 6, "bay": 7, "tam": 8, "chin": 9}
+_SPELLED = {"một": 1, "hai": 2, "bốn": 4, "năm": 5, "sáu": 6, "bảy": 7, "bẩy": 7, "tám": 8, "chín": 9}
+
+
+def _in_digits(text: str) -> str:
+    """"hai mươi lăm phút" → "25 phút", "1/2 tiếng" → "nửa tiếng", "9 giờ kém 10" → "8h50": ways to say a time the rules
+    below do not know. "sau mười phút" stays "after ten minutes" (only "sáu mươi" is sixty)."""
+    words, out, i = text.split(" "), [], 0
+    while i < len(words):
+        folded = [fold(w) for w in words[i:i + 4]] + ["", "", "", ""]
+        used = value = 0
+        if folded[0] in _TENS and words[i].casefold() != "sau" and folded[1] in {"muoi", "chuc"} and words[i + 1].casefold() != "mười":
+            used, value = 2, _TENS[folded[0]]
+        elif folded[0] == "muoi":
+            used, value = 1, 10
+        if used and folded[used] in _ONES and folded[used + 1] in _UNITS:
+            used, value = used + 1, value + _ONES[folded[used]]
+        if not used and folded[1] in {"gio", "giờ"} and words[i].casefold() in _SPELLED:
+            used, value = 1, _SPELLED[words[i].casefold()]
+        if used and folded[used] in {"giay", "phut", "tieng", "gio", "ngay", "tuan"}:
+            out.append(str(value))
+            i += used
+        else:
+            out.append(words[i])
+            i += 1
+    text = " ".join(out)
+    text = re.sub(r"\b(?:ngày|ngay|mỗi ngày|moi ngay) (?:một|mot|1) (?:lần|lan)\b", "mỗi ngày", text, flags=re.IGNORECASE)
+    text = re.sub(r"\b1/2 (?=(?:tiếng|tieng|giờ|gio)\b)", "nửa ", text, flags=re.IGNORECASE)
+    text = re.sub(r"(?<=\d)['’](?= )", " phút", text)
+    text = re.sub(r"\b(?:nửa đêm|nua dem)\b", "0h", text, flags=re.IGNORECASE)
+    return re.sub(r"\b(\d{1,2}) ?(?:h|giờ|gio) ?(?:kém|kem) (\d{1,2})(?: phút| phut)?\b",
+                  lambda m: f"{(int(m[1]) - 1) or 12}h{60 - int(m[2]):02d}" if 0 < int(m[1]) < 24 and 0 < int(m[2]) < 60 else m[0], text, flags=re.IGNORECASE)
+
+
+# Words of time right beside the phrase that was read, which it did not cover: "ngày 31 | tháng 2", "mỗi | 2 tuần"
+_MORE_AFTER = re.compile(r"^(?:(?:ngay )?mai\b|(?:hom )?nay\b|thang (?:\d|sau|toi\b)|tuan (?:sau|toi|nay)\b|nam (?:sau|toi|\d{4})\b|\d+ (?:ngay|tuan|thang|nam)\b|kem \d|(?:va|,|hoac) (?:luc )?\d{1,2} ?(?:h|gio)\b)")
+_MORE_BEFORE = re.compile(r"^(?:(?:vao|luc|den|toi|cu|moi) )*(?:(?:ngay )?\d{1,2} thang \d+|thang (?:\d+|sau|toi)|tuan (?:sau|toi)|nam (?:sau|toi|\d{4})|nam|ngay \d+|\d+ (?:tuan|thang|nam))$|(?:^|\s)\d{1,2} ?(?:h|gio)\d{0,2}$|^(?:moi|cu) \d+$|\b(?:hom|sang|trua|chieu|toi|dem) nay$")
+_MORE_ANYWHERE = re.compile(r"\btruoc (?:do )?\d+ ?(?:phut|p|tieng|gio|ngay)\b|\b(?:va|roi) (?:luc )?\d{1,2} ?(?:h|gio)\b")
+
+
+def _covered(left: str, right: str) -> bool:
+    """Did the phrase that was read hold everything said about the time? A half-read time sets the wrong moment."""
+    left, right = (" ".join(fold(side).split()).strip(" ,.;:") for side in (left, right))
+    return not (_MORE_AFTER.search(right) or _MORE_BEFORE.search(left) or _MORE_ANYWHERE.search(f"{left} {right}"))
+
+
 def find_time(text: str, now: datetime | None = None, loose: bool = False) -> tuple[dict, str] | None:
     """(rule, the sentence without its time phrase), or None when no time is named."""
     now = now or datetime.now()
-    text = unicodedata.normalize("NFC", " ".join((text or "").split()))
+    text = _in_digits(unicodedata.normalize("NFC", " ".join((text or "").split())))
     folded = fold(text)
     if len(folded) != len(text):                       # exotic characters: give up on keeping the accents aligned
         text = folded
-    found = relative(folded, loose)
+    found = relative(folded, loose, text)
     if found:
         delay, start, end = found
         at = (now + delay).replace(microsecond=0)
@@ -126,25 +193,30 @@ def find_time(text: str, now: datetime | None = None, loose: bool = False) -> tu
         if not _DAY_START.match(fold(" ".join(words[left:]))):
             continue
         for right in range(min(len(words), left + 8), left, -1):
-            if left < end and right > start:
+            if left < end and right > start or fold(" ".join(words[left:right])) in {"tuan", "ngay", "moi", "hang", "cach", "thang"}:
                 continue
             try:
                 both = _absolute_rule(" ".join(words[left:right]) + " " + clock, now)
             except (WhenError, ValueError, KeyError, IndexError):
                 continue
+            if not _covered(" ".join(words[:min(start, left)]), " ".join(words[max(end, right):])) \
+                    or not _covered("", " ".join(words[min(end, right):max(start, left)])):
+                return None
             rest = [w for i, w in enumerate(words) if not (start <= i < end or left <= i < right)]
             head = sum(1 for i in range(start) if not left <= i < right)
             return both, _join(" ".join(rest[:head]), " ".join(rest[head:]))
+    if not _covered(" ".join(words[:start]), " ".join(words[end:])):
+        return None
     return rule, _join(" ".join(words[:start]), " ".join(words[end:]))
 
 
-_DAY_START = re.compile(r"(?:thu [2-7hbtns]|chu nhat|cn\b|t[2-7]\b|ngay |moi |hang |mai\b|hom |cuoi tuan|sang |trua |chieu |"
+_DAY_START = re.compile(r"(?:thu [2-7hbtns]|chu nhat|cn\b|t[2-7]\b|ngay |tuan (?:sau|toi)\b|cach ngay|mot\b|\d{1,2} thang \d|thang \d+ ngay |moi |hang |mai\b|hom |cuoi tuan|sang |trua |chieu |"
                         r"toi (?:nay|mai|thu)|dem |\d{1,2}/\d{1,2}|every |tomorrow|monday|tuesday|wednesday|thursday|"
                         r"friday|saturday|sunday)")
 
 
 def _join(left: str, right: str) -> str:
-    left = re.sub(r"(?:^|\s)(?:lúc|vào|vao|luc|at|khi|hẹn|hen|là|tới|đến)\s*$", "", left.strip(" ,.;:|-"), flags=re.IGNORECASE)
+    left = re.sub(r"(?:^|\s)(?:lúc|vào|vao|luc|at|khi|hẹn|hen|là|tới|đến|sau|khoảng|khoang|tầm|tam)\s*$", "", left.strip(" ,.;:|-"), flags=re.IGNORECASE)
     return " ".join(f"{left} {right.strip(' ,.;:|-')}".split())
 
 
@@ -182,6 +254,23 @@ def _openable(text: str) -> bool:
 _SHOW = re.compile(r"\bchiếu\b|\bchieu(?= (?:len|ra|phim|video|youtube)\b)", re.IGNORECASE)        # "chiếu phim" is not "buổi chiều"
 
 
+_NOT_FOR_ME = re.compile(r"\b(?:dung|khong|ko|khong can|khoi|khoi can|chang|chua|quen|quen khong|tung|vua|da|hay|cu|lai)(?: phai| co| duoc)?$")
+_PAST = re.compile(r"\b(?:hom qua|hom truoc|hom kia|hoi nay|luc nay|ban nay|vua (?:nay|roi)|tuan truoc|thang truoc|sang nay da|ngay xua)\b|^(?:sao|tai sao|vi sao|ai|neu)\b")
+_SOMEONE = re.compile(r"^(?:(?:me|bo|ba|ma|vo|chong|sep|co|thay|ong|co giao|thay giao|giao vien|bac si|no|ho|nguoi ta|khach|lop truong|bai hat|cau hat|phim|google|dien thoai|"
+                      r"(?:anh|chi|ban|em|ong|ba|co) (?:ay|do|ta|kia)|ban (?:toi|minh)|dong nghiep)(?: (?:toi|minh|em|anh|chi|cu|hay|lai|co|bao|noi|vua|da|moi|se|dang|trai|gai))*)$")
+
+
+def _reported(left: str, whole: str, now: datetime) -> bool:
+    """"mẹ nhắc tôi 8h phải về nhà", "sao 8h không nhắc tôi", "bạn quên nhắc tôi": about a reminder, not a wish for one."""
+    if intent.asks_or_tells(whole) or re.search(r"(?:^|\s)(?:đừng|chớ)\s", left.casefold() + " "):
+        return True
+    folded = " ".join(fold(left).split()).strip(" ,.")
+    if _PAST.search(folded) or _NOT_FOR_ME.search(folded):
+        return True
+    found = find_time(left, now) if folded else None
+    return bool(_SOMEONE.match(" ".join(fold(found[1]).split()) if found else folded))
+
+
 def parse(text: str, now: datetime | None = None, mode: str = "") -> tuple[str, dict, str] | None:
     """("remind", rule, text) · ("do", rule, action) · ("open", rule, sentence), or None when the sentence is neither.
     ``mode``: "remind" / "timer" when the user typed the command, so the trigger words are not needed."""
@@ -193,6 +282,8 @@ def parse(text: str, now: datetime | None = None, mode: str = "") -> tuple[str, 
         raw = _SHOW.sub("phát", raw)
     if trigger and mode != "timer":
         left, right = raw[:trigger.start()], raw[trigger.end():]
+        if not mode and _reported(left + (" bạn" if fold(trigger.group(0)).startswith("ban ") else ""), raw, now or datetime.now()):
+            return None
         found = find_time(f"{left} {right}", now)
         if found is None and mode:
             found = find_time(f"{left} {right}", now, loose=True)
@@ -255,6 +346,9 @@ def create(parsed: tuple[str, dict, str], ctx, now: datetime | None = None, wher
     from .background import nobody_listening
     from .quick import Reply
     kind, rule, value = parsed
+    if rule.get("also"):                                                  # "lúc 18h và 21h", once
+        each = [create((kind, {"kind": "at", "at": at}, value), ctx, now, where) for at in (rule["at"], *rule["also"])]
+        return Reply("\n".join(each), buttons=[row for one in each for row in getattr(one, "buttons", [])])
     if kind != "remind" and not pc.enabled():
         return "Điều khiển máy đang tắt (HUB_PC=0 trong .env)."
     command = f"{kind}|{value}"
@@ -341,8 +435,15 @@ def _about_music(text: str) -> bool:
         and bool(re.search(r"\bnhac\b(?! (?:toi|minh|nho|viec|nua))", text, re.IGNORECASE))
 
 
+def _same_hour(rule: dict, said_rule: dict) -> bool:
+    """The time in "huỷ nhắc lúc 8h": the clock only, and 8h is also 20h unless the words say which."""
+    clocks = lambda r: {(datetime.fromisoformat(r["at"]).hour, datetime.fromisoformat(r["at"]).minute)} if r.get("at") else {tuple(t) for t in r.get("times") or []}  # noqa: E731
+    return bool(clocks(rule) & clocks(said_rule))
+
+
 def _cancel(text: str, folded: str, ctx, where=None) -> str | None:
     """"à thôi khỏi tắt máy nữa", "khỏi nhắc nữa", "bỏ nhắc uống thuốc đi": something that waits is called off."""
+    from .quick import Reply
     found = _CANCEL.match(folded)
     if not found or _about_music(text):
         return None
@@ -362,11 +463,16 @@ def _cancel(text: str, folded: str, ctx, where=None) -> str | None:
         if not reminds and not re.match(r"(?:hen|timer)", what):
             return None                                                   # "bỏ cái nút đó đi" is about something else
         mine = [i for i in items if i.command.startswith("remind|") == reminds]
-        words = set(fold(rest).split())
-        if words:
-            mine = [i for i in mine if words <= set(fold(i.command).replace("|", " ").split())]
-            if not mine:
-                return None
+        timed = find_time(rest)                                           # "huỷ nhắc uống thuốc lúc 8h tối"
+        words = set(fold(timed[1] if timed else rest).split())
+        if words or timed:
+            waiting = mine
+            mine = [i for i in mine if words <= set(fold(i.command).replace("|", " ").split()) and (not timed or _same_hour(i.rule, timed[0]))]
+            if not mine:                                                  # never read on: the sentence would set a new one
+                if not reminds or not (timed or len(words) <= 6):
+                    return None
+                about = Reply(f"Không thấy lời nhắc nào khớp «{rest}».", ok=False)
+                return Reply(f"{about}\n\n{listing(where)}", buttons=getattr(listing(where), "buttons", []), ok=False) if waiting else about
         elif len(mine) > 1 and activity.kind_of(ctx) == "timer":
             mine = mine[-1:]                                              # said right after setting it
     if not mine:                                                          # in a project "bỏ hẹn giờ đi" is about its code
@@ -478,6 +584,8 @@ def natural(text: str, ctx, now: datetime | None = None) -> str | None:
             return done
         if _LIST.fullmatch(folded.strip("?")) and not _about_music(text):
             return listing(now=now)
+    if intent.asks_or_tells(text):                                          # "30 phút nữa tắt video thì sao", "tắt máy à"
+        return None
     if done := _now_and_later(text, ctx, now):
         return done
     if both := _several(text, now) if "?" not in (text or "") and len(folded) <= 120 else []:
@@ -486,11 +594,23 @@ def natural(text: str, ctx, now: datetime | None = None) -> str | None:
     if re.fullmatch(r"(?:huy|thoi|dung|khong)(?: viec| lenh)? (?:tat may|shutdown)(?: tinh)?(?: nua)?", folded):
         return pc.cancel_shutdown()
     action = action_of(_NOW.sub("", folded).strip())
-    if action in {"lock", "sleep", "shutdown"}:
+    if action in {"lock", "sleep", "shutdown"} and not intent.asks_or_tells(text):
         done = pc.do(action)
         return Reply(done, buttons=[[("Huỷ tắt máy", "/remind huytatmay")]]) if action == "shutdown" else done
     parsed = parse(text, now)
-    return create(parsed, ctx, now) if parsed else None
+    return create(parsed, ctx, now) if parsed else _gone(text, now or datetime.now())
+
+
+def _gone(text: str, now: datetime) -> str | None:
+    """"nhắc tôi 9h sáng nay …" said in the afternoon: that moment is over, and tomorrow was not asked for."""
+    if not re.search(r"\b(?:hom|sang|trua|chieu|toi|dem) nay\b", fold(text or "")):
+        return None
+    meant = parse(text, now.replace(hour=0, minute=0, second=0, microsecond=0))
+    at = datetime.fromisoformat(meant[1]["at"]) if meant and meant[1].get("at") else None
+    if at is None or not at <= now:
+        return None
+    from .quick import Reply
+    return Reply(f"{at:%H:%M} hôm nay đã qua rồi nên tôi chưa đặt gì. Bạn muốn lúc nào? Vd: «{at:%H:%M} ngày mai».", ok=False)
 
 
 # --------------------------------------------------------------------------- when the time comes (hub.background)

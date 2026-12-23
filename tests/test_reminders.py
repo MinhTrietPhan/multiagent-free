@@ -5,6 +5,8 @@ from datetime import datetime, timedelta
 import pytest
 
 from hub import background, pc, quick, reminders, schedules
+from hub.quick import Context
+from hub.schedules import describe, next_run
 
 NOW = datetime(2026, 12, 15, 10, 0, 30)               # a Tuesday
 
@@ -191,3 +193,105 @@ def test_pause_uses_the_real_player_state(monkeypatch):
         returncode, stdout, stderr = 0, b"", b""
     assert "60 giây" in pc.shutdown(run=lambda argv, **_k: calls.append(argv) or Done())
     assert calls == [["shutdown", "/s", "/t", "60"]]
+
+
+# --------------------------------------------------------------------------- sentences that used to be misread
+WED = datetime(2026, 12, 23, 15, 30)
+
+
+@pytest.mark.parametrize("text, when, what", [
+    ("nhắc tôi gọi khách sau 5h chiều", "2026-12-23T17:00", "gọi khách"), ("nhắc tôi gọi mẹ sau 9h tối", "2026-12-23T21:00", "gọi mẹ"),
+    ("nhắc tôi trong 2 giờ chiều mai họp", "2026-12-24T14:00", "họp"),
+    ("nhắc tôi sau 2 tiếng tắt bếp", "2026-12-23T17:30", "tắt bếp"), ("nhắc tôi sau 1h30 tắt bếp", "2026-12-23T17:00", "tắt bếp"),
+    ("nhắc tôi thứ 2 tuần sau 9h họp", "2026-12-28T09:00", "họp"), ("thứ 2 tuần sau 9h họp nhắc tôi", "2026-12-28T09:00", "họp"),
+    ("nhắc tôi 9h thứ sáu tuần sau họp", "2027-01-01T09:00", "họp"), ("tuần sau thứ 2 9h nhắc tôi họp", "2026-12-28T09:00", "họp"),
+    ("thứ hai tuần sau 9 giờ sáng nhắc tôi họp", "2026-12-28T09:00", "họp"), ("nhac toi thu 2 tuan sau 9h hop", "2026-12-28T09:00", "hop"),
+    ("nhắc tôi thứ 5 tuần tới lúc 14h họp", "2026-12-31T14:00", "họp"), ("nhắc tôi tuần sau 9h gọi mẹ", "2026-12-30T09:00", "gọi mẹ"),
+    ("nhắc tôi thứ 7 này 9h họp", "2026-12-26T09:00", "họp"), ("nhắc tôi họp nhóm thứ 2 tuần sau lúc 9h", "2026-12-28T09:00", "họp nhóm"),
+    ("nhắc tôi ngày 5 tháng 3 lúc 9h nộp thuế", "2027-03-05T09:00", "nộp thuế"), ("nhắc tôi 9h sáng ngày 25 tháng 12 đi chợ", "2026-12-25T09:00", "đi chợ"),
+    ("nhắc tôi 20 tháng 1 lúc 9h đi chợ", "2027-01-20T09:00", "đi chợ"), ("nhắc tôi ngày 5 tháng sau 9h đóng tiền", "2027-01-05T09:00", "đóng tiền"),
+    ("nhắc tôi ngày 5 tháng 3 năm 2028 9h khám", "2028-03-05T09:00", "khám"), ("nhắc tôi 24/12/26 9h gọi mẹ", "2026-12-24T09:00", "gọi mẹ"),
+    ("nhắc tôi ngày mốt 9h họp", "2026-12-25T09:00", "họp"), ("mốt 9h nhắc tôi họp", "2026-12-25T09:00", "họp"),
+    ("hai mươi phút nữa nhắc tôi tắt bếp", "2026-12-23T15:50", "tắt bếp"), ("nhắc tôi mười lăm phút nữa tắt bếp", "2026-12-23T15:45", "tắt bếp"),
+    ("nhắc tôi sáu mươi phút nữa tắt bếp", "2026-12-23T16:30", "tắt bếp"), ("nhắc tôi sau mười phút tắt bếp", "2026-12-23T15:40", "tắt bếp"),
+    ("nhac toi hai muoi lam phut nua tat bep", "2026-12-23T15:55", "tat bep"), ("nhắc tôi tám giờ tối gọi mẹ", "2026-12-23T20:00", "gọi mẹ"),
+    ("1/2 tiếng nữa nhắc tôi tắt bếp", "2026-12-23T16:00", "tắt bếp"), ("nhắc tôi 5' nữa tắt bếp", "2026-12-23T15:35", "tắt bếp"),
+    ("nhắc tôi 9 giờ kém 10 tối nay họp", "2026-12-23T20:50", "họp"), ("nhắc tôi nửa đêm uống thuốc", "2026-12-24T00:00", "uống thuốc"),
+    ("nhắc tôi chiều nay gọi mẹ", "2026-12-23T17:00", "gọi mẹ"),
+    ("nhắc tôi 12h đêm nay đi ngủ", "2026-12-24T00:00", "đi ngủ"), ("nhắc tôi 1h đêm nay xem bóng đá", "2026-12-24T01:00", "xem bóng đá"),
+    ("nhắc tôi 11h đêm nay đi ngủ", "2026-12-23T23:00", "đi ngủ"),
+    ("nhắc tôi gọi anh 30 phút nữa", "2026-12-23T16:00", "gọi anh"), ("nhắc tôi gọi anh Ba mười phút nữa", "2026-12-23T15:40", "gọi anh Ba"),
+    ("nhắc tôi 9h mai gửi báo cáo tháng 3", "2026-12-24T09:00", "gửi báo cáo tháng 3"),
+    ("nhắc tôi gửi báo cáo tháng 3 lúc 9h sáng mai", "2026-12-24T09:00", "gửi báo cáo tháng 3"),
+    ("nhắc tôi 9h mai họp kế hoạch tuần sau", "2026-12-24T09:00", "họp kế hoạch tuần sau"),
+    ("5h chiều đón con nhắc tôi", "2026-12-23T17:00", "đón con"), ("8h tối gọi mẹ nhắc tôi", "2026-12-23T20:00", "gọi mẹ"),
+])
+def test_the_time_that_was_said(text, when, what):
+    kind, rule, value = reminders.parse(text, WED)
+    assert (kind, rule["at"][:16], value) == ("remind", when, what)
+
+
+@pytest.mark.parametrize("text, said", [
+    ("nhắc tôi ngày một lần 8h uống thuốc", "mỗi ngày lúc 08:00"),
+    ("mỗi 2 ngày nhắc tôi 8h tưới cây", "mỗi 2 ngày lúc 08:00"), ("nhắc tôi cách ngày uống thuốc lúc 8h", "mỗi 2 ngày lúc 08:00"),
+    ("8h sáng và 8h tối mỗi ngày nhắc tôi uống thuốc", "mỗi ngày lúc 08:00, 20:00"),
+    ("mỗi ngày sáng 8h tối 9h nhắc tôi uống thuốc", "mỗi ngày lúc 08:00, 21:00"),
+    ("nhắc tôi uống thuốc lúc 8h, 10h sáng và 2h chiều mỗi ngày", "mỗi ngày lúc 08:00, 10:00, 14:00"),
+    ("nhắc tôi thứ 2 đến thứ 6 7h dậy", "ngày thường (thứ 2–6) lúc 07:00"),
+])
+def test_what_repeats(text, said):
+    _kind, rule, _what = reminders.parse(text, WED)
+    assert describe(rule) == said
+
+
+def test_every_other_day_keeps_its_rhythm_over_the_end_of_a_month():
+    rule = reminders.parse("mỗi 2 ngày nhắc tôi 8h tưới cây", datetime(2026, 12, 28, 15, 30))[1]
+    at, days = datetime(2026, 12, 28, 15, 30), []
+    for _ in range(4):
+        at = next_run(rule, at)
+        days.append(f"{at:%d/%m %H}")
+    assert days == ["29/12 08", "31/12 08", "02/01 08", "04/01 08"]
+
+
+@pytest.mark.parametrize("text", [
+    "hôm qua mẹ nhắc tôi 8h đi học", "mẹ nhắc tôi 8h phải về nhà", "sếp nhắc tôi nộp báo cáo trước 17h", "cô giáo nhắc con mang sách lúc 7h",
+    "sao 8h không nhắc tôi", "bạn quên nhắc tôi lúc 8h rồi", "8h đừng nhắc tôi nữa", "bài hát nhắc anh nhớ em lúc 8h tối",
+    "bạn nhắc tôi lúc 8h chưa", "hôm qua bạn nhắc tôi lúc 8h", "vợ tôi nhắc tôi 5h đón con",
+    # a time the rules cannot read whole: the model asks or works it out, nothing is set for the wrong moment
+    "nhắc tôi ngày 31 tháng 2 9h đi khám", "mỗi 2 tuần 9h nhắc tôi họp", "nhắc tôi năm sau 9h", "nhắc tôi 9h tối nay và 7h sáng mai uống thuốc",
+    "nhắc tôi 4h chiều gọi mẹ và 5h đón con", "nhắc tôi trước 30 phút khi họp lúc 15h",
+])
+def test_no_reminder_is_made(text):
+    assert reminders.parse(text, WED) is None
+
+
+def test_stop_after_a_clock_time():
+    for text, at in (("tắt máy sau 23h", "2026-12-23T23:00"), ("tắt máy sau 11h đêm", "2026-12-23T23:00"), ("tắt máy sau 2h nữa", "2026-12-23T17:30")):
+        kind, rule, what = reminders.parse(text, WED)
+        assert (kind, rule["at"][:16], what) == ("do", at, "shutdown")
+
+
+@pytest.mark.parametrize("text", ["nhắc tôi 9h sáng nay họp", "nhắc tôi trong 2 giờ chiều nay họp", "nhắc tôi hôm nay 14h họp"])
+def test_a_moment_of_today_that_is_over_is_not_moved_to_tomorrow(text):
+    said = reminders.natural(text, Context("telegram", 5, 5), WED)
+    assert "đã qua" in said and not reminders.store().list()
+
+
+def test_two_times_once_make_two_reminders():
+    ctx = Context("telegram", 5, 5)
+    said = reminders.natural("nhắc tôi uống thuốc lúc 18h và 21h", ctx, WED)
+    assert "18:00 hôm nay" in said and "21:00 hôm nay" in said
+    assert sorted(i.rule["at"][:16] for i in reminders.store().list()) == ["2026-12-23T18:00", "2026-12-23T21:00"]
+
+
+def test_calling_off_a_reminder_with_its_time_never_makes_a_new_one():
+    ctx = Context("telegram", 5, 5)
+    now = datetime.now().replace(hour=15, minute=30) + timedelta(days=1)
+    for text in ("nhắc tôi uống thuốc lúc 8h tối", "nhắc tôi uống sữa lúc 9h tối", "nhắc tôi uống thuốc lúc 10h tối"):
+        reminders.natural(text, ctx, now)
+    left = lambda: sorted(i.rule["at"][11:16] for i in reminders.store().list())  # noqa: E731
+    assert "Đã huỷ" in reminders.natural("huỷ nhắc uống thuốc lúc 8h tối", ctx, now) and left() == ["21:00", "22:00"]
+    assert "Đã huỷ" in reminders.natural("đừng nhắc tôi lúc 9h tối nữa", ctx, now) and left() == ["22:00"]
+    for text in ("đừng nhắc tôi uống sữa lúc 6h tối", "không cần nhắc tôi lúc 7h", "huỷ nhắc họp lúc 8h tối"):
+        said = reminders.natural(text, ctx, now)
+        assert "Không thấy" in said and "uống thuốc" in said and left() == ["22:00"]

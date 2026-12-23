@@ -22,6 +22,7 @@ import urllib.request
 import webbrowser
 from dataclasses import dataclass
 
+from . import intent
 from .schedules import fold
 
 SITES = {
@@ -59,6 +60,7 @@ _NOT_OURS = re.compile(r"\b(?:file|tep|thu muc|folder|du an|project|localhost|co
                        r"powershell|git|branch|server|port|(?:bi|bao|sua|xem) loi)\b|[\\/]|https?:|"
                        r"\.(?:py|js|ts|md|json)\b")
 _QUESTION = re.compile(r"\b(?:the nao|lam sao|duoc khong|co duoc|o dau|la gi|bao gio|tai sao|vi sao)\b")
+_POINTLESS = re.compile(r"\b(?:lam gi|it thoi|thi sao|chua)(?: (?:vay|nhi|the|a|ha))*$")         # "mở youtube làm gì"
 _TRAILING = re.compile(r"[\s.!,;:…]+$")
 
 
@@ -481,6 +483,15 @@ _CONTROL = [
 _BARE_PLAY = re.compile(r"(?:phat|play|pause|dung|tam dung|phat di|phat lai|chay|chay tiep)(?: video| nhac| di| nhe)?")
 
 
+# "tăng tiếng anh", "chuyển bài này sang tiếng Anh", "qua bài tiếp theo của khoá học": school and writing, not the player
+_LESSON = re.compile(r"\btieng (?:anh|viet|phap|nhat|trung|han|duc|nga|y|on)\b|\b(?:khoa hoc|lop hoc|bai (?:tap|hoc|viet|giang|van|bao|thi))\b")
+_PLAIN = frozenset("di nhe nha a giup gium ho toi minh cai nay do no luon voi thoi lai ok oke bay gio ngay hien tai hay ban please".split())
+
+
+def _only_that(folded: str, pattern: re.Pattern) -> bool:
+    return all(w in _PLAIN for w in re.findall(r"\w+", pattern.sub(" ", folded)))
+
+
 def parse_control(text: str) -> tuple[str, int] | None:
     """("next" | "prev" | "play_pause" | "mute" | "volume_up" | "volume_down", times) for a short sentence about the
     video that is playing ("chuyển sang video tiếp theo", "tạm dừng", "to tiếng lên"), else None."""
@@ -488,11 +499,11 @@ def parse_control(text: str) -> tuple[str, int] | None:
     if not raw or raw.startswith("/") or "?" in raw or len(raw) > 140:
         return None
     folded = _TRAILING.sub("", fold(raw))
-    if _NOT_OURS.search(folded) or _QUESTION.search(folded) or len(folded.split()) > 18:
+    if _NOT_OURS.search(folded) or _QUESTION.search(folded) or len(folded.split()) > 18 or intent.no_wish(raw) or _LESSON.search(folded):
         return None
     if _BARE_PLAY.fullmatch(folded):                 # "phát", "dừng", "play": the whole message is the key
         return "play_pause", 1
-    if re.search(r"\bdung (?:co )?(?:tang|giam|chinh|bat|tat|mo|chuyen|phat|bo)\b", folded):
+    if re.search(r"\bdung (?:co )?(?:tang|giam|chinh|bat|tat|mo|chuyen|bo)\b", folded):
         return None                                  # "đừng tăng âm lượng"
     for action, pattern in _CONTROL:
         if not pattern.search(folded):
@@ -502,8 +513,8 @@ def parse_control(text: str) -> tuple[str, int] | None:
                                             and not _short_volume(folded) or re.search(r"\d(?! ?(?:nac|lan))", folded)):
             return None                      # "nhỏ lại font chữ", or a number nobody explained: the chat agent reads it
         # "next"/"pause" words are common in other talk: they need a video word, or a very short message.
-        if not volume and not _MEDIA_NOUN.search(folded) and len(folded.split()) > 4:
-            return None
+        if not volume and not _MEDIA_NOUN.search(folded) and (len(folded.split()) > 4 or action in {"next", "prev"} and not _only_that(folded, pattern)):
+            return None                      # "bỏ qua lỗi này", "chuyển tiếp email"
         if action == "next" and re.search(r"\bkhac\b", folded) and not _MEDIA_NOUN.search(folded):
             return None
         if action == "play_pause" and re.search(r"\btiep tuc\b", folded) and not _MEDIA_NOUN.search(folded) \
@@ -580,7 +591,7 @@ def parse_natural(text: str) -> tuple[str, str] | None:
     if not raw or raw.startswith("/") or "?" in raw or len(raw) > 160 or "\n" in (text or "").strip():
         return None
     folded = _TRAILING.sub("", fold(raw))
-    if _NOT_OURS.search(folded) or _QUESTION.search(folded):
+    if _NOT_OURS.search(folded) or _QUESTION.search(folded) or _POINTLESS.search(folded) and intent.asks_or_tells(raw):
         return None
     verb = _VERB.match(folded + " ")
     if not verb:
@@ -620,7 +631,7 @@ _NO_QUERY = {"", "lai", "video", "clip", "phim", "lai video", "video lai", "len"
 def natural_reply(text: str, opener=None, fetch=_search_page, press=None, key: str = "") -> str | None:
     """Control the video that plays ("video tiếp theo", "tạm dừng"), or open a site / play a video."""
     # The reply when the hub should just open/play/control something (0 requests); None means "not for us".
-    if not enabled():
+    if not enabled() or intent.no_wish(text or ""):
         return None
     from . import playing
     asked, on_screen = playing.strip_screen_words(" ".join((text or "").split()))       # "… rồi chiếu lên màn hình"

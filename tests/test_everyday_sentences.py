@@ -71,3 +71,44 @@ def test_goes(text, goes):
                                   "thời tiết là gì", "tắt cái đó đi"])
 def test_left_to_chat(text):
     assert where(text) == "→ chat"
+
+
+@pytest.mark.parametrize("text", [
+    "đóng zalo chưa", "đóng zalo rồi", "đóng zalo hả", "dong zalo chua", "thoát zalo hay để vậy", "tắt chrome rồi mà", "đóng chrome chưa vậy",
+    "đừng đóng zalo", "không đóng zalo", "đừng full màn hình", "dung full man hinh", "không cần toàn màn hình", "đừng dừng nhạc", "không tắt tiếng", "không tăng âm lượng",
+    "không mở youtube nữa", "đừng phát nhạc", "bỏ qua lỗi này", "bỏ qua bước này đi", "chuyển tiếp email", "chuyển bài này sang tiếng Anh",
+    "tăng tiếng anh", "giảm tiếng ồn", "tắt máy à", "tắt máy hả", "tắt máy chưa", "30 phút nữa tắt video thì sao",
+    "mở youtube làm gì", "cho bé xem hoạt hình ít thôi",
+])
+def test_questions_statements_and_refusals_do_nothing(text):
+    assert where(text).startswith("→"), where(text)
+
+
+def test_talk_about_a_course_is_no_player_command():
+    assert where("qua bài tiếp theo của khoá học python").startswith("→")
+
+
+@pytest.mark.parametrize("text, goes", [
+    ("đóng zalo", "close zalo"), ("đóng zalo đi ạ", "close zalo"), ("tắt máy ạ", "pc shutdown"), ("tắt máy a", "pc shutdown"),
+    ("bỏ qua", "media next"), ("bỏ qua đi", "media next"), ("bỏ qua bài này", "media next"), ("chuyển tiếp", "media next"), ("next", "media next"),
+    ("chuyển bài này đi", "media next"), ("dừng nhạc", "media pause"), ("dung nhac", "media pause"), ("tắt tiếng đi ạ", "media mute"),
+    ("cho tắt tiếng đi", "media mute"), ("cho dừng nhạc đi", "media pause"), ("cho full màn hình đi", "window full"), ("dung phat nhac", "media pause"), ("dừng phát nhạc", "media pause"),
+    ("thoát full màn hình", "window exit_full"), ("chưa thấy youtube hiện lên", "window show"), ("đừng tắt máy", "huỷ tắt máy"),
+])
+def test_the_commands_themselves_still_work(text, goes):
+    assert where(text).startswith(goes), where(text)
+
+
+@pytest.mark.parametrize("text, title", [
+    ("mở bài Đừng làm trái tim anh đau", "Đừng làm trái tim anh đau"), ("mở nhạc đừng xa em nhé anh", "đừng xa em nhé anh"),
+    ("phát bài hát Em đã yêu chưa", "Em đã yêu chưa"), ("bật nhạc Không cần thêm một ai nữa", "Không cần thêm một ai nữa"),
+    ("mở youtube bài Chưa từng yêu ai", "Chưa từng yêu ai"),
+])
+def test_a_title_may_sound_like_a_refusal_or_a_question(text, title):
+    said = where(text)
+    assert said.startswith("youtube") and title in said
+
+
+@pytest.mark.parametrize("text", ["mở youtube rồi", "mở nhạc chưa", "mở nhạc rồi mà", "phát nhạc chưa vậy", "đừng mở bài Em của ngày hôm qua"])
+def test_but_the_act_itself_may_be_asked_about(text):
+    assert where(text).startswith("→"), where(text)

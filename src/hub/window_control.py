@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 import time
 
-from . import pc, windows
+from . import intent, pc, windows
 from .schedules import fold
 
 WAIT = 4
@@ -102,7 +102,7 @@ def natural(text: str, ctx, listing=None) -> str | None:
     """Only for a program that has a window now (or "cái đang mở"), so "tắt thông báo" or "đóng issue" go on."""
     from .opener import _NOT_OURS, _QUESTION
     folded = fold(" ".join((text or "").split())).strip(" .!")
-    if not folded or "?" in text or len(folded.split()) > 12 or _NOT_OURS.search(folded) or _QUESTION.search(folded) or _ready():
+    if not folded or "?" in text or len(folded.split()) > 12 or _NOT_OURS.search(folded) or _QUESTION.search(folded) or intent.no_wish(text) or _ready():
         return None
     if found := _CLOSE.match(folded):
         name, run = found["name"], close_command

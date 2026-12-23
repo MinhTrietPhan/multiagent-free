@@ -157,6 +157,12 @@ _SMALL_TALK = re.compile(
 _ABOUT_HUB = ("bạn là ai", "bạn làm được", "bạn có thể", "bạn có khả năng", "bạn biết", "bạn giúp", "giúp được gì", "làm được gì",
               "dùng thế nào", "sử dụng thế nào", "hướng dẫn sử dụng", "có những lệnh", "lệnh nào", "agent hub là gì",
               "agent hub làm", "who are you", "what can you", "can you ")
+# "bạn có thể sửa lỗi … không?", "ok, giá vàng hôm nay": a polite start; what follows is the message
+_GREETING = re.compile(r"^(?:(?:(?:xin )?(?:chào|chao)|hello|hi|hey|alo|cảm\s*ơn|cám\s*ơn|thanks?|thank you|tks|ok|oke|okay|tuyệt(?: vời)?(?! đối)|hay quá)"
+                       r"(?: (?:bạn|em|anh|nhé|nha|nhiều|rồi))*[\s,.!]+)+(?=\S)")
+_ASKED_NICELY = re.compile(r"^(?:bạn|em) (?P<order>giúp)(?: (?:tôi|mình|em|tui|cho))+ |^(?:bạn|em) (?:có thể|có biết|biết|giúp)(?: (?:giúp|hộ|cho))?(?: (?:tôi|mình|em|tui))?(?: biết)? "
+                           r"|^can you (?:please |help me )?")
+_NICE_END = re.compile(r"\s*(?:được )?(?:không|ko|hông)(?: (?:vậy|ạ|nhỉ|bạn))?\s*\?*$|\s*\?+$")
 # The message is about the user's own code: a project word, "this", a file name or an identifier.
 _PROJECT_WORDS = ("dự án", "project", "repo", "codebase", "mã nguồn", "source code", "trong code", "của tôi",
                   "của mình", "này", "đang mở", "file ")
@@ -190,12 +196,42 @@ def _mentions_mcp(text: str) -> bool:
     return any(re.search(rf"(?<![\w.-]){shape}(?![\w-])", text) for shape in shapes)
 
 
-def _is_data_question(text: str, last_agent: str | None) -> bool:
+def _bare(original: str) -> tuple[str, bool]:
+    """(the message without its polite start, was the hub asked nicely): ("", …) when nothing else is said. A few words
+    after "bạn có thể" ask what the hub can do ("bạn có thể sửa code không"), more of them name a piece of work."""
+    text = original.casefold()
+    greeting = _GREETING.match(text)
+    begin = greeting.end() if greeting and len(text) == len(original) else 0
+    nicely = _ASKED_NICELY.match(text[begin:]) if len(text) == len(original) else None
+    if nicely:
+        rest = _NICE_END.sub("", original[begin + nicely.end():])
+        return (rest, True) if nicely["order"] or len(rest.split()) >= 4 else ("", False)
+    return (original[begin:], False) if begin else ("", False)
+
+
+_TABLE_TALK = frozenset(fold(" ".join(_DATA_WORDS) + """ theo của cho các những này đó thì là sao còn và với từ đến trong ra xem vẽ lại thêm hơn nữa đi tôi mình giúp hãy bạn ai nào gì có
+    không được bao mỗi từng số lượng dòng cột bảng giá trị file cái mấy mua bán ngày tháng năm quý tuần doanh thu lợi nhuận chi phí khu vực sản phẩm khách hàng đơn nhân viên cửa
+    kết quả so sánh sắp xếp tăng giảm dần lớn nhỏ cuối đầu tiên tỷ lệ phần trăm the of by for me show what is how many and in per"""
+                           ).split())
+
+
+def _off_the_table(text: str, talk: str) -> bool:
+    """"có bao nhiêu tỉnh ở việt nam" right after /data: no word of it is a column (``talk``: their names; "" = unknown)."""
+    if not talk:
+        return False
+    plain = text.isascii()
+    columns = {w for w in re.findall(r"[^\W_]+", talk.casefold())}
+    columns |= {fold(w) for w in columns} if plain else set()
+    said = [w for w in re.findall(r"[^\W_]+", text) if not w.isdigit() and fold(w) not in _TABLE_TALK]
+    return bool(said) and not any(w in columns or fold(w) in columns for w in said)
+
+
+def _is_data_question(text: str, last_agent: str | None, talk: str = "") -> bool:
     if _has(text, _CODE_VERBS) or _CODE_FILE.search(text):
         return False                    # "sửa hàm đọc data.csv trong loader.py" is code work
     if _DATA_FILE.search(text):
         return _has(text, _DATA_WORDS) or len(text.split()) <= 3     # "sales.xlsx" alone: its overview
-    return last_agent == "data" and _has(text, _DATA_WORDS) and not _URL.search(text)
+    return last_agent == "data" and _has(text, _DATA_WORDS) and not _URL.search(text) and not _off_the_table(text, talk)
 
 
 # "game", "code hiện tại", "dự án của tôi": the user's own program, not a general question ("lỗi 404 là gì")
@@ -231,14 +267,14 @@ def _broken_work(text: str, last_agent: str | None, in_project: bool) -> bool:
     return complains(text)
 
 
-def keyword_route(request: str, names: list[str], last_agent: str | None = None, in_project: bool = False) -> str | None:
+def keyword_route(request: str, names: list[str], last_agent: str | None = None, in_project: bool = False, talk: str = "") -> str | None:
     """Python routing for unambiguous messages; ``None`` means "ask the LLM".
 
     Only one kind of work may match: a message that looks like both research and code
     (or code and a question) is left to the LLM, which can also delegate in parallel.
     With a `chat` agent, small talk, questions about the hub and general (not project) code questions
     go there instead of the project agents. ``in_project``: the session belongs to a project (hub.projects), so code
-    words are about its code.
+    words are about its code. ``talk``: the columns of the table being talked about.
     """
     original = " ".join(user_words(request).split())
     text = original.casefold()
@@ -246,6 +282,9 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
         return None
     if text.rstrip(" .!") in _FOLLOW_UPS and last_agent in names:
         return last_agent
+    bare, _nicely = _bare(original)
+    if bare and "chat" in names and (found := keyword_route(bare, names, last_agent, in_project, talk)) not in {None, "chat"}:
+        return found                    # "bạn có thể sửa lỗi trong hàm main không?", "ok giá vàng hôm nay"
     if "code" in names and (last_agent == "code" or in_project and last_agent in {None, "run", "qa", "search"}):
         from .agents.code.followup import wants_undo
         if wants_undo(original):
@@ -270,7 +309,7 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
     if "browse" in names and (_LOCAL_URL.search(text) and not _CODE_FILE.search(text) and not _has(text, _CODE_VERBS)
                               or _URL.search(text) and _has(text, _BROWSE_WORDS)):
         return "browse"                 # "kiểm tra localhost:5173", "chụp màn hình https://…" (0 requests)
-    if "data" in names and _is_data_question(text, last_agent):
+    if "data" in names and _is_data_question(text, last_agent, talk):
         return "data"                   # "phân tích sales.xlsx", or "tổng doanh thu theo tháng" right after /data
     chat = "chat" in names
     file_or_ident = bool(_CODE_FILE.search(text) or _IDENTIFIER.search(original))
@@ -337,6 +376,15 @@ def _last_agent(state) -> str | None:
     return None
 
 
+def _columns(state) -> str:
+    """The column names of the table this chat works on, when it is still in memory."""
+    remembered = state.get("active_dataset") or {}
+    if not remembered.get("path"):
+        return ""
+    from .agents.data.agent import known_columns
+    return " ".join(known_columns(remembered["path"]))
+
+
 def _last_user_text(state) -> str:
     for m in reversed(state.get("messages", [])):
         if getattr(m, "type", "") == "human":
@@ -385,10 +433,12 @@ def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
         if len(agents) == 1:
             return "single", {"next": names[0], "delegated": []}
         if keyword_routing_enabled():
-            chosen = keyword_route(said, names, _last_agent(state), in_project=bound_root() is not None)
+            chosen = keyword_route(said, names, _last_agent(state), in_project=bound_root() is not None, talk=_columns(state))
             if chosen:
                 follow_up = " ".join(said.casefold().split()).rstrip(" .!") in _FOLLOW_UPS
-                return ("follow_up" if follow_up else "keyword"), {"next": chosen, "delegated": []}
+                # "bạn có thể … không?" that no rule knows: chat answers, and may hand over what turns out to be work
+                free = chosen == "chat" and _bare(" ".join(said.split()))[1]
+                return ("follow_up" if follow_up else "keyword"), {"next": chosen, "delegated": [], "handoff_targets": handoff_targets if free else []}
         if "chat" in names and not llm_router_enabled():
             return "chat", {"next": "chat", "delegated": [], "handoff_targets": handoff_targets}
         shown = said

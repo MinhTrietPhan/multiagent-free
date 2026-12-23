@@ -73,6 +73,7 @@ _EN_DAYS = {"monday": 0, "mon": 0, "tuesday": 1, "tue": 1, "tues": 1, "wednesday
 _PERIOD = {"sang": "am", "morning": "am", "trua": "noon", "chieu": "pm", "afternoon": "pm", "toi": "pm",
            "evening": "pm", "dem": "night", "night": "night", "khuya": "night"}
 _PERIOD_DEFAULT = {"am": (8, 0), "noon": (12, 0), "pm": (20, 0), "night": (22, 0)}
+_AFTERNOON = {"chieu", "afternoon"}                   # 17:00 when no hour is named; the evening has 20:00
 _FILLER = {"vao", "luc", "at", "on", "the", "va", "and", "&", ",", "moi", "hang", "hàng", "every", "each",
            "nhe", "nha", "nhé", "giup", "toi", "cho", "minh", "of", "in", "ngay", "tuan", "weekly", "hang tuan",
            "trong", "ca", "cac", "me", "buoi"}
@@ -106,6 +107,7 @@ def _tokens(text: str) -> list[str]:
     # "tối" (evening) and "tôi" (I) both fold to "toi": tell them apart while the accents are still there.
     text = re.sub(r"\btối\b", " evening ", (text or "").casefold())
     text = re.sub(r"\btôi\b", " me ", text)
+    text = re.sub(r"\b(?:ngày )?mốt\b|\bngay mot\b(?! lan)", " ngay kia ", text)       # "một" (one) folds to the same word
     spaced = re.sub(r"([,&|])", r" \1 ", fold(text))
     spaced = re.sub(r"(\d)\s+(h|g|gio|phut|p|am|pm)\b", r"\1\2", spaced)          # "8 h", "8 gio" -> "8h"
     spaced = re.sub(r"(\d)gio\b", r"\1h", spaced)
@@ -127,14 +129,47 @@ def parse_when(text: str, now: datetime | None = None) -> dict:
     days: set[int] = set()
     dom: set[int] = set()
     times: list[tuple[int, int]] = []
-    period = None
+    periods: list[str] = []                  # "sáng" … in the order said
+    ahead, own = "", 0                       # the period said before the hours that follow; hours that have theirs
+    week = step = 0                          # "tuần sau": 1; "mỗi 2 ngày": 2
     every = None
     once: date | None = None
     hourly = False
     i = 0
+
+    def on(day: date) -> None:
+        nonlocal once
+        if once is not None and once != day:
+            raise WhenError("Có hai ngày khác nhau trong một câu.")
+        once = day
+
+    def said_period(word: str) -> None:
+        """"8h sáng và 8h tối": for the hours before it that have none yet; "tối 8h": for the ones after it."""
+        nonlocal ahead, own
+        period = _PERIOD[word]
+        after_hour = bool(times) and i > 0 and bool(_TIME_TOKEN.fullmatch(toks[i - 1]) or toks[i - 1] in {"ruoi", "rưỡi"}) \
+            and not (ahead and i + 1 < len(toks) and _TIME_TOKEN.fullmatch(toks[i + 1]))          # "sáng 8h tối 9h"
+        start = min(own, len(times) - 1) if after_hour else own
+        times[start:] = [_apply_period(h % 12 if after_hour and n == len(times) - 1 and ahead == "pm" and h > 12 else h, m, period)
+                         for n, (h, m) in enumerate(times[start:], start)]
+        own, ahead = len(times), "" if after_hour else period
+        periods.append(word)
+
+    def add_time(hour: int, minute: int) -> None:
+        nonlocal own
+        if ahead:
+            hour, minute = _apply_period(hour, minute, ahead)
+        times.append((hour, minute))
+        own = len(times) if ahead else own
+
     while i < len(toks):
         tok, nxt = toks[i], toks[i + 1] if i + 1 < len(toks) else None
         nxt2 = toks[i + 2] if i + 2 < len(toks) else None
+        if tok == "cach" and nxt == "ngay" or tok in {"moi", "every", "cu", "each"} and nxt and nxt.isdigit() and nxt2 in {"ngay", "days"}:
+            step, i = 2 if tok == "cach" else int(nxt), i + (2 if tok == "cach" else 3)
+            if not 1 <= step <= 60:
+                raise WhenError("Lặp theo ngày: từ 1 đến 60 ngày một lần.")
+            continue
         if tok in {"moi", "every", "cu", "each"} and nxt and re.fullmatch(r"\d+", nxt) and nxt2:
             unit = nxt2
             minutes = int(nxt) * (60 if unit in {"tieng", "h", "gio", "hour", "hours", "hr", "hrs", "giờ"} else 1
@@ -157,7 +192,7 @@ def parse_when(text: str, now: datetime | None = None) -> dict:
         if tok in {"daily", "everyday"} or (tok in {"moi", "hang", "every"} and nxt in {"ngay", "day", "sang",
                                                                                         "chieu", "toi", "dem"}):
             if nxt in _PERIOD and tok != "daily":
-                period = _PERIOD[nxt]
+                said_period(nxt)
             i += 1 if tok in {"daily", "everyday"} else 2
             continue
         if tok == "ngay" and nxt == "thuong" or tok in {"weekday", "weekdays"}:
@@ -165,17 +200,33 @@ def parse_when(text: str, now: datetime | None = None) -> dict:
             i += 2 if tok == "ngay" else 1
             continue
         if tok == "cuoi" and nxt == "tuan" or tok in {"weekend", "weekends"}:
-            days |= {5, 6}
             i += 2 if tok == "cuoi" else 1
+            if tok == "cuoi" and nxt2 in {"sau", "toi"}:
+                week, i = 1, i + 1
+            days |= {5} if week else {5, 6}
+            continue
+        if tok == "tuan" and nxt in {"sau", "toi", "nay", "next"} or tok == "next" and nxt == "week":
+            week, i = 0 if nxt == "nay" else 1, i + 2
+            continue
+        if tok == "nay" and i and (toks[i - 1] in _EN_DAYS or toks[i - 1] in {"nhat", "cn", "tuan"} or toks[i - 1] in _WEEKDAY or re.fullmatch(r"t[2-7]", toks[i - 1])):
+            i += 1                                         # "thứ 7 này"
             continue
         if tok == "hom" and nxt == "nay" or tok == "today":
-            once, i = now.date(), i + (2 if tok == "hom" else 1)
+            on(now.date())
+            i += 2 if tok == "hom" else 1
             continue
         if tok == "ngay" and nxt == "mai" or tok in {"tomorrow", "mai"}:
-            once, i = now.date() + timedelta(days=1), i + (2 if tok == "ngay" else 1)
+            on(now.date() + timedelta(days=1))
+            i += 2 if tok == "ngay" else 1
             continue
         if tok == "ngay" and nxt == "kia":
-            once, i = now.date() + timedelta(days=2), i + 2
+            on(now.date() + timedelta(days=2))
+            i += 2
+            continue
+        dated = _day_of_month(toks[i:], now.date())
+        if dated:
+            on(dated[0])
+            i += dated[1]
             continue
         if tok in {"ngay", "mung", "mong"} and nxt and re.fullmatch(r"\d{1,2}", nxt) and 1 <= int(nxt) <= 31:
             dom.add(int(nxt))
@@ -186,16 +237,9 @@ def parse_when(text: str, now: datetime | None = None) -> dict:
             dom = dom or {1}
             i += 1
             continue
-        mdate = re.fullmatch(r"(\d{1,2})/(\d{1,2})(?:/(\d{4}))?", tok)
+        mdate = re.fullmatch(r"(\d{1,2})/(\d{1,2})(?:/(\d{4}|\d{2}))?", tok)
         if mdate:
-            day_, month_ = int(mdate.group(1)), int(mdate.group(2))
-            year_ = int(mdate.group(3) or now.year)
-            try:
-                once = date(year_, month_, day_)
-            except ValueError as exc:
-                raise WhenError(f"Ngày không hợp lệ: {tok}") from exc
-            if not mdate.group(3) and once < now.date():
-                once = once.replace(year=once.year + 1)
+            on(_date(int(mdate.group(1)), int(mdate.group(2)), mdate.group(3), now.date()))
             i += 1
             continue
         weekday, used = _day_token(tok, nxt)
@@ -215,11 +259,11 @@ def parse_when(text: str, now: datetime | None = None) -> dict:
             continue
         if tok in _PERIOD and (tok != "toi" or (i and (toks[i - 1] in {"moi", "buoi", "hang"}
                                                         or _TIME_TOKEN.fullmatch(toks[i - 1])))):
-            period = _PERIOD[tok]
+            said_period(tok)
             i += 1
             continue
         if re.fullmatch(r"\d{1,2}", tok) and nxt == "ruoi" and int(tok) < 24:     # "9 rưỡi"
-            times.append((int(tok), 30))
+            add_time(int(tok), 30)
             i += 2
             continue
         if tok in {"ruoi", "rưỡi"} and times:
@@ -236,7 +280,7 @@ def parse_when(text: str, now: datetime | None = None) -> dict:
                 hour = 0
             if hour > 23 or minute > 59:
                 raise WhenError(f"Giờ không hợp lệ: {tok}")
-            times.append((hour, minute))
+            add_time(hour, minute)
             i += 1
             continue
         if tok in _FILLER:
@@ -245,8 +289,8 @@ def parse_when(text: str, now: datetime | None = None) -> dict:
         raise WhenError(f"Không hiểu \"{tok}\" trong thời gian (ví dụ: 07:30 hoặc HH:MM, 8h, 9 giờ tối, "
                         "mỗi thứ 2 lúc 9h, mỗi 30 phút).")
 
-    if period:
-        times = [_apply_period(h, m, period) for h, m in times] or [_PERIOD_DEFAULT[period]]
+    if periods and not times:
+        times = [(17, 0) if p in _AFTERNOON else _PERIOD_DEFAULT[_PERIOD[p]] for p in periods]
     if every:
         if every < MIN_INTERVAL:
             raise WhenError(f"Lặp tối thiểu mỗi {MIN_INTERVAL} phút (để tiết kiệm request).")
@@ -256,12 +300,45 @@ def parse_when(text: str, now: datetime | None = None) -> dict:
     if not times:
         raise WhenError("Thiếu giờ chạy, ví dụ 8h, 07:30 hoặc 9 giờ tối.")
     times = sorted(set(times))
+    if week:
+        if once or dom or step or len(days) > 1:
+            raise WhenError("«Tuần sau» chỉ đi cùng một thứ, ví dụ thứ 2 tuần sau lúc 9h.")
+        monday = now.date() - timedelta(days=now.weekday())
+        once, days = monday + timedelta(days=7 + days.pop()) if days else now.date() + timedelta(days=7), set()
+    if step > 1:
+        if once or days or dom:
+            raise WhenError("«Mỗi mấy ngày» không đi cùng ngày hay thứ cụ thể.")
+        first = now.date() + timedelta(days=0 if any(t > (now.hour, now.minute) for t in times) else 1)
+        return {"kind": "times", "days": None, "dom": None, "step": step, "from": first.isoformat(), "times": [list(t) for t in times]}
     if once:
         if days or dom:
             raise WhenError("Một lần (hôm nay / ngày mai / ngày cụ thể) không đi cùng thứ hay ngày trong tháng.")
         return {"kind": "once", "date": once.isoformat(), "times": [list(t) for t in times]}
     return {"kind": "times", "days": sorted(days) or None, "dom": sorted(dom) or None,
             "times": [list(t) for t in times]}
+
+
+def _date(day: int, month: int, year: str | None, today: date) -> date:
+    """The day that was named; without a year the next one to come."""
+    try:
+        found = date(int(year) + (2000 if len(year) == 2 else 0) if year else today.year, month, day)
+        return found.replace(year=found.year + 1) if not year and found < today else found
+    except ValueError as exc:
+        raise WhenError(f"Ngày không hợp lệ: {day}/{month}") from exc
+
+
+def _day_of_month(toks: list[str], today: date) -> tuple[date, int] | None:
+    """(day, words used) of "ngày 5 tháng 3 [năm 2028]" / "20 tháng 1" / "ngày 5 tháng sau" / "tháng 3 ngày 5"."""
+    text = " ".join(toks[:7]) + " "
+    found = re.match(r"(?:ngay )?(?:mung |mong )?(?P<d>\d{1,2}) thang (?P<m>\d{1,2}|sau|toi|nay) (?:nam (?P<y>\d{4}) )?", text) \
+        or re.match(r"thang (?P<m>\d{1,2}|sau|toi|nay) ngay (?:mung |mong )?(?P<d>\d{1,2}) (?P<y>(?!))?", text)
+    if not found:
+        return None
+    month = found["m"]
+    if month.isdigit():
+        return _date(int(found["d"]), int(month), found["y"], today), len(found.group(0).split())
+    ahead = today.month - 1 + (0 if month == "nay" else 1)
+    return _date(int(found["d"]), ahead % 12 + 1, str(today.year + ahead // 12), today), len(found.group(0).split())
 
 
 def _apply_period(hour: int, minute: int, period: str) -> tuple[int, int]:
@@ -360,6 +437,8 @@ def next_run(rule: dict, after: datetime) -> datetime | None:
                 continue
             if doms and day.day not in doms:
                 continue
+            if rule.get("step") and ((day - date.fromisoformat(rule["from"])).days % rule["step"] or day.isoformat() < rule["from"]):
+                continue
             for hour, minute in rule["times"]:
                 at = datetime.combine(day, datetime.min.time()).replace(hour=hour, minute=minute)
                 if at > after:
@@ -399,7 +478,9 @@ def describe(rule: dict) -> str:
     if kind == "cron":
         return f"cron `{rule['expr']}`"
     days, doms = rule.get("days"), rule.get("dom")
-    if doms:
+    if rule.get("step"):
+        when = f"mỗi {rule['step']} ngày"
+    elif doms:
         when = "ngày " + ", ".join(str(d) for d in doms) + " hằng tháng"
     elif not days or len(days) == 7:
         when = "mỗi ngày"

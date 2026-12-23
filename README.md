@@ -620,8 +620,8 @@ Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <
 /schedule mỗi thứ 2 lúc 8h /research tin AI tuần này  # thứ 2, t2, thứ 2 đến thứ 6, t2-t6, chủ nhật, monday…
 /schedule ngày thường 17h30: tóm tắt việc hôm nay      # ngày thường / cuối tuần
 /schedule ngày 1 hằng tháng 9h /git status             # ngày / mùng N mỗi tháng
-/schedule mỗi 2 tiếng /run test                        # mỗi N phút / tiếng (tối thiểu 5 phút), mỗi giờ
-/schedule ngày mai 7h nhắc tôi nộp báo cáo             # một lần: hôm nay, ngày mai, 25/12
+/schedule mỗi 2 tiếng /run test                        # mỗi N phút / tiếng (tối thiểu 5 phút), mỗi giờ; mỗi 2 ngày, cách ngày
+/schedule ngày mai 7h nhắc tôi nộp báo cáo             # một lần: hôm nay, ngày mai, 25/12, ngày 5 tháng 3, thứ 2 tuần sau
 /schedule 0 8 * * 1-5 | /research tin công nghệ        # cron 5 trường
 /schedule list
 /schedule del <id>

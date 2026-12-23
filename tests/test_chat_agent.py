@@ -102,3 +102,31 @@ def test_chat_node_uses_history_and_capabilities():
     system, history, question = llm.seen
     assert "/code" in system.content and "/research" in system.content
     assert "parse_route" in history.content and question.content == "bạn làm được gì?"
+
+
+@pytest.mark.parametrize("text, agent", [
+    ("bạn có thể sửa lỗi trong hàm main không?", "code"), ("bạn giúp tôi tìm tin tức AI mới nhất", "research"),
+    ("bạn biết giá vàng hôm nay không", "research"), ("ok giá vàng hôm nay bao nhiêu", "research"),
+    ("chào, giá vàng hôm nay", "research"), ("can you fix the bug in login.py", "code"),
+    ("bạn có thể làm gì", "chat"), ("tuyệt đối", "chat"), ("bạn có thể sửa code không", "chat"), ("bạn giúp được gì cho tôi", "chat"), ("bạn biết tiếng Anh không", "chat"), ("ok cảm ơn bạn nhiều nha", "chat"),
+])
+def test_a_polite_start_does_not_hide_the_work(text, agent):
+    assert keyword_route(text, NAMES) == agent
+
+
+def test_chat_may_hand_over_what_a_polite_sentence_asks():
+    supervisor = make_supervisor([AgentSpec(n, n, None) for n in NAMES], None)
+    targets = lambda text: supervisor({"messages": [HumanMessage(text)]})["handoff_targets"]  # noqa: E731
+    assert "research" in targets("bạn có thể xem giúp mình vé xem phim tối nay không")
+    assert targets("chào bạn") == [] and targets("cảm ơn nhé") == [] and targets("bạn là ai") == []
+
+
+@pytest.mark.parametrize("text, agent", [
+    ("còn theo khu vực thì tổng bao nhiêu", "data"), ("trung bình thì sao", "data"), ("tổng doanh thu là bao nhiêu", "data"), ("top 3 cao nhất", "data"),
+    ("có bao nhiêu tỉnh ở việt nam", None), ("tổng thống mỹ là ai", None), ("bao nhiêu tuổi thì được lái xe", None),
+])
+def test_a_question_about_something_else_leaves_the_table(text, agent):
+    names = [*NAMES, "data"]
+    table = "bán hàng.csv: cột Ngày, Khu vực, Doanh thu. Tổng doanh thu: 1.200"
+    found = keyword_route(text, names, "data", talk=table)
+    assert found == agent if agent else found != "data"

@@ -89,6 +89,12 @@ def load_cached(path: Path, sheet: str) -> Table:
     return _CACHE[key]
 
 
+def known_columns(path: str) -> list[str]:
+    """The columns of a table already read, [] when it is not in memory (nothing is read from the disk here)."""
+    wanted = str(Path(path)).casefold()
+    return next((table.columns for key, table in _CACHE.items() if key[0] == wanted), [])
+
+
 USAGE = ("Cách dùng: `/data <đường dẫn file> [| câu hỏi]` (CSV, TSV, JSON, Excel .xlsx).\n"
          "- Không có câu hỏi: tổng quan từng cột (0 request).\n"
          "- Vd: `/data D:\\so-lieu\\ban-hang.xlsx | tổng doanh thu theo khu vực`, `/data top 5 sản phẩm theo số lượng`, "
