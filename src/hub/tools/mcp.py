@@ -51,6 +51,8 @@ def _clean(name: str, raw: dict) -> dict:
     entry = {"enabled": bool(raw.get("enabled", True))}
     if url:
         entry.update(url=url, headers={str(k): str(v) for k, v in headers.items()})
+        if raw.get("auth") == "oauth":               # signed in with the browser: hub.tools.mcp_oauth has the token
+            entry["auth"] = "oauth"
     else:
         entry.update(command=command, args=[str(a) for a in args], env={str(k): str(v) for k, v in env.items()})
     allowed = raw.get("allowed_tools") or []
@@ -58,6 +60,8 @@ def _clean(name: str, raw: dict) -> dict:
         entry["allowed_tools"] = sorted({str(t) for t in allowed})
     if raw.get("description"):
         entry["description"] = str(raw["description"])[:200]
+    if raw.get("plugin"):
+        entry["plugin"] = str(raw["plugin"])[:64]      # it came with this plugin and leaves with it
     return entry
 
 

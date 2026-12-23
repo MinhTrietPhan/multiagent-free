@@ -184,3 +184,11 @@ def test_render_result_marks_errors_and_cuts_long_output():
     long = mcp_client.render_result({"content": [{"type": "text", "text": "x" * 10000}]})
     assert len(long) < 6100 and "cắt bớt" in long
     assert "image" in mcp_client.render_result({"content": [{"type": "image", "data": "..."}]})
+
+
+def test_a_server_with_many_tools_does_not_hide_the_next_one():
+    from hub.agents.chat.graph import MAX_CATALOG_CHARS, render_catalog
+    many = [{"name": f"t{n}", "description": "x" * 200} for n in range(200)]
+    text = render_catalog({"big": many, "small": [{"name": "only", "description": "d"}]})
+    assert "small · only" in text and "lược bớt" in text and len(text) < MAX_CATALOG_CHARS + 500
+    assert render_catalog({"small": [{"name": "only", "description": "d"}]}).count("\n") == 0 and render_catalog({}) == ""

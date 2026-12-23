@@ -181,12 +181,13 @@ def _mentions_mcp(text: str) -> bool:
     if re.search(r"\bmcp\b", text):
         return True
     try:
-        from .tools.mcp import load_mcp_servers
-        names = [n.casefold() for n, e in load_mcp_servers().items() if e.get("enabled", True) and len(n) >= 3]
+        from .tools.mcp_client import enabled_servers
+        names = [n.casefold() for n in enabled_servers() if len(n) >= 3]
     except Exception:
         swallowed()
         return False
-    return any(re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w-])", text) for n in names)
+    shapes = [re.escape(n).replace("\\-", "[ -]") for n in names]                          # hugging-face: "Hugging Face" too
+    return any(re.search(rf"(?<![\w.-]){shape}(?![\w-])", text) for shape in shapes)
 
 
 def _is_data_question(text: str, last_agent: str | None) -> bool:

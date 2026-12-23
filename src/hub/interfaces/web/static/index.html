@@ -7,9 +7,11 @@
 <title>Agent Hub</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/settings.css">
 <script src="/markdown-it.min.js" defer></script>
 <script src="/text.js" defer></script>
 <script src="/app.js" defer></script>
+<script src="/settings.js" defer></script>
 </head>
 <body>
 <aside id="side" aria-label="Dự án và cuộc trò chuyện">
@@ -22,7 +24,9 @@
     <section id="chats" aria-label="Cuộc trò chuyện"></section>
   </div>
   <div class="side-foot">
-    <button class="quiet" id="commands"><span data-icon="slash"></span>Các lệnh</button>
+    <button class="quiet" id="open-settings" title="Cài đặt (Ctrl+,)"><span data-icon="gear"></span>Cài đặt</button>
+    <span class="grow"></span>
+    <button class="icon" id="commands" title="Các lệnh" aria-label="Các lệnh" data-icon="slash"></button>
     <button class="icon" id="theme" title="Đổi nền sáng / tối" aria-label="Đổi nền sáng hoặc tối"></button>
   </div>
 </aside>
@@ -62,6 +66,19 @@
   <p id="p-where"></p>
   <div id="p-list"></div>
   <div class="p-foot"><span id="p-error" role="alert"></span><button id="p-choose" class="primary" hidden>Chọn thư mục này</button></div>
+</dialog>
+<dialog id="settings" aria-labelledby="set-title">
+  <nav id="set-nav" aria-label="Các phần cài đặt">
+    <div class="p-head"><h2 id="set-title">Cài đặt</h2><button class="icon" id="set-shut" title="Đóng" aria-label="Đóng cài đặt" data-icon="close"></button></div>
+    <label class="find"><span data-icon="search"></span><input id="set-find" type="search" placeholder="Tìm cài đặt" aria-label="Tìm cài đặt"></label>
+    <div id="set-list"></div>
+  </nav>
+  <section id="set-page" aria-labelledby="set-head">
+    <div class="set-top"><button class="icon" id="set-back" title="Các phần khác" aria-label="Về danh sách cài đặt" data-icon="back"></button>
+      <h2 id="set-head" tabindex="-1"></h2><button class="icon" id="set-close" title="Đóng (Esc)" aria-label="Đóng cài đặt" data-icon="close"></button></div>
+    <div id="set-body"></div>
+    <div id="set-bar" hidden><span id="set-said" role="status"></span><span id="set-acts"></span></div>
+  </section>
 </dialog>
 </body>
 </html>

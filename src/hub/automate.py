@@ -263,6 +263,18 @@ def save_skill(name: str, description: str, body: str, plan: dict | None = None)
     return folder
 
 
+def is_own(skill) -> bool:
+    """Saved by the user in the hub (not part of the hub, a plugin or another folder)."""
+    return skill.path.parent.parent.resolve() == skills_dir().resolve()
+
+
+def delete_skill(skill) -> None:
+    for name in ("SKILL.md", "steps.json"):
+        (skill.path.parent / name).unlink(missing_ok=True)
+    if not any(skill.path.parent.iterdir()):
+        skill.path.parent.rmdir()
+
+
 def _steps_of(skill) -> dict | None:
     try:
         return json.loads((skill.path.parent / "steps.json").read_text(encoding="utf-8"))
@@ -298,7 +310,7 @@ def _draft(ctx, name: str, llm=None) -> str:
 def skill_command(arg: str, ctx, llm=None, call=None) -> str:
     from .quick import Reply
     from .skills import SkillRegistry
-    skills = {s.name: s for s in SkillRegistry().load_all()}
+    skills = {slug(s.name): s for s in SkillRegistry().load_all()}
     arg = arg.strip()
     head, _, rest = arg.partition(" ")
     key, rest = fold(head), rest.strip()
@@ -328,12 +340,9 @@ def skill_command(arg: str, ctx, llm=None, call=None) -> str:
             return f"Không có skill «{rest}»."
         if key == "xem":
             return skill.content
-        if skill.path.parent.parent.resolve() != skills_dir().resolve():
+        if not is_own(skill):
             return f"Skill `{skill.name}` nằm trong {skill.path.parent}, không phải do bạn lưu bằng /skill nên tôi không xoá."
-        for name in ("SKILL.md", "steps.json"):
-            (skill.path.parent / name).unlink(missing_ok=True)
-        if not any(skill.path.parent.iterdir()):
-            skill.path.parent.rmdir()
+        delete_skill(skill)
         return f"🗑 Đã xoá skill `{skill.name}`."
     skill = skills.get(slug(head)) or skills.get(slug(arg))
     if skill is None:

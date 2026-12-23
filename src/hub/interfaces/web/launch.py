@@ -19,6 +19,7 @@ from pathlib import Path
 
 PORT = 47615                 # the same one each time, so the page keeps its settings (theme, drafts)
 WAIT = 60.0
+SAME = "HUB_WEB_SAME"            # "<port> <token>": a server that starts itself again keeps its open window
 
 
 def _paths() -> tuple[Path, Path]:
@@ -70,7 +71,7 @@ def open_window(url: str, popen=subprocess.Popen) -> None:
            "--disable-extensions", "--disable-sync", "--disable-features=Translate,msEdgeTranslate", "--window-size=1240,860"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def _start_server(popen=subprocess.Popen) -> subprocess.Popen:
+def _start_server(popen=subprocess.Popen, same: str = "") -> subprocess.Popen:
     from ..telegram.service import _pythonw, hub_dir
     log = _paths()[1]
     if log.is_file() and log.stat().st_size > 2_000_000:
@@ -78,9 +79,13 @@ def _start_server(popen=subprocess.Popen) -> subprocess.Popen:
     flags = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" \
         else {"start_new_session": True}
     python = sys.executable if os.name == "nt" else _pythonw()          # python.exe: programs the agents start share its hidden console
+    env = dict(os.environ)
+    if same:                                                           # the file as it is now, not as this process read it
+        from ...settings_api import _read_env_file
+        env = {k: v for k, v in env.items() if k not in _read_env_file(hub_dir() / ".env")} | {SAME: same}
     with log.open("ab") as out:
         return popen([python, "-m", "hub.interfaces.web", "serve"], cwd=str(hub_dir()), stdin=subprocess.DEVNULL, stdout=out, stderr=out,
-                     env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}, **flags)
+                     env={**env, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}, **flags)
 
 
 def _log_end() -> str:
@@ -112,10 +117,12 @@ def launch(show=open_window, start=_start_server) -> int:
 
 def serve(port: int = PORT, hub=None, write: bool = True, wait_for_port: float = 8.0) -> int:
     from .server import Hub, LocalServer
-    hub, end = hub or Hub(), time.monotonic() + wait_for_port
+    before, _, token = os.environ.pop(SAME, "").partition(" ")   # not for the programs the agents start
+    port = int(before or port)
+    hub, end = hub or Hub(), time.monotonic() + (30 if token else wait_for_port)
     while True:
         try:
-            server = LocalServer(hub, port)
+            server = LocalServer(hub, port, token)
             break
         except OSError:                              # the server before this one is still closing, or another program has the port
             if time.monotonic() > end:
@@ -137,7 +144,7 @@ def serve(port: int = PORT, hub=None, write: bool = True, wait_for_port: float =
     finally:
         stop.set()
         server.server_close()
-        if write and (_running() or {}).get("token") == server.token:
+        if write and (_running() or {}).get("pid") == os.getpid():
             place.unlink(missing_ok=True)
     return 0
 

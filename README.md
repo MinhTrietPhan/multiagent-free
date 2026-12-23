@@ -420,6 +420,23 @@ Bấm đúp `Agent Hub.bat` (hoặc gõ `hub web`). Hub mở một cửa sổ ri
 - Trỏ vào câu đã gửi để **Sửa lại** hoặc sao chép. Gặp lỗi thì bấm **Thử lại**. Tải lại trang không mất câu đang gõ và việc đang chờ.
 - Đóng cửa sổ là hub tự tắt (đang làm dở thì làm xong mới tắt). Mở lại là chạy code mới nhất trong thư mục.
 
+### Cài đặt trong cửa sổ chat
+
+Bấm **Cài đặt** ở góc dưới bên trái, hoặc `Ctrl+,`, hoặc gõ `/settings`. Có ô tìm cho mọi mục.
+
+- **Model và khoá**: chọn model dùng trước (có tác dụng ngay), dán khoá và bấm **Thử khoá** (không tốn lượt free). Khoá đã lưu không hiện lại, chỉ thấy 4 ký tự cuối.
+- **Kết nối**: Notion, Canva, Dropbox, Todoist, Airtable, Linear, ClickUp, monday.com, Miro, Sentry, Supabase (đăng nhập trên trình duyệt của bạn, hub không thấy mật khẩu),
+  GitHub (dán token), Context7, DeepWiki, Microsoft Learn, Hugging Face (không cần tài khoản). Dịch vụ khác có MCP server thì bấm **Tự thêm**.
+  - Mỗi lần agent dùng một công cụ, nó hỏi bạn trước. Quyền đăng nhập nằm trong `<data dir>/mcp-logins.json`, không nằm trong bản sao lưu.
+  - Gmail, Google Drive, Slack chưa có: họ chỉ cho ứng dụng đã được duyệt trước đăng nhập.
+- **Plugin**: dán link GitHub hoặc đường dẫn thư mục theo dạng plugin của Claude Code, xem bên trong có gì rồi mới cài.
+  - Hub dùng skill và kết nối của plugin. Kết nối luôn tắt cho tới khi bạn bật. Lệnh, hook và agent phụ thì bỏ qua, và không có gì được chạy lúc cài.
+  - Bản cài nằm trong `<data dir>/plugins`. Gỡ plugin là xoá bản đó cùng kết nối của nó.
+- **Skill**: viết, sửa, bật tắt, xoá skill. **Trí nhớ**: xem, thêm, quên từng điều.
+- Còn lại: viết code, dự án, tra cứu, việc hằng ngày, quyền riêng tư, bot Telegram, sao lưu và kiểm tra.
+
+Đổi các mục trong `.env` xong thì bấm **Khởi động lại** ngay trên trang: cửa sổ và cuộc trò chuyện vẫn còn. Bot Telegram chạy riêng nên có nút khởi động lại của nó.
+
 Trang chỉ mở được trên chính máy này (`127.0.0.1`), kèm mã riêng cho mỗi lần chạy. Lỗi khi mở nằm ở `~/.agent-hub/logs/web.log`.
 Tên môi trường conda trong hai file `.bat` là `agent-hub`; bạn dùng tên khác thì sửa ở đó.
 
@@ -1442,9 +1459,9 @@ HUB_PROJECT_SCAN_DEPTH=4
 - **Checkpoint:** `SqliteSaver` trong `<HUB_DATA_DIR>/checkpoints.sqlite3` (`HUB_CHECKPOINT=sqlite|memory`). Mỗi thread chỉ giữ checkpoint mới nhất sau mỗi lượt; `/reset` xoá checkpoint của thread cũ (giữ dự án đang chọn), lịch sử đọc được vẫn nằm trong MemoryStore.
 - **Progress:** `hub.progress.report()` từ agent và `detail()` từ gateway; CLI hiện spinner, Telegram sửa tin nhắn trạng thái.
 - **MemoryStore:** SQLite conversation history có chỉ mục FTS5 (không dấu; dùng LIKE nếu SQLite không có FTS5), cùng user/project Markdown memory.
-- **SkillRegistry:** nạp `SKILL.md` từ `./skills`, `~/.agent-hub/skills` và `<data dir>/skills` (skill lưu bằng `/skill`).
+- **SkillRegistry:** nạp `SKILL.md` từ `./skills`, `~/.agent-hub/skills` và `<data dir>/skills` (skill lưu bằng `/skill`), cộng skill của các plugin đang bật (`plugins.py`).
 - **ToolRegistry:** shared tools; tool có side effect yêu cầu xác nhận.
-- **MCP:** client tùy chọn (`<HUB_DATA_DIR>/mcp.json`, sửa ở trang Cài đặt của VS Code; vẫn đọc `HUB_MCP_SERVERS`) và server `hub-mcp` (xem [MCP server](#mcp-server-dùng-agent-hub-từ-claude-code-claude-desktop-cursor)).
+- **MCP:** client tùy chọn (`<HUB_DATA_DIR>/mcp.json`, sửa ở trang Cài đặt của cửa sổ chat hoặc VS Code; danh sách dịch vụ ở `connectors.py`, đăng nhập OAuth ở `tools/mcp_oauth.py`; vẫn đọc `HUB_MCP_SERVERS`) và server `hub-mcp` (xem [MCP server](#mcp-server-dùng-agent-hub-từ-claude-code-claude-desktop-cursor)).
 
 ## Tests
 

@@ -287,6 +287,7 @@ function submit() {
   typed();
   if (/^\/(new|clear)$/.test(text)) return newChat();
   if (/^\/project$/.test(text)) return openPicker();
+  if (/^\/settings$/.test(text)) return openSettings();
   say(text, files);
 }
 
@@ -631,6 +632,7 @@ function suggest() {
 function take(command) {
   hideSuggest();
   if (command.name === "new") { input.value = ""; return newChat(); }
+  if (command.name === "settings") { input.value = ""; typed(); return openSettings(); }
   if (command.name === "project") { input.value = ""; typed(); return openPicker(); }
   const rest = input.value.slice(input.selectionStart);
   input.value = `/${command.name} ${rest.trimStart()}`;
@@ -693,10 +695,10 @@ input.addEventListener("paste", (e) => {
 });
 let over = 0;
 const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
-addEventListener("dragenter", (e) => { if (hasFiles(e)) { over += 1; $("drop").hidden = false; } });
+addEventListener("dragenter", (e) => { if (hasFiles(e) && !$("settings").open) { over += 1; $("drop").hidden = false; } });
 addEventListener("dragleave", (e) => { if (hasFiles(e) && --over <= 0) { over = 0; $("drop").hidden = true; } });
 addEventListener("dragover", (e) => e.preventDefault());
-addEventListener("drop", (e) => { e.preventDefault(); over = 0; $("drop").hidden = true; attach([...(e.dataTransfer?.files || [])]); });
+addEventListener("drop", (e) => { e.preventDefault(); if ($("settings").open) return; over = 0; $("drop").hidden = true; attach([...(e.dataTransfer?.files || [])]); });
 
 // ------------------------------------------------------------------ choosing a project
 let folder = null;
@@ -811,11 +813,14 @@ $("unfold").onclick = () => { fold(); $("fold").focus(); };
 $("scrim").onclick = fold;
 $("new").onclick = $("new-top").onclick = () => newChat();
 $("find").oninput = drawChats;
+$("open-settings").onclick = () => openSettings();
 $("commands").onclick = () => { input.value = "/"; input.focus(); input.setSelectionRange(1, 1); typed(); };
 addEventListener("keydown", (e) => {
+  if ($("settings").open) return;
   if (e.key === "Escape" && !picker.open) { if (!$("suggest").hidden) hideSuggest(); else if (narrow.matches && !document.body.classList.contains("folded")) fold(); else if (busyHere()) stop(); }
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); newChat(); }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") { e.preventDefault(); fold(); }
+  if ((e.ctrlKey || e.metaKey) && e.key === "," && !picker.open) { e.preventDefault(); openSettings(); }
 });
 
 document.querySelectorAll("[data-icon]").forEach((node) => { node.innerHTML = icon(node.dataset.icon); });

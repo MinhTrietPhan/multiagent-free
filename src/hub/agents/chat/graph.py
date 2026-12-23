@@ -135,16 +135,17 @@ def _schema_hint(schema: dict) -> str:
 
 
 def render_catalog(tools: dict[str, list[dict]]) -> str:
-    lines, size = [], 0
-    for server, items in tools.items():
-        for tool in items:
+    """One line per tool. Too many: the first tools of every server, so a big server does not hide the others."""
+    lines: dict[str, list[str]] = {server: [] for server in tools}
+    size, cut = 0, False
+    for turn in range(max(map(len, tools.values()), default=0)):
+        for server, tool in ((s, items[turn]) for s, items in tools.items() if turn < len(items)):
             line = f"- {server} · {tool['name']} {_schema_hint(tool.get('schema') or {})}: {tool.get('description', '')[:200]}"
+            if cut := cut or size + len(line) > MAX_CATALOG_CHARS:
+                break
             size += len(line)
-            if size > MAX_CATALOG_CHARS:
-                lines.append("- …(còn tool khác, đã lược bớt)")
-                return "\n".join(lines)
-            lines.append(line)
-    return "\n".join(lines)
+            lines[server].append(line)
+    return "\n".join([line for rows in lines.values() for line in rows] + ["- …(còn tool khác, đã lược bớt)"] * cut)
 
 
 def parse_calls(reply: str, tools: dict[str, list[dict]]) -> tuple[list[dict], list[str]]:

@@ -31,7 +31,7 @@ from ..vscode.server import SCHEDULE_TICK, Server
 from .session import WebSession
 
 STATIC = Path(__file__).parent / "static"
-PAGES = {"/": "index.html", **{f"/{n}": n for n in ("app.css", "app.js", "text.js", "markdown-it.min.js", "icon.svg")}}
+PAGES = {"/": "index.html", **{f"/{n}": n for n in ("app.css", "settings.css", "app.js", "settings.js", "text.js", "markdown-it.min.js", "icon.svg")}}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self'; connect-src 'self'; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 MAX_JSON = 2_000_000
@@ -116,7 +116,7 @@ class Hub(Server):
             return session.choose(str(params.get("path") or ""))
         if method == "commands":
             from ..vscode.commands import command_list
-            return {"commands": [c for c in command_list() if c["name"] != "settings"]}
+            return {"commands": [c for c in command_list() if c["name"] != "settings"] + [{"name": "settings", "description": "Mở phần cài đặt", "hidden": True}]}
         if method == "hint":
             from ...agents.code.hints import add_hint
             return {"text": add_hint(str(params.get("text") or ""))}
@@ -128,6 +128,9 @@ class Hub(Server):
                 raise ValueError("Chỉ mở được link http(s).")
             webbrowser.open(url)
             return {}
+        if method.startswith("settings."):
+            from . import settings
+            return settings.handle(method, params)
         if method == "memory":
             return {"text": session.decide_memory(str(params.get("id") or ""), bool(params.get("accept")))}
         raise ValueError(f"Không có lệnh {method!r}.")
@@ -157,9 +160,14 @@ class LocalServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = os.name != "nt"              # on Windows it would let two programs share the port
 
-    def __init__(self, hub: Hub, port: int = 0):
-        self.hub, self.token, self.closing = hub, secrets.token_urlsafe(32), threading.Event()
+    def __init__(self, hub: Hub, port: int = 0, token: str = ""):
+        self.hub, self.token, self.closing = hub, token or secrets.token_urlsafe(32), threading.Event()
         super().__init__(("127.0.0.1", port), Handler)
+
+    @staticmethod
+    def start_again(same: str) -> None:
+        from .launch import _start_server
+        _start_server(same=same)
 
     @property
     def port(self) -> int:
@@ -280,6 +288,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"leaving": free})
                 if free:
                     self.server.closing.set()
+                return None
+            if method == "restart":                                          # new code and settings, the same window
+                if not self.server.hub.idle():
+                    return self._json({"error": "Agent đang làm việc. Đợi xong (hoặc bấm Dừng) rồi khởi động lại."}, 400)
+                self.server.start_again(f"{self.server.port} {self.server.token}")
+                self._json({})
+                self.server.closing.set()
                 return None
             if method in {"send", "answer"}:
                 self.server.hub.start(method, params)

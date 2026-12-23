@@ -25,11 +25,11 @@ HUB_DIR = Path(__file__).resolve().parents[2]
 
 # (key, label, type, section, help). Types: text, secret, bool, int, select:<a|b>, list (; separated)
 ENV_FIELDS: list[tuple[str, str, str, str, str]] = [
-    ("GOOGLE_API_KEY", "Gemini API key", "secret", "model", "Lấy ở aistudio.google.com/apikey"),
+    ("GOOGLE_API_KEY", "Khoá Gemini (API key)", "secret", "model", "Lấy ở aistudio.google.com/apikey"),
     ("HUB_MODELS", "Pool model (thứ tự thử)", "text", "model",
      "Cách nhau bằng dấu phẩy; model đầu được thử trước. Model khác: groq:<model>, openrouter:<model>, ollama:<model>"),
-    ("GROQ_API_KEY", "Groq API key", "secret", "model", "Tuỳ chọn, cho model groq:… (gói free ở console.groq.com)"),
-    ("OPENROUTER_API_KEY", "OpenRouter API key", "secret", "model", "Tuỳ chọn, cho model openrouter:… (model :free)"),
+    ("GROQ_API_KEY", "Khoá Groq (API key)", "secret", "model", "Tuỳ chọn, cho model groq:… (gói free ở console.groq.com)"),
+    ("OPENROUTER_API_KEY", "Khoá OpenRouter (API key)", "secret", "model", "Tuỳ chọn, cho model openrouter:… (model :free)"),
     ("OLLAMA_BASE_URL", "Địa chỉ Ollama", "text", "model", "Trống = http://localhost:11434/v1 (model chạy trên máy)"),
     ("HUB_VISION_MODELS", "Model khác Gemini đọc được ảnh", "text", "model", "Cách nhau bằng dấu phẩy"),
     ("HUB_EMBED_MODEL", "Embedding tìm code theo nghĩa", "text", "model",
@@ -50,6 +50,7 @@ ENV_FIELDS: list[tuple[str, str, str, str, str]] = [
     ("HUB_THINKING_QA", "Thinking cho QA (token)", "int", "model", "Mặc định 1024"),
     ("HUB_MAX_OUTPUT_CODE", "Độ dài trả lời tối đa của Code Agent (token)", "int", "model",
      "Mặc định 32768; 0 = mặc định của model (65536). Bị cắt thì không áp dụng, agent hỏi lại ngắn gọn"),
+    ("HUB_STREAM", "Hiện câu trả lời ngay khi đang viết", "bool", "model", ""),
     ("HUB_LLM_CACHE", "Dùng lại câu trả lời giống hệt (cache)", "bool", "model", ""),
     ("HUB_KEYWORD_ROUTER", "Định tuyến bằng từ khoá (tiết kiệm request)", "bool", "model", ""),
     ("HUB_LLM_ROUTER", "Tốn 1 request LLM để điều phối câu mơ hồ (tắt: Chat trả lời hoặc tự chuyển việc)", "bool",
@@ -71,16 +72,16 @@ ENV_FIELDS: list[tuple[str, str, str, str, str]] = [
     ("HUB_RESEARCH_LANGUAGE", "Ngôn ngữ research", "text", "research", "vd vi"),
     ("HUB_RESEARCH_REGION", "Khu vực research", "text", "research", "vd vn-vi"),
     ("HUB_RESEARCH_TOP_ITEMS", "Số tin trong bản tin", "int", "research", ""),
-    ("BRAVE_API_KEY", "Brave Search API key", "secret", "research",
+    ("BRAVE_API_KEY", "Khoá Brave Search (API key)", "secret", "research",
      "Tuỳ chọn, gói free ở api-dashboard.search.brave.com; kết quả web ổn định hơn DuckDuckGo"),
-    ("TAVILY_API_KEY", "Tavily API key", "secret", "research", "Tuỳ chọn, gói free ở app.tavily.com"),
+    ("TAVILY_API_KEY", "Khoá Tavily (API key)", "secret", "research", "Tuỳ chọn, gói free ở app.tavily.com"),
     ("HUB_RESEARCH_WIKI", "Tra Wikipedia cho câu hỏi", "bool", "research", ""),
     ("HUB_RESEARCH_HN", "Tra Hacker News cho câu hỏi kỹ thuật (tiếng Anh)", "bool", "research", ""),
     ("HUB_RESEARCH_DEBUG", "Hiện chi tiết truy vấn/đọc trong báo cáo", "bool", "research", ""),
     ("HUB_IMAGES", "Cho phép gửi ảnh", "bool", "media", ""),
     ("HUB_IMAGE_MAX_MB", "Dung lượng ảnh tối đa (MB)", "int", "media", ""),
     ("HUB_DOC_MAX_MB", "Dung lượng tài liệu tối đa (MB)", "int", "media", ""),
-    ("HUB_TELEGRAM_BOT_TOKEN", "Telegram bot token", "secret", "telegram", "Từ @BotFather"),
+    ("HUB_TELEGRAM_BOT_TOKEN", "Khoá của bot Telegram (token)", "secret", "telegram", "Từ @BotFather"),
     ("HUB_TELEGRAM_ALLOWED_USER_ID", "Telegram user id được dùng bot", "text", "telegram", "Chỉ tài khoản này dùng được bot"),
     ("HUB_OPEN", "Cho phép mở trang web / YouTube trên máy này", "bool", "daily", "/open, /youtube"),
     ("HUB_YOUTUBE_WINDOW", "Phát YouTube trong cửa sổ riêng", "bool", "daily", "Tắt (mặc định): phát trong một tab Chrome của bạn. Bật: một cửa sổ tách riêng, không dùng tài khoản của bạn"),
@@ -99,6 +100,8 @@ ENV_FIELDS: list[tuple[str, str, str, str, str]] = [
 ENV_SECTIONS = {"model": "Model & API", "workspace": "Workspace", "privacy": "Quyền riêng tư", "research": "Research",
                 "media": "Ảnh & tài liệu", "telegram": "Telegram", "daily": "Việc hằng ngày"}
 _ENV_KEYS = {f[0]: f for f in ENV_FIELDS}
+# The switches that are off until the user turns them on (the code that reads each one says the same)
+OFF_BY_DEFAULT = {"HUB_LLM_ROUTER", "HUB_EGRESS_LOG_FULL", "HUB_RESEARCH_DEBUG", "HUB_YOUTUBE_WINDOW", "HUB_YOUTUBE_KIDS"}
 _LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 
 
@@ -135,6 +138,8 @@ def env_fields() -> list[dict]:
             item.update(value="", set=bool(effective), hint=_mask(effective) if effective else "")
         else:
             item["value"] = raw
+            if kind == "bool":
+                item["default"] = key not in OFF_BY_DEFAULT
             effective = os.getenv(key)
             if effective is not None and effective != raw:
                 item["effective"] = effective         # e.g. HUB_WORKSPACE_ROOTS set by VS Code
@@ -339,6 +344,11 @@ def save_mcp_server(name: str, entry: dict, old_name: str = "") -> dict:
     servers = {k: v for k, v in load_mcp_servers().items() if v.get("source") != "env"}
     if "allowed_tools" not in entry and (old_name or name) in servers:      # the form does not edit this list
         entry = {**entry, "allowed_tools": servers[old_name or name].get("allowed_tools") or []}
+    before = servers.get(old_name or name) or {}
+    if "plugin" in before:                                                  # nor where it came from, nor how it signs in
+        entry = {**entry, "plugin": before["plugin"]}
+    if "auth" in before and entry.get("url") == before.get("url"):
+        entry = {**entry, "auth": before["auth"]}
     if old_name and old_name != name:
         servers.pop(old_name, None)
     servers[name] = entry
@@ -348,8 +358,12 @@ def save_mcp_server(name: str, entry: dict, old_name: str = "") -> dict:
 
 def delete_mcp_server(name: str) -> dict:
     from .tools.mcp import load_mcp_servers, save_mcp_servers
-    servers = {k: v for k, v in load_mcp_servers().items() if v.get("source") != "env" and k != name}
+    servers = {k: v for k, v in load_mcp_servers().items() if v.get("source") != "env"}
+    gone = (servers.pop(name, None) or {}).get("url")
     save_mcp_servers(servers)
+    if gone and all(v.get("url") != gone for v in servers.values()):
+        from .tools import mcp_oauth
+        mcp_oauth.forget(gone)
     return mcp_state()
 
 

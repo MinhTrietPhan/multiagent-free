@@ -19,6 +19,7 @@ import urllib.error
 import urllib.request
 
 PROTOCOL = "2025-03-26"
+AGENT = "agent-hub/0.3"          # some services refuse the name urllib gives itself
 TIMEOUT = 30
 
 
@@ -116,7 +117,7 @@ def probe_stdio(entry: dict, timeout: int = TIMEOUT) -> dict:
 def _post(url: str, message: dict, headers: dict, session: str | None, timeout: int) -> tuple[dict | None, str | None]:
     body = json.dumps(message).encode("utf-8")
     request = urllib.request.Request(url, data=body, method="POST", headers={
-        "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json", "Accept": "application/json, text/event-stream", "User-Agent": AGENT,
         **({"Mcp-Session-Id": session} if session else {}), **headers})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         session = response.headers.get("Mcp-Session-Id") or session
@@ -135,7 +136,8 @@ def _post(url: str, message: dict, headers: dict, session: str | None, timeout: 
 
 def probe_http(entry: dict, timeout: int = TIMEOUT) -> dict:
     started = time.monotonic()
-    headers = entry.get("headers") or {}
+    from .mcp_oauth import headers as login_headers
+    headers = login_headers(entry)
     try:
         init, session = _post(entry["url"], _init_request(), headers, None, timeout)
         if "error" in init:
@@ -145,7 +147,7 @@ def probe_http(entry: dict, timeout: int = TIMEOUT) -> dict:
                           headers, session, timeout)
         return _summary(init, listed, started)
     except urllib.error.HTTPError as exc:
-        return _fail(f"HTTP {exc.code}: {exc.reason}" + (" (cần header xác thực?)" if exc.code in (401, 403) else ""), started)
+        return _fail(f"HTTP {exc.code}: {exc.reason}" + (" (cần đăng nhập hoặc token)" if exc.code in (401, 403) else ""), started)
     except (urllib.error.URLError, OSError, ValueError, ConnectionError) as exc:
         return _fail(f"{type(exc).__name__}: {exc}", started)
 

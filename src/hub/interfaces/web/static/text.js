@@ -30,6 +30,18 @@ const ICONS = {
   bug: '<path d="M8 11.5a4 4 0 0 1 8 0V15a4 4 0 0 1-8 0z"/><path d="M9.5 8 8 5.5M14.5 8 16 5.5M4.5 9.5 8 11M4.5 13.5H8M5 18l3-1.5M19.5 9.5 16 11M19.5 13.5H16M19 18l-3-1.5"/>',
   play: '<path d="M8 5.5v13l10.5-6.5z"/>',
   book: '<path d="M5 5.5A1.5 1.5 0 0 1 6.5 4H18v13H6.5A1.5 1.5 0 0 0 5 18.5z"/><path d="M5 18.5A1.5 1.5 0 0 0 6.5 20H18v-3"/>',
+  gear: '<circle cx="12" cy="12" r="2.8"/><path d="M12 4v2.4M12 17.6V20M4 12h2.4M17.6 12H20M6.3 6.3 8 8M16 16l1.7 1.7M6.3 17.7 8 16M16 8l1.7-1.7"/><circle cx="12" cy="12" r="5.6"/>',
+  key: '<circle cx="8" cy="15" r="3.8"/><path d="m11 12 8-8M16 7l2.5 2.5"/>',
+  plug: '<path d="M9 4v4M15 4v4M7 8h10v3.5a5 5 0 0 1-10 0zM12 16.5V20"/>',
+  puzzle: '<path d="M5 8.5h4V7a2 2 0 1 1 4 0v1.5h4.5V13H19a2 2 0 1 1 0 4h-1.5v3H5z"/>',
+  spark: '<path d="m12 4 1.8 5.2L19 11l-5.2 1.8L12 18l-1.8-5.2L5 11l5.2-1.8z"/><path d="M18.5 16.5v3M17 18h3"/>',
+  keep: '<path d="M7 4.5h10V20l-5-3.6L7 20z"/>',
+  code: '<path d="m8.5 8-4 4 4 4M15.5 8l4 4-4 4M13.5 5.5l-3 13"/>',
+  shield: '<path d="m12 4 6.5 2.4v5c0 4-2.7 6.7-6.5 8.2-3.8-1.5-6.5-4.2-6.5-8.2v-5z"/><path d="m9.3 11.8 2 2 3.4-3.6"/>',
+  globe: '<circle cx="12" cy="12" r="7.5"/><path d="M4.5 12h15M12 4.5c2.3 2.2 3.4 4.7 3.4 7.5s-1.1 5.3-3.4 7.500c-2.3-2.2-3.4-4.7-3.4-7.500S9.7 6.7 12 4.500z"/>',
+  send: '<path d="M20 4.5 3.5 11l6 2.500L12 20zM9.5 13.5 20 4.5"/>',
+  save: '<ellipse cx="12" cy="6.5" rx="6.5" ry="2.5"/><path d="M5.5 6.500v11c0 1.4 2.9 2.5 6.5 2.500s6.5-1.1 6.5-2.500v-11M5.5 12c0 1.4 2.9 2.5 6.5 2.500s6.5-1.1 6.5-2.5"/>',
+  pulse: '<path d="M4 12h4l2.5-6 3.5 12 2.3-6H20"/>',
   back: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
 };
 const icon = (name) => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`;
