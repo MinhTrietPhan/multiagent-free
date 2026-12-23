@@ -200,7 +200,7 @@ class Shadow:
     def apply(self, changes: list[dict]) -> None:
         """Changes as built by tools.build_changes (new_text + newline)."""
         for change in changes:
-            text = change["new_text"]
+            text = ("\ufeff" if change.get("bom") else "") + change["new_text"]
             if change.get("newline") == "\r\n":
                 text = text.replace("\r\n", "\n").replace("\n", "\r\n")
             self.write(change["path"], text)

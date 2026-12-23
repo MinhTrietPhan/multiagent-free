@@ -12,9 +12,11 @@ from pathlib import Path
 
 from . import draft
 from .agents.code.security import PathDenied, check_read, in_workspace
-from .agents.code.tools import _git
+from .agents.code.tools import _git, git_names
+from .agents.git import ops
 from .model_router import get_llm
-from .privacy import is_private_path, is_secret_path
+from .pr_review import count_lines
+from .privacy import is_private_in_repo, is_private_path, is_secret_path
 from .progress import report
 from .project_files import is_ignored_path
 from .skills import SkillRegistry
@@ -64,10 +66,10 @@ def _skill_text() -> str:
     return skill.content if skill else BUILTIN_CHECKLIST
 
 
-def _skip_reason(root: Path, rel: str) -> str:
+def _skip_reason(root: Path, rel: str, top: Path, prefix: str) -> str:
     if is_secret_path(rel):
         return "bí mật"
-    if is_private_path(rel, root):
+    if is_private_path(rel, root) or is_private_in_repo(prefix + rel, top):
         return "riêng tư (.hubignore)"
     if is_ignored_path(rel, root):
         return "bị bỏ qua (.agentignore)"
@@ -100,19 +102,19 @@ def collect_diff(root: Path, max_chars: int | None = None) -> tuple[str, list[st
     budget = max_chars or _max_chars()
     has_head = _git(root, ["rev-parse", "--verify", "HEAD"]) is not None
     base = ["diff", "HEAD"] if has_head else ["diff", "--cached"]
-    tracked = [l.strip() for l in (_git(root, [*base, "--name-only", "--relative"]) or "").splitlines() if l.strip()]
-    untracked = [l.strip() for l in (_git(root, ["ls-files", "--others", "--exclude-standard"]) or "").splitlines()
-                 if l.strip()]
+    tracked = git_names(root, [*base, "--name-only", "--relative"])
+    untracked = git_names(root, ["ls-files", "--others", "--exclude-standard"])
+    top, prefix = ops.place(root)
 
     pieces: list[tuple[int, str, str]] = []
     skipped: list[str] = []
     for rel in dict.fromkeys(tracked + untracked):
-        reason = _skip_reason(root, rel)
+        reason = _skip_reason(root, rel, top, prefix)
         if reason:
             skipped.append(f"{rel}: {reason}")
             continue
         if rel in tracked:
-            text = _git(root, [*base, "--unified=3", "--relative", "--", rel]) or ""
+            text = _git(root, [*base, "--unified=3", "--relative", "--", f":(literal){rel}"]) or ""
             if re.search(r"^Binary files ", text, re.M):
                 skipped.append(f"{rel}: nhị phân")
                 continue
@@ -123,9 +125,7 @@ def collect_diff(root: Path, max_chars: int | None = None) -> tuple[str, list[st
                 continue
         if not text.strip():
             continue
-        changed = sum(1 for line in text.splitlines()
-                      if line[:1] in "+-" and not line.startswith(("+++", "---")))
-        pieces.append((changed, rel, text))
+        pieces.append((sum(count_lines(text)), rel, text))
 
     pieces.sort(key=lambda item: -item[0])
     # Most-changed files first, but no single file may eat the whole budget: a huge new file is
@@ -146,9 +146,7 @@ def collect_diff(root: Path, max_chars: int | None = None) -> tuple[str, list[st
         chosen.append(label)
         used += len(text)
     diff = "\n".join(parts)
-    added = sum(1 for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++"))
-    removed = sum(1 for line in diff.splitlines() if line.startswith("-") and not line.startswith("---"))
-    return diff, chosen, skipped, (added, removed)
+    return diff, chosen, skipped, count_lines(diff)
 
 
 def build_review_prompt(diff: str, skill: str) -> str:

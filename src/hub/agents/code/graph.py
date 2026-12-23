@@ -40,9 +40,11 @@ from langgraph.types import interrupt
 
 from ...memory.store import data_dir
 from ...model_router import TRACKER, OutputTruncated, _is_lite
+from ... import review_store
 from ...progress import report as progress
 from ..qa.project import add_workspace_root, discover_projects, resolve_project_root, workspace_roots
 from . import diagnose, followup, gate, hints as hint_box, page_check, repro
+from .imports import missing_imports
 from .symbols import stale_references_any
 from .commands import (ASK, AUTO, DENY, RUN_FAILURE, auto_smoke, classify_all, from_dicts, parse_command_answer,
                        probe_entry, render_command_question, run_command, to_dicts)
@@ -53,7 +55,7 @@ from .newproject import NewProject, check_new_root, desktop_dir, detect_new_proj
 from .loop import (MAX_RESEARCH, MAX_TEST_RUNS, RESEARCH_COST, RUNS, Scratchpad, call_signature, check_research_query,
                    default_researcher, describe_call, normalize_calls, research_query, run_tool)
 from .prompts import AgentStep, Review, SecondOpinion, build_prompt, build_review_prompt, build_second_opinion_prompt
-from .report import parse_approval, render_approval_prompt, render_diff_page, render_report, went_well, latest_results
+from .report import next_page, parse_approval, render_approval_prompt, render_diff_page, render_report, went_well, latest_results
 from ...workspace import confirm as confirm_workspace
 from .security import normalize_rel
 from .settings import CodeSettings, handle_config_command, load_settings_checked
@@ -62,7 +64,6 @@ from .tools import (ToolBudget, _clean_env, apply_changes, build_changes, build_
                     display_command, extract_paths, git_dirty_paths, git_stat, plan_checks, project_python, read_more,
                     run_checks, stale_references, still_long, wants_shrink, wants_split, summarize_failures)
 
-MAX_DIFF_VIEWS = 8
 _PROMISES = re.compile(r"\b(?:tôi|mình|ta|chúng ta) sẽ (?:sửa|thêm|đổi|thay|cập nhật|điều chỉnh|viết|bổ sung|chỉnh)", re.IGNORECASE)
 SPLIT_NOTE = "Bản nháp đầu tách file chưa đủ: file chính gần như dài như cũ"
 # One invocation of the graph is limited to 25 steps. Without a human pause (auto mode) a pass costs 5 nodes,
@@ -150,6 +151,22 @@ def nothing_left(state: dict, proposal: dict) -> bool:
     if followup.complains(state.get("base_request", "")):
         return False
     return bool(proposal.get("already_done") or _OFFERS_MORE.search(str(proposal.get("question") or "")))
+
+
+_WAS_DONE = re.compile(r"\bđã\s+(?:được\s+)?(?:có|xong|làm|đủ|đúng|đầy đủ|tồn tại|hoàn (?:thành|tất|chỉnh)|nằm|thêm|sửa|tạo|xử lý)\b|"
+                       r"\bkhông (?:cần|phải) (?:sửa|thay đổi|làm|thêm|chỉnh)|\balready\b|no changes? (?:is |are )?needed", re.IGNORECASE)
+_CANNOT = re.compile(r"\b(?:không|chưa|chẳng) (?:thể|làm được|có quyền|đủ|được phép|rõ|tìm thấy)\b|\bcannot\b|\bcan't\b|\bunable\b|\bcần (?:xem|đọc|biết|có) thêm\b",
+                     re.IGNORECASE)
+
+
+def says_done(proposal: dict) -> bool:
+    """No edits because the step is there already; "Tôi không thể làm việc này" is not that."""
+    said = str(proposal.get("analysis") or "")
+    return bool(proposal.get("already_done") or _WAS_DONE.search(said) and not _CANNOT.search(said))
+
+
+def command_texts(state: dict) -> list[str]:
+    return [str(c.get("text") or "") for c in state.get("commands_plan") or []]
 
 
 def choice_question(analysis: str) -> str:
@@ -425,12 +442,6 @@ class CodeNodes:
         if cmd == "new":
             return {**RESET, "request": rest, "base_request": rest, "kind": classify_request(rest),
                     "settings": asdict(settings), "notes": warnings, "plan_cmd": "new"}
-        if not cmd:
-            from ...review_store import context_for
-            review = context_for(text)          # "sửa theo review PR #12": the saved findings become part of the task
-            if review:
-                warnings = [*warnings, "Dùng góp ý từ lần review đã lưu."]
-                text = f"{text}\n\n{review}"
         return {**RESET, "request": text, "base_request": text, "kind": classify_request(text) if not cmd else "",
                 "settings": asdict(settings), "notes": warnings, "plan_cmd": cmd}
 
@@ -493,9 +504,17 @@ class CodeNodes:
             return {"project_root": str(root), "active_project_root": str(root)}
         recipes = find_recipes(root, state["request"])
         notes = list(state.get("notes", []))
+        reviewed = {}
+        if not state.get("plan_cmd") and review_store.wants_review(state["request"]):
+            # "sửa theo review PR #12": the findings saved for THIS project become part of the task
+            if review := review_store.context_for(state["request"], root):
+                notes.append("Dùng góp ý từ lần review đã lưu.")
+                reviewed = {key: f"{state[key]}\n\n{review}" for key in ("request", "base_request")}
+            elif review_store.context_for(state["request"]):
+                notes.append("Lần review đã lưu là của dự án khác nên không dùng; gõ /review để review dự án này trước.")
         if recipes:
             notes.append("Dùng công thức đã học: " + ", ".join(r["name"] for r in recipes))
-        return {"project_root": str(root), "active_project_root": str(root), "recipes": recipes, "notes": notes}
+        return {"project_root": str(root), "active_project_root": str(root), "recipes": recipes, "notes": notes, **reviewed}
 
     def gather(self, state: CodeState) -> dict:
         """Pure Python: no LLM call. Repairs get a slim context focused on the failure."""
@@ -746,7 +765,7 @@ class CodeNodes:
             question = str(proposal.get("question") or "").strip() or choice_question(proposal.get("analysis") or "")
             if question:          # asking BEFORE editing (e.g. which 3D approach): a question, not a failure
                 return {"next_action": "ask", "pending_question": question[:900], "need_repair": False}
-            if state.get("plan_index", -1) >= 0 and not proposal.get("need_files"):
+            if state.get("plan_index", -1) >= 0 and not proposal.get("need_files") and says_done(proposal):
                 # the step was already covered by an earlier one: nothing to change is a result, not a failure
                 return {"step_noop": (proposal.get("analysis") or "không cần sửa gì")[:200], "need_repair": False}
             reason = proposal.get("analysis") or "Gemini không đề xuất chỉnh sửa nào."
@@ -891,7 +910,8 @@ class CodeNodes:
                 sh.apply(changes)
                 env = sh.env(_clean_env())
                 results = run_checks(sh.root, plan, settings.command_timeout, budget, python, changed=changed, env=env)
-                for stale in (stale_references(sh.root, changes), stale_references_any(sh.root, changes)):
+                for stale in (stale_references(sh.root, changes), stale_references_any(sh.root, changes),
+                              missing_imports(sh.root, changes, command_texts(state), python, project=root)):
                     if stale:
                         results.append(stale)
                 results += self.recheck_diagnosis(state, settings, sh.root, budget, env=env, shadow=sh)
@@ -922,13 +942,16 @@ class CodeNodes:
             page = "(Bước này của kế hoạch cần bạn duyệt vì chưa chạy thử được trong sandbox.)\n" + page
         elif state.get("repair_attempts") and state.get("approved_scope") and settings.auto_repair:
             page = f"(Lần sửa lỗi này cần bạn duyệt: {blocker}.)\n" + page
-        for _ in range(MAX_DIFF_VIEWS + 1):
-            verdict, number = parse_approval(interrupt(page))
+        where = None
+        while True:                 # as many pages as you like: reading the diff is not an answer
+            answer = interrupt(page)
+            verdict, _number = parse_approval(answer)
             if verdict == "yes":
                 scope = [*state.get("approved_scope", []), *[c["path"] for c in state.get("changes") or []]]
                 return {"approved": True, "auto_applied": False, "unseen": False, "approved_scope": list(dict.fromkeys(scope))}
             if verdict == "diff":
-                page = render_diff_page(state, number)
+                where = next_page(state, where, answer)
+                page = render_diff_page(state, *where)
                 continue
             break
         return {"approved": False, "cancelled": True}
@@ -1039,7 +1062,8 @@ class CodeNodes:
                 if any(not c["ok"] for c in checks) and settings.auto_repair:
                     checks = self.fix_lint(state, settings, root, budget, update, plan, checks, changed, backups, note)
                 for stale in (stale_references(root, state.get("changes") or []),
-                              stale_references_any(root, state.get("changes") or [])):
+                              stale_references_any(root, state.get("changes") or []),
+                              missing_imports(root, state.get("changes") or [], command_texts(state), settings.python_path)):
                     if stale:
                         checks = [*checks, stale]
                 checks = [*checks, *self.recheck_diagnosis(state, settings, root, budget),

@@ -170,6 +170,22 @@ def undo(backup: Backup, force: bool = False) -> UndoResult:
     return total
 
 
+def _put_back(targets: list[tuple[dict, Path]], saved: Path) -> bool:
+    """An undo that stopped half way is taken back: every file as it was before it. False: not even that worked."""
+    ok = True
+    for change, target in targets:
+        before = saved / change["path"]
+        try:
+            if before.is_file():
+                if not target.is_file() or target.read_bytes() != before.read_bytes():
+                    _atomic_write(target, before.read_bytes())
+            elif target.is_file():                          # restored by this undo, was not there before it
+                target.unlink()
+        except OSError:
+            ok = False
+    return ok
+
+
 def _undo_one(backup: Backup, force: bool = False) -> UndoResult:
     if not backup.manifest:
         return UndoResult(False, f"Backup {backup.id} được tạo trước khi có manifest; hãy chép tay từ {backup.path}.")
@@ -196,6 +212,8 @@ def _undo_one(backup: Backup, force: bool = False) -> UndoResult:
 
     saved = backup.path / BEFORE_UNDO
     try:
+        if saved.exists():                                  # an earlier try that stopped half way: its copies may be the only ones
+            saved.rename(saved.with_name(f"{BEFORE_UNDO}-{datetime.now():%Y%m%d-%H%M%S-%f}"))
         for change, target in targets:
             if target.is_file():
                 dest = saved / change["path"]
@@ -214,6 +232,10 @@ def _undo_one(backup: Backup, force: bool = False) -> UndoResult:
                 target.unlink()
                 result.removed.append(change["path"])
     except OSError as exc:
+        if _put_back(targets, saved):
+            shutil.rmtree(saved, ignore_errors=True)        # the files themselves are as these copies again
+            return UndoResult(False, f"Chưa hoàn tác được ({type(exc).__name__}: {exc}). Dự án không đổi gì. "
+                                     "Đóng chương trình đang mở file đó rồi thử lại.")
         return UndoResult(False, f"Hoàn tác dở dang ({type(exc).__name__}: {exc}). Trạng thái trước khi hoàn tác "
                                  f"nằm trong {saved}.", result.restored, result.removed)
 

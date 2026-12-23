@@ -19,13 +19,15 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import subprocess
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from ...privacy import is_private_path, is_secret_path
+from ... import cancel, process
+from ...privacy import is_private_in_repo, is_secret_path
 
 GIT_TIMEOUT = 30
+WRITE_TIMEOUT = 600                  # commit, switch, merge: they run the project's own hooks (lint, tests)
 NETWORK_TIMEOUT = 180
 DIFF_CHARS = 12_000
 STATUS_FILES = 30
@@ -68,20 +70,45 @@ def run(program: str, args: list[str], root: str | Path, input: str = "", timeou
         return 127, f"máy chưa cài {program}"
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1", "GIT_PAGER": "cat", "PAGER": "cat",
            "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "1"}
-    argv = [exe, "-C", str(root), *args] if program == "git" else [exe, *args]
+    # quotepath: "bài1.py" stays readable instead of "b\303\240i1.py"
+    argv = [exe, "-C", str(root), "-c", "core.quotepath=false", *args] if program == "git" else [exe, *args]
+    # /stop ends what may take long. A switch or a merge cut in half would leave the user's files mixed: it is waited for.
+    stoppable = program != "git" or args[:1] in (["push"], ["commit"])
+    begun = time.time()
     try:
-        done = subprocess.run(argv, cwd=str(root), input=input or None, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=timeout, env=env,
-                              stdin=None if input else subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
-        return 124, f"quá thời gian {timeout}s"
+        done = process.run(argv, root, timeout, env, input, merge=False, stoppable=stoppable)
     except OSError as exc:
         return 126, str(exc)
-    out, err = done.stdout or "", done.stderr or ""
-    # Success: stdout only (warnings such as CRLF notices go to stderr and must not reach a parser), or stderr
-    # when that is all there is (`git push` reports there). Failure: both. Leading spaces matter (porcelain).
-    text = (out if out.strip() else err) if done.returncode == 0 else out + err
-    return done.returncode, text.rstrip()
+    except cancel.Stopped:
+        _drop_lock(root, program, begun)
+        raise
+    if done.code is None:
+        _drop_lock(root, program, begun)
+        return 124, f"quá thời gian {timeout}s"
+    out, err = done.out, done.err
+    # Success: stdout only (warnings such as CRLF notices go to stderr and must not reach a parser); `git push` and gh
+    # report on stderr. Failure: both. Leading spaces matter (porcelain).
+    reports = program != "git" or args[:1] == ["push"]
+    text = (out if out.strip() or not reports else err) if done.code == 0 else out + err
+    return done.code, text.rstrip()
+
+
+def _drop_lock(root: str | Path, program: str, begun: float) -> None:
+    """A git that was ended cannot remove its own index.lock, and every later git command would refuse to run. Only a
+    lock made since this command began, and still there a moment later, is taken away; another program's is not ours."""
+    if program != "git":
+        return
+    folder = next((p / ".git" for p in (Path(root).resolve(), *Path(root).resolve().parents) if (p / ".git").is_dir()), None)
+    if folder is None:
+        return
+    lock = folder / "index.lock"
+    try:
+        made = lock.stat().st_mtime
+        time.sleep(0.5)
+        if made >= begun - 1 and lock.stat().st_mtime == made:
+            lock.unlink()
+    except OSError:
+        pass
 
 
 def _out(runner, args: list[str], root, program: str = "git") -> str | None:
@@ -167,6 +194,19 @@ class Repo:
     ahead: int
     behind: int
     has_head: bool
+    top: Path = None                 # the repository's own folder; `root` (the project) may be a folder inside it
+    prefix: str = ""                 # where: "" or "apps/web/"
+
+    def __post_init__(self):
+        self.top = self.top or self.root
+
+
+def place(root: str | Path, runner=None) -> tuple[Path, str]:
+    """(top folder of the repository, "apps/web/" = where ``root`` is in it). git status and diff name files from the top."""
+    lines = (_out(runner or run, ["rev-parse", "--show-toplevel", "--show-prefix"], root) or "").split("\n")
+    if len(lines) < 2 or not lines[1].strip():
+        return Path(root), ""
+    return Path(lines[0].strip()), lines[1].strip()
 
 
 def repo_info(root: Path, runner=run) -> Repo | None:
@@ -181,7 +221,7 @@ def repo_info(root: Path, runner=run) -> Repo | None:
         counts = (_out(runner, ["rev-list", "--left-right", "--count", f"{upstream}...HEAD"], root) or "").split()
         if len(counts) == 2 and all(c.isdigit() for c in counts):
             behind, ahead = int(counts[0]), int(counts[1])
-    return Repo(Path(root), branch, upstream, remotes, ahead, behind, has_head)
+    return Repo(Path(root), branch, upstream, remotes, ahead, behind, has_head, *place(root, runner))
 
 
 def changes(root: Path, runner=run, renames: bool = True) -> list[tuple[str, str]]:
@@ -202,12 +242,17 @@ def changes(root: Path, runner=run, renames: bool = True) -> list[tuple[str, str
     return out
 
 
-def _skip_reason(root: Path, rel: str) -> str:
+def _skip_reason(top: Path, rel: str) -> str:
+    """``rel`` is the name git status and diff use: from the top of the repository."""
     if is_secret_path(rel):
         return "bí mật"
-    if is_private_path(rel, root):
+    if is_private_in_repo(rel, top):
         return "riêng tư (.hubignore)"
     return ""
+
+
+def _whole_repo(repo: Repo) -> list[str]:
+    return [f"Dự án `{repo.prefix.rstrip('/')}` nằm trong repo {repo.top}: danh sách này gồm cả file ngoài dự án."] if repo.prefix else []
 
 
 def _branch_line(repo: Repo) -> str:
@@ -232,6 +277,7 @@ def status_text(repo: Repo, runner=run) -> str:
     items = changes(repo.root, runner)
     lines = [f"## Git · {repo.root.name}", _branch_line(repo), ""]
     if items:
+        lines += _whole_repo(repo)
         lines.append(f"Thay đổi chưa commit ({len(items)}):")
         lines += [f"  {status.strip() or '?'} {path}" for status, path in items[:STATUS_FILES]]
         if len(items) > STATUS_FILES:
@@ -246,18 +292,24 @@ def status_text(repo: Repo, runner=run) -> str:
 
 def diff_text(repo: Repo, path: str = "", runner=run) -> str:
     base = ["diff", "HEAD"] if repo.has_head else ["diff", "--cached"]
-    names = [p for p in (_out(runner, [*base, "--name-only"], repo.root) or "").splitlines() if p.strip()]
-    hidden = [p for p in names if _skip_reason(repo.root, p)]
-    excludes = [f":(exclude,literal){p}" for p in hidden]
-    scope = ["--", f":(literal){path}"] if path else (["--", ".", *excludes] if excludes else [])
+    names = [p for p in (_out(runner, [*base, "--name-only", "--no-renames", "-z"], repo.root) or "").split("\0") if p.strip()]
+    new = [p for s, p in changes(repo.root, runner) if s == "??"]
+    if path:                                    # as the project calls it ("a.py"), or as the list shows it ("app/a.py")
+        given = path.strip("\"'` ").replace("\\", "/").removeprefix("./").rstrip("/")
+        within = lambda p, name: p == name or p.startswith(name + "/")
+        wanted = next((n for n in (repo.prefix + given, given) if any(within(p, n) for p in [*names, *new])), given)
+        names, new = [p for p in names if within(p, wanted)], [p for p in new if within(p, wanted)]
+    hidden = [p for p in names if _skip_reason(repo.top, p)]
+    # names from the top of the repository, taken literally; what is hidden stays hidden when asked for by name
+    scope = ["--", f":(top,literal){wanted}" if path else ":/", *[f":(top,exclude,literal){p}" for p in hidden]]
     stat = (_out(runner, [*base, "--stat", *scope], repo.root) or "").strip()
     body = _out(runner, [*base, *scope], repo.root) or ""
-    untracked = [p for s, p in changes(repo.root, runner) if s == "??" and not _skip_reason(repo.root, p)]
-    if not stat and not untracked:
+    untracked = [p for p in new if not _skip_reason(repo.top, p)]
+    if not stat and not untracked and not hidden:
         return f"Không có thay đổi nào{' trong ' + path if path else ''} so với commit gần nhất."
     cut = len(body) > DIFF_CHARS
     body = body[:DIFF_CHARS].rsplit("\n", 1)[0] if cut else body
-    lines = [f"## Git diff · {repo.root.name}", ""]
+    lines = [f"## Git diff · {repo.root.name}", "", *_whole_repo(repo)]
     if stat:
         lines += ["```", stat, "```"]
     if body.strip():
@@ -317,12 +369,28 @@ def plan_branch(repo: Repo, name: str, runner=run) -> Plan:
     if dirty:
         plan.header.append("Các thay đổi chưa commit sẽ đi theo sang nhánh mới.")
     if exists:
-        plan.steps = [asdict(Step("git", ["switch", name], f"git switch {name}"))]
+        plan.steps = [asdict(Step("git", ["switch", name], f"git switch {name}", timeout=WRITE_TIMEOUT))]
         plan.header.append(f"Nhánh `{name}` đã có: chuyển sang nhánh đó.")
     else:
-        plan.steps = [asdict(Step("git", ["switch", "-c", name], f"git switch -c {name}"))]
+        plan.steps = [asdict(Step("git", ["switch", "-c", name], f"git switch -c {name}", timeout=WRITE_TIMEOUT))]
         plan.header.append(f"Tạo nhánh mới `{name}` từ `{repo.branch or 'HEAD'}` và chuyển sang.")
     return plan
+
+
+_CONFLICT = re.compile(r"^<{7} .*?^={7}\r?$.*?^>{7} ", re.MULTILINE | re.DOTALL)
+
+
+def conflict_marks(repo: Repo, paths: list[str]) -> list[str]:
+    """Files that still hold the <<<<<<< ======= >>>>>>> of a merge."""
+    found = []
+    for path in paths:
+        try:
+            file = repo.top / path
+            if file.is_file() and file.stat().st_size < 3_000_000 and _CONFLICT.search(file.read_text(encoding="utf-8", errors="replace")):
+                found.append(path)
+        except OSError:
+            continue
+    return found
 
 
 def plan_commit(repo: Repo, message: str, push: bool, write_message=None, runner=run) -> Plan:
@@ -333,15 +401,22 @@ def plan_commit(repo: Repo, message: str, push: bool, write_message=None, runner
             return plan_push(repo, runner)
         plan.reply = "Không có thay đổi nào để commit."
         return plan
-    eligible = [(s, p) for s, p in items if not _skip_reason(repo.root, p)]
-    skipped = [f"{p} ({_skip_reason(repo.root, p)})" for s, p in items if _skip_reason(repo.root, p)]
-    staged_secret = [p for s, p in items if s[0] not in " ?" and _skip_reason(repo.root, p)]
+    why = {p: _skip_reason(repo.top, p) for _s, p in items}
+    eligible = [(s, p) for s, p in items if not why[p]]
+    skipped = [f"{p} ({why[p]})" for _s, p in items if why[p]]
+    staged_secret = [p for s, p in items if s[0] not in " ?" and why[p]]
     if staged_secret:
         plan.reply = ("Có file bí mật/riêng tư đang được stage: " + ", ".join(staged_secret)
                       + ". Bỏ stage trước (`git restore --staged <file>`) rồi chạy lại.")
         return plan
     if not eligible:
         plan.reply = "Chỉ có thay đổi ở file bí mật/riêng tư, không commit: " + ", ".join(skipped)
+        return plan
+    marked = conflict_marks(repo, [p for _s, p in eligible])
+    if marked and (any("U" in s or s in {"AA", "DD"} for s, _p in items)
+                   or any(_out(runner, ["rev-parse", "-q", "--verify", ref], repo.root) for ref in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"))):
+        plan.reply = ("Lần gộp chưa xong, còn dấu xung đột `<<<<<<<` trong: " + ", ".join(marked)
+                      + ". Sửa các chỗ đó (hoặc nhờ `/code sửa xung đột merge`) rồi `/git commit` lại.")
         return plan
     note = ""
     if not message and write_message is not None:
@@ -361,14 +436,17 @@ def plan_commit(repo: Repo, message: str, push: bool, write_message=None, runner
     if unstaged := [f":(top,literal){p}" for s, p in eligible if s[1] != " "]:
         plan.steps.append(asdict(Step("git", ["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
                                       f"git add {len(unstaged)} file" + (" (bỏ qua file bí mật)" if skipped else ""), input="\0".join(unstaged))))
-    plan.steps.append(asdict(Step("git", ["commit", "-F", "-"], "git commit", input=message + "\n")))
+    plan.steps.append(asdict(Step("git", ["commit", "-F", "-"], "git commit", input=message + "\n", timeout=WRITE_TIMEOUT)))
     plan.header = [_branch_line(repo)]
     if repo.branch in PROTECTED:
         plan.header.append(f"Lưu ý: commit thẳng vào nhánh `{repo.branch}`.")
+    plan.header += _whole_repo(repo)
     plan.header += ["", f"Commit {len(paths)} file:"]
     plan.header += [f"  {s.strip() or '?'} {p}" for s, p in eligible[:STATUS_FILES]]
     if len(eligible) > STATUS_FILES:
         plan.header.append(f"  … (+{len(eligible) - STATUS_FILES} file)")
+    if marked:
+        plan.header.append("⚠ Có dấu xung đột `<<<<<<<` của git trong: " + ", ".join(marked))
     if skipped:
         plan.header.append("Không commit (bí mật/riêng tư): " + ", ".join(skipped))
     plan.header += ["", "Message:", "```", message, "```"]
@@ -497,7 +575,7 @@ def plan_merge(repo: Repo, name: str, runner=run) -> Plan:
         if runner("git", ["show-ref", "--verify", "--quiet", f"refs/heads/{target}"], repo.root)[0] != 0:
             plan.reply = f"Không thấy nhánh `{target}` ở máy: `/git merge {source}` từ nhánh bạn muốn gộp vào."
             return plan
-        steps.append(asdict(Step("git", ["switch", target], f"git switch {target}")))
+        steps.append(asdict(Step("git", ["switch", target], f"git switch {target}", timeout=WRITE_TIMEOUT)))
         header.append(f"Gộp nhánh `{source}` (kế hoạch của /code) vào `{target}`.")
     else:
         if not BRANCH_NAME.match(name) or runner("git", ["show-ref", "--verify", "--quiet", f"refs/heads/{name}"],
@@ -517,7 +595,7 @@ def plan_merge(repo: Repo, name: str, runner=run) -> Plan:
         header.append(f"{count} commit sẽ được gộp. Nhánh `{source}` vẫn được giữ (không xoá).")
     header.append("Nếu xung đột: sửa các file bị xung đột rồi `/git commit`, hoặc huỷ bằng `git merge --abort` "
                   "trong terminal.")
-    steps.append(asdict(Step("git", ["merge", "--no-edit", source], f"git merge --no-edit {source}")))
+    steps.append(asdict(Step("git", ["merge", "--no-edit", source], f"git merge --no-edit {source}", timeout=WRITE_TIMEOUT)))
     plan.steps, plan.header = steps, header
     return plan
 

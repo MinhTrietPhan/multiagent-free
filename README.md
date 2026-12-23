@@ -356,7 +356,7 @@ Theo điều khoản của bản miễn phí, Google có thể dùng nội dung 
   - Chuỗi ngẫu nhiên dài, email, số điện thoại VN.
   - Đường dẫn `C:\Users\<tên>` hoặc `/home/<tên>`, và các từ bạn tự khai trong `HUB_REDACT_TERMS`.
 - Placeholder trong câu trả lời được **khôi phục cục bộ**. Code Agent **từ chối** mọi patch còn chứa placeholder, nên không bao giờ ghi `⟦SECRET⟧` xuống đĩa.
-- **File riêng tư** không bao giờ được đọc, tìm kiếm hay gửi đi: `.env`, credentials, khoá riêng, `HUB_PRIVATE_GLOBS`, và file `.hubignore` trong từng project (cú pháp glob như `.gitignore`, ví dụ `data/**`).
+- **File riêng tư** không bao giờ được đọc, tìm kiếm hay gửi đi: `.env`, credentials, khoá riêng, `HUB_PRIVATE_GLOBS`, và file `.hubignore` trong từng project (cú pháp glob như `.gitignore`, ví dụ `data/**`). Dự án là một thư mục con của repo lớn hơn thì `/git` và `/review` theo cả `.hubignore` ở thư mục gốc của repo và ở các thư mục trên đường tới file.
 - **Nhật ký gửi đi** lưu ở `<HUB_DATA_DIR>/egress.jsonl`, mỗi dòng gồm thời gian, agent, model, số ký tự/token, số mục đã che theo loại và hash. Không lưu nội dung, trừ khi bật `HUB_EGRESS_LOG_FULL=true`, khi đó lưu bản đã che để bạn tự kiểm tra. Xem bằng `/privacy`.
 - QA chỉ gửi **đường dẫn tương đối** và chỉ gửi những dòng memory liên quan tới câu hỏi.
 
@@ -788,7 +788,7 @@ Code Agent thao tác trực tiếp trên source code của một dự án theo y
    - `read` (cả file hoặc đoạn `start`–`end`), `grep` (regex trong project), `glob` (vd `src/**/*.py`), `ls`, `outline` (class/hàm kèm số dòng), `run_tests` (pytest của project, để tái hiện lỗi trước khi sửa; tối đa 2 lần).
    - Python chạy các lệnh với cùng luật bảo mật như mọi chỗ khác (không đọc `.env`/secret/`.hubignore`, không ra ngoài project) rồi gửi kết quả lại. Mỗi lượt công cụ tốn 1 request; tối đa `explore_rounds` lượt, gọi trùng lệnh thì vòng lặp dừng.
    - Model cũng có thể nêu sẵn việc cho vòng sau (`remaining`) hoặc một câu hỏi (`question`). Python kiểm tra đề xuất rồi hiển thị kế hoạch, những gì agent đã tự xem (`Đã tự xem (N): …`), danh sách file, các lệnh sẽ chạy và diff.
-4. **Bạn trả lời:** `y` = áp dụng · `n` = huỷ · `diff [số file]` = xem diff đầy đủ. Mọi nội dung khác đều được coi là huỷ.
+4. **Bạn trả lời:** `y` = áp dụng · `n` = huỷ · `diff [số file]` = xem diff đầy đủ (file dài chia thành nhiều phần: `diff tiếp`, hoặc `diff 1.3` = file 1 phần 3). Mọi nội dung khác đều được coi là huỷ.
 5. **Áp dụng và kiểm tra.** Agent áp dụng patch (có backup) rồi chạy kiểm tra. Sau đó Python tự rà soát: nếu có class/hàm mới chưa được đăng ký ở đâu, agent mới gọi thêm **một** lần review. Nếu còn `remaining`, agent sang vòng sau mà không cần review (vẫn xin duyệt). Nếu cần bạn quyết định, agent hỏi đúng một câu (trả lời bằng chữ, hoặc gõ `dừng` để kết thúc).
 6. **Báo cáo:**
    - Nội dung: file đã tạo/sửa, các vòng đã làm, kết quả kiểm tra, những gì Python nhận thấy, `git diff --stat`, đường dẫn backup, và `Gemini: N/M lần gọi`.
@@ -915,7 +915,7 @@ Chỉ chạy công cụ mà dự án thực sự dùng, qua allowlist:
   ảnh chụp trang. Không có trình duyệt thì chỉ kiểm tra cú pháp script bằng `node --check`. Bỏ qua template (Jinja, PHP) và app cần build (Vite, Next…).
 - Kiểm tra cả dự án (tsc, go, cargo, dotnet) có thể báo **lỗi có từ trước**. Lỗi chỉ nằm ở file mà patch không sửa và không dùng tới thì không mở vòng sửa lỗi (đỡ tốn request), mà ghi chú `lỗi có sẵn ở file khác` trong báo cáo.
 
-Lệnh được chạy bằng Python của dự án: `python_path` nếu đã đặt, nếu không thì `.venv`/`venv` trong dự án, nếu không có thì Python đang chạy hub. Nếu môi trường đó thiếu thư viện (ví dụ `torch`), agent báo "bỏ qua" kèm hướng dẫn, không coi đó là lỗi patch. Biến môi trường chứa `KEY`, `TOKEN`, `SECRET`, `PASSWORD` bị loại khỏi tiến trình kiểm tra.
+Lệnh được chạy bằng Python của dự án: `python_path` nếu đã đặt, nếu không thì `.venv`/`venv` trong dự án, nếu không có thì Python đang chạy hub. Nếu môi trường đó thiếu thư viện (ví dụ `torch`), agent báo "bỏ qua" kèm hướng dẫn, không coi đó là lỗi patch. Riêng import do chính patch thêm vào mà không có thật (gõ sai tên file, thư viện không cài và không khai báo ở đâu) là lỗi: agent sửa trước khi hỏi bạn. Biến môi trường chứa `KEY`, `TOKEN`, `SECRET`, `PASSWORD` bị loại khỏi tiến trình kiểm tra.
 
 Nếu kiểm tra thất bại, agent tự sửa (tối đa `max_repair_attempts` lần, không lặp vô hạn). Với `auto_repair` (mặc định bật), bạn chỉ duyệt patch đầu tiên:
 
@@ -1232,7 +1232,7 @@ HUB_RESEARCH_DEBUG=false
 | `/git diff [file]` | Diff so với commit gần nhất (file bí mật/riêng tư không hiển thị) | 0 |
 | `/git log` | 15 commit gần nhất | 0 |
 | `/git branch [tên]` | Không có tên: liệt kê nhánh. Có tên: tạo và chuyển sang (nhánh đã có thì chuyển sang) | 0 |
-| `/git commit ["message"]` | Stage mọi thay đổi **trừ file bí mật/riêng tư**, rồi commit. Không ghi message thì Gemini viết theo diff và phong cách các commit gần đây | 0–1 |
+| `/git commit ["message"]` | Stage mọi thay đổi **trừ file bí mật/riêng tư**, rồi commit. Còn dấu xung đột `<<<<<<<` của một lần gộp dở thì không commit. Không ghi message thì Gemini viết theo diff và phong cách các commit gần đây | 0–1 |
 | `/git commit push` | Commit rồi push trong một lần duyệt | 0–1 |
 | `/git push` | Push nhánh hiện tại (lần đầu: `push -u origin <nhánh>`) | 0 |
 | `/git pr ["tiêu đề"]` | Push nếu cần, rồi `gh pr create` vào nhánh mặc định. Không ghi tiêu đề thì Gemini viết tiêu đề và mô tả từ các commit | 0–1 |
@@ -1241,6 +1241,7 @@ HUB_RESEARCH_DEBUG=false
 - Trang duyệt ghi rõ nhánh, danh sách file, message/tiêu đề/mô tả và từng lệnh sẽ chạy. Lệnh lỗi thì dừng, các lệnh sau không chạy.
 - Chỉ commit đúng các file ghi trên trang duyệt: file xuất hiện sau đó không được thêm vào; đã đổi nhánh hoặc có file khác được stage thì dừng và báo.
 - **Không bao giờ:** force push, reset, rebase, xoá nhánh, commit file bí mật (file bí mật đã lỡ stage thì từ chối và hướng dẫn bỏ stage), hay thêm dòng `Co-Authored-By`/"Generated with" vào message và mô tả PR.
+- Dự án nằm trong một repo lớn hơn: `/git` làm việc với cả repo, và trang xin phép ghi rõ điều đó. Hook của repo (lint, test lúc commit) có tối đa 10 phút.
 - Message do Gemini viết dùng cùng diff đã lọc như `/review` và đi qua gateway (che key/email…). Mô tả PR chỉ dùng tiêu đề commit và `diff --stat`, không gửi code.
 - PR cần [GitHub CLI](https://cli.github.com) đã đăng nhập (`gh auth login`, bạn tự chạy trong terminal) và một nhánh khác nhánh mặc định. Nhánh đã có PR thì agent báo link thay vì tạo cái thứ hai.
 - Đăng nhập git/gh dùng cấu hình sẵn có trên máy bạn; hub không đọc hay lưu token. Lệnh không bao giờ chờ nhập mật khẩu trong terminal (`GIT_TERMINAL_PROMPT=0`).
@@ -1256,7 +1257,7 @@ HUB_RESEARCH_DEBUG=false
 | "chạy thử xem", "chạy lại đi" | Chương trình của project: `python main.py`, server Node; trang web thì mở trong trình duyệt ẩn và bấm thử các nút |
 | `/run build` | `npm run build` (hoặc `npx tsc --noEmit`), `go build ./...`, `cargo build`, `dotnet build` |
 | `/run install` | `pip install -r requirements.txt` (hoặc `-e .`) vào `.venv` của project, `npm/pnpm/yarn install`, `go mod download`, `cargo fetch` |
-| `/run <lệnh>` | Đúng lệnh đó; nhiều dòng = nhiều lệnh (tối đa 6). `pytest …` được hiểu là `python -m pytest …` |
+| `/run <lệnh>` | Đúng lệnh đó; nhiều dòng = nhiều lệnh (tối đa 6). `pytest …` được hiểu là `python -m pytest …`, nhận `-k`, `-m`, `-v`, `-s`, `--maxfail`, `--tb`, thư mục và `file.py::test` |
 | `… trong <project>` / `… @ <đường dẫn>` | Chạy ở project khác, vd `/run npm test trong shop` |
 
 - Phân loại giống [lệnh của Code Agent](#chạy-lệnh-cài-thư-viện-chạy-thử): kiểm tra/test/chạy file trong project chạy ngay; cài đặt, `npm start`, `npx` gói chưa cài, `make`/`mvn`/`gradle` và lệnh lạ chờ bạn trả lời `y` (hoặc số thứ tự từng lệnh); shell, xoá file, công cụ hệ thống/mạng, `&& | ; >`, đường dẫn tuyệt đối và git ngoài `init` bị chặn. Cài Python luôn vào `.venv` của project (chưa có thì hỏi tạo trước), không cài vào môi trường của hub.
@@ -1304,7 +1305,7 @@ Các lệnh dưới đây chạy bằng code nên đa số **không tốn reques
 
 | Lệnh | Làm gì | Request |
 |---|---|---|
-| `/stop` | Dừng việc đang chạy, kể cả lúc đang chờ model hoặc chạy lệnh | 0 |
+| `/stop` | Dừng việc đang chạy, kể cả lúc đang chờ model, chạy lệnh, chạy test hoặc commit/push | 0 |
 | `/remind` · "30 phút nữa nhắc tôi cho bé uống sữa" | Nhắc một lần hoặc lặp lại; tin nhắc có nút Xong / nhắc lại sau | 0 |
 | `/timer` · "45 phút nữa tắt video" | Hẹn giờ tắt video, tắt tiếng, khoá máy, cho máy ngủ, tắt máy (chừa 60 giây để huỷ) | 0 |
 | "mở youtube hoạt hình" · "mở chrome bật youtube" · "tìm video …" rồi "chọn 2" | Phát YouTube trong Chrome của bạn, lên trước và toàn màn hình; chọn video khác vẫn dùng tab đó | 0 |

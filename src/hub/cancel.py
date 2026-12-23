@@ -5,7 +5,7 @@ sets a flag, and the running agent leaves at its next safe point:
 
 * ``progress.report(...)`` (every slow step of every agent announces itself there) and the LLM gateway,
 * an LLM call that is already on its way: the hub stops waiting for it (the request itself is already spent),
-* a command the agent started (tests, build): killed with its children, see ``commands.run_process``.
+* a command the agent started (tests, build): killed with its children, see ``hub.process``.
 
 Several turns may run at the same time (a question answered while the Code Agent works): each has its own ``Turn``, found
 through a context variable, so ``check()`` only leaves the turn it is called in. Threads of a turn get the context from

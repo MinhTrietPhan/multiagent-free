@@ -160,7 +160,7 @@ def build_run_graph(checkpointer=None, settings_loader=load_settings):
         plan = state.get("run_plan") or {}
         root = Path(plan["root"])
         allowed = set(plan.get("allowed") or [])
-        timeout = settings_loader().command_timeout
+        settings = settings_loader()
         results, ask_number, stopped = [], 0, ""
         for command in cmd.from_dicts(plan.get("commands", [])):
             base = {"cmd": command.text, "ok": True, "skipped": True, "output": "", "seconds": 0.0}
@@ -173,7 +173,7 @@ def build_run_graph(checkpointer=None, settings_loader=load_settings):
                     results.append({**base, "note": "bạn không cho phép"})
                     continue
             progress(f"Chạy `{command.text}`…")
-            result = cmd.run_command(command, root, timeout)
+            result = cmd.run_command(command, root, settings.command_timeout, getattr(settings, "python_path", ""))
             results.append(result)
             if not result["ok"] and command.kind in {"venv", "install"}:
                 stopped = "Dừng: bước cài đặt lỗi nên các lệnh sau sẽ không chạy đúng."

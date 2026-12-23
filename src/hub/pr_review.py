@@ -72,6 +72,31 @@ def _gh(runner, args: list[str], root: Path, input: str = "") -> str:
     return text
 
 
+def count_lines(diff: str) -> tuple[int, int]:
+    """(+lines, -lines) of a diff. "+++" is a header only before the first @@: after it, it is an added "++i;"."""
+    added = removed = 0
+    body = False
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            body = False
+        elif line.startswith("@@"):
+            body = True
+        elif body:
+            added += line.startswith("+")
+            removed += line.startswith("-")
+    return added, removed
+
+
+def unquoted(name: str) -> str:
+    """git writes "b/b\\303\\240i1.py" for b/bài1.py. Read back, or the secret and private rules would not know the file."""
+    if not (len(name) > 1 and name.startswith('"') and name.endswith('"')):
+        return name
+    plain = {b"n": b"\n", b"t": b"\t", b"r": b"\r", b"a": b"\a", b"b": b"\b", b"f": b"\f", b"v": b"\v"}
+    raw = re.sub(rb"\\([0-7]{3}|.)", lambda m: bytes([int(m.group(1), 8) & 255]) if len(m.group(1)) == 3 else plain.get(m.group(1), m.group(1)),
+                 name[1:-1].encode("utf-8"))
+    return raw.decode("utf-8", "replace")
+
+
 def split_files(diff: str) -> list[tuple[str, str]]:
     """[(path, diff of that file)] from a unified diff."""
     files: list[tuple[str, str]] = []
@@ -80,8 +105,8 @@ def split_files(diff: str) -> list[tuple[str, str]]:
         if line.startswith("diff --git "):
             if current:
                 files.append((current, "\n".join(lines)))
-            match = re.match(r"diff --git a/(.+?) b/(.+)$", line)
-            current, lines = (match.group(2) if match else line[11:]), [line]
+            match = re.match(r'diff --git (?:"a/.*?"|a/.+?) ("b/.+"|b/.+)$', line)
+            current, lines = (unquoted(match.group(1)).removeprefix("b/") if match else line[11:]), [line]
         elif current:
             lines.append(line)
     if current:
@@ -97,7 +122,7 @@ def numbered(file_diff: str) -> tuple[str, set[int]]:
         if hunk:
             new = int(hunk.group(1))
             out.append(line)
-        elif new is None or line.startswith(("+++", "---", "\\")):
+        elif new is None or line.startswith("\\"):           # headers; "\\ No newline at end of file"
             out.append(line)
         elif line.startswith("-"):
             out.append(f"     {line}")
@@ -140,8 +165,7 @@ def collect(number: int, root: Path, runner=ops.run, max_chars: int = 20000) -> 
             skipped.append(f"{path}: nhị phân")
             continue
         body, lines = numbered(text)
-        changed = sum(1 for l in text.splitlines() if l[:1] in "+-" and not l.startswith(("+++", "---")))
-        pieces.append((changed, path, body, lines))
+        pieces.append((sum(count_lines(text)), path, body, lines))
     pieces.sort(key=lambda p: -p[0])
     per_file = max_chars if len(pieces) == 1 else max(max_chars // 3, 4000)
     parts, used = [], 0
@@ -160,7 +184,7 @@ def collect(number: int, root: Path, runner=ops.run, max_chars: int = 20000) -> 
 def check_findings(review: PRReview, valid: dict[str, set[int]]) -> list[dict]:
     kept = []
     for finding in review.findings[:12]:
-        path = finding.file.strip().lstrip("./").replace("\\", "/")
+        path = finding.file.strip().replace("\\", "/").removeprefix("./")
         match = path if path in valid else next((p for p in valid if p.endswith("/" + path) or path.endswith(p)), "")
         if not match:
             continue                                   # a file that is not in the PR: invented, dropped

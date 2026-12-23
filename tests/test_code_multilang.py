@@ -1,7 +1,6 @@
 """Code Agent: commands and checks for JS/TS, Go, Rust, .NET; asking for unfamiliar commands one by one;
 web research from the tool loop."""
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -175,7 +174,7 @@ def test_old_errors_in_untouched_files_do_not_start_a_repair(tmp_path):
 def test_run_checks_reports_old_errors_as_a_note(tmp_path, monkeypatch):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "old.ts").write_text("let x: number = 'a'\n")
-    monkeypatch.setattr(ct.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a[0], 2, TSC_OUT, ""))
+    monkeypatch.setattr(ct.gate, "run_here", lambda *a: ct.gate.Done(2, TSC_OUT))
     result = ct.run_checks(tmp_path, [["/usr/bin/node", *ck.TSC_ARGS]], 30, ct.ToolBudget(10), changed=["src/new.ts"])
     assert result[0]["ok"] and "lỗi có sẵn ở file khác" in result[0]["note"] and result[0]["cmd"] == "tsc --noEmit"
     result = ct.run_checks(tmp_path, [["/usr/bin/node", *ck.TSC_ARGS]], 30, ct.ToolBudget(10), changed=["src/old.ts"])
@@ -185,8 +184,7 @@ def test_run_checks_reports_old_errors_as_a_note(tmp_path, monkeypatch):
 def test_run_tests_tool_uses_the_project_test_runner(tmp_path, monkeypatch, fake_tools):
     (tmp_path / "go.mod").write_text("module x\n")
     seen = []
-    monkeypatch.setattr(ct.subprocess, "run",
-                        lambda argv, **k: seen.append(argv) or subprocess.CompletedProcess(argv, 0, "ok  x 0.1s", ""))
+    monkeypatch.setattr(ct.gate, "run_here", lambda argv, *a: seen.append(argv) or ct.gate.Done(0, "ok  x 0.1s"))
     settings = cl_settings()
     text = cl.tool_run_tests(tmp_path, "", settings, ct.ToolBudget(10))
     assert seen == [["/usr/bin/go", "test", "./..."]] and text.startswith("[OK] go test ./...")

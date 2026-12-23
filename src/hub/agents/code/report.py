@@ -13,6 +13,7 @@ from .tools import display_command
 
 YES = {"y", "yes", "ok", "oke", "okay", "có", "co", "đồng ý", "dong y", "duyệt", "duyet",
        "approve", "apply", "áp dụng", "ap dung"}
+_DIFF_ANSWER = re.compile(r"diff(?:\s+(\d+)(?:[\s.](\d+))?|\s+(tiếp|tiep|next))?")
 PAGE_CHARS = 3300
 PROMPT_CHARS = 3500
 
@@ -22,10 +23,37 @@ def parse_approval(answer) -> tuple[str, int | None]:
     text = str(answer or "").strip().casefold().strip(".! ")
     if text in YES:
         return "yes", None
-    match = re.fullmatch(r"diff(?:\s+(\d+))?", text)
+    match = _DIFF_ANSWER.fullmatch(text)
     if match:
         return "diff", int(match.group(1)) if match.group(1) else 1
     return "no", None
+
+
+def next_page(state: dict, where: tuple[int, int] | None, answer) -> tuple[int, int]:
+    """(file, part) that this answer asks for: "diff", "diff 2", "diff 2.3", or "diff tiếp" after ``where``."""
+    match = _DIFF_ANSWER.fullmatch(str(answer or "").strip().casefold().strip(".! "))
+    changes = state.get("changes") or []
+    if match is None or not match.group(3):
+        return (int(match.group(1)), int(match.group(2) or 1)) if match and match.group(1) else (1, 1)
+    if where is None or not changes:
+        return 1, 1
+    file = min(max(where[0], 1), len(changes))
+    if where[1] < len(diff_parts(changes[file - 1]["diff"])):
+        return file, where[1] + 1
+    return file % len(changes) + 1, 1
+
+
+def diff_parts(diff_text: str) -> list[str]:
+    """The whole diff in pieces that fit a message: whole lines, an endless line cut into several."""
+    parts, lines, size = [], [], 0
+    for line in diff_text.split("\n"):
+        for piece in [line[i:i + PAGE_CHARS] for i in range(0, len(line), PAGE_CHARS)] or [""]:
+            if lines and size + len(piece) + 1 > PAGE_CHARS:
+                parts.append("\n".join(lines))
+                lines, size = [], 0
+            lines.append(piece)
+            size += len(piece) + 1
+    return [*parts, "\n".join(lines)]
 
 
 def _clip(text: str, limit: int) -> str:
@@ -178,16 +206,18 @@ def _run_hint(state: dict) -> str | None:
     return f"Chạy: cd \"{root}\" rồi {first}`{command}`"
 
 
-def render_diff_page(state: dict, number: int | None) -> str:
+def render_diff_page(state: dict, number: int | None, part: int = 1) -> str:
     changes = state.get("changes") or []
     if not changes:
         return "Không có diff để hiển thị. Trả lời y / n."
     index = min(max((number or 1), 1), len(changes)) - 1
     change = changes[index]
-    preview, hidden = _preview(change["diff"], PAGE_CHARS)
-    note = f"\n(còn {hidden} dòng nữa chưa hiển thị)" if hidden else ""
-    return (f"Diff file {index + 1}/{len(changes)}: {change['path']}\n{_fence(preview)}{note}\n\n"
-            "Trả lời: y = áp dụng · n = huỷ · diff <số> = xem file khác. Nội dung khác = huỷ.")
+    parts = diff_parts(change["diff"])
+    part = min(max(part, 1), len(parts))
+    which = f" · phần {part}/{len(parts)}" if len(parts) > 1 else ""
+    more = "diff tiếp = xem phần sau · " if part < len(parts) else ""
+    return (f"Diff file {index + 1}/{len(changes)}: {change['path']}{which}\n{_fence(parts[part - 1])}\n\n"
+            f"Trả lời: y = áp dụng · n = huỷ · {more}diff <số> = xem file khác. Nội dung khác = huỷ.")
 
 
 def latest_results(results: list[dict] | None) -> list[dict]:

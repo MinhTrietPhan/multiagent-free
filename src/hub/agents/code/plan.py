@@ -230,7 +230,8 @@ def start_branch(plan: dict, runner=ops.run) -> str:
     if repo.branch == plan["branch"]:
         return ""
     exists = runner("git", ["show-ref", "--verify", "--quiet", f"refs/heads/{plan['branch']}"], root)[0] == 0
-    code, out = runner("git", ["switch", plan["branch"]] if exists else ["switch", "-c", plan["branch"]], root)
+    code, out = runner("git", ["switch", plan["branch"]] if exists else ["switch", "-c", plan["branch"]], root,
+                       "", ops.WRITE_TIMEOUT)
     return "" if code == 0 else (out.strip().splitlines() or ["git switch lỗi"])[-1][:200]
 
 
@@ -240,15 +241,15 @@ def commit_step(root: str | Path, files: list[str], message: str, runner=ops.run
     repo = ops.repo_info(root, runner)
     if repo is None:
         return "", "không có git"
-    changed = {path for _, path in ops.changes(root, runner)}
-    paths = [f for f in dict.fromkeys(files) if f in changed and not ops._skip_reason(root, f)]
+    changed = {path for _, path in ops.changes(root, runner)}           # named from the top of the repository
+    paths = [f for f in dict.fromkeys(files) if repo.prefix + f in changed and not ops._skip_reason(repo.top, repo.prefix + f)]
     if not paths:
         return "", "không có thay đổi để commit"
     code, out = runner("git", ["add", "--", *paths], root)
     if code != 0:
         return "", f"git add lỗi: {out[-200:]}"
     code, out = runner("git", ["commit", "-q", "-m", ops.clean_message(message, 200) or "Hub step", "--", *paths],
-                       root)
+                       root, "", ops.WRITE_TIMEOUT)
     if code != 0:
         return "", f"git commit lỗi: {out.strip()[-300:]}"
     return (ops._out(runner, ["rev-parse", "--short", "HEAD"], root) or "").strip(), ""
@@ -274,7 +275,7 @@ def step_request(plan: dict, index: int) -> str:
     if step.get("check"):
         lines.append(f"Kiểm tra: {step['check']}")
     lines.append("CHỈ làm bước này (các bước sau sẽ làm riêng); dự án phải chạy được sau bước này. "
-                 "Nếu bước này đã được làm xong ở bước trước thì không sửa gì và nói rõ trong analysis.")
+                 "Nếu bước này đã được làm xong ở bước trước thì không sửa gì, đặt already_done=true và nói rõ trong analysis.")
     return "\n".join(lines)
 
 

@@ -5,6 +5,7 @@ Rules are deterministic Python; Gemini output is never trusted to respect them.
 from __future__ import annotations
 
 import fnmatch
+import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from ...privacy import SECRET_DIRS, SECRET_NAMES, TEMPLATE_SUFFIXES, is_private_path, is_secret_path  # noqa: F401
@@ -109,6 +110,34 @@ def _safe_arg(arg: str) -> bool:
     return not any(".." in PurePath.parts for PurePath in (PurePosixPath(arg), PureWindowsPath(arg)))
 
 
+_PYTEST_FLAG = re.compile(r"-[qvxsl]+|-r[A-Za-z]+|--(?:verbose|quiet|exitfirst|showlocals|no-header|no-summary|disable-warnings|collect-only|co|"
+                          r"strict-markers|maxfail=\d+|durations=\d+|tb=(?:auto|long|short|line|native|no)|color=(?:yes|no|auto)|"
+                          r"show-capture=(?:no|stdout|stderr|log|all))")
+_PYTEST_VALUE = {"-k": r"(?!-)[\w .()\[\]=,:-]+", "-m": r"(?!-)[\w .()=,-]+", "--maxfail": r"\d+", "--durations": r"\d+",
+                 "--tb": r"auto|long|short|line|native|no", "-W": r"ignore|default|error"}
+
+
+def pytest_problem(args: list[str]) -> str:
+    """Why these arguments of pytest are not accepted ("" = they are): which tests to run and how to print them. No option
+    that loads a plugin or another config, or that writes or deletes files (``--basetemp`` empties the folder it gets)."""
+    rest = list(args)
+    while rest:
+        arg = rest.pop(0)
+        if arg in _PYTEST_VALUE:
+            if not rest or not re.fullmatch(_PYTEST_VALUE[arg], rest.pop(0)):
+                return f"tham số của `{arg}` thiếu hoặc không hợp lệ"
+        elif arg.startswith("-"):
+            if not _PYTEST_FLAG.fullmatch(arg):
+                return f"pytest qua hub chưa nhận `{arg}` (dùng được: -k, -m, -v, -s, -l, --maxfail, --tb, --durations, file, thư mục, file.py::test)"
+        else:
+            path, _, test = arg.partition("::")
+            if not _safe_arg(path) or test and (not path.endswith(".py") or not re.fullmatch(r"[\w\[\]:., ()=+/-]+", test)):
+                return f"`{arg}` không phải file hay thư mục test trong dự án"
+            if not path.endswith(".py") and "." in PurePosixPath(path).name.strip("."):
+                return f"`{arg}` không phải file test Python"
+    return ""
+
+
 def is_allowed_command(argv: list[str], python: str) -> bool:
     """Allowlist: only the project's Python running compileall / ruff check / pytest."""
     if not argv or argv[0] != python:
@@ -123,10 +152,12 @@ def is_allowed_command(argv: list[str], python: str) -> bool:
         return len(rest) > 3 and rest[2] == "check" and all(_safe_arg(a) for a in rest[3:])
     if rest[:2] == ["-m", "pytest"]:
         args = rest[2:]
-        if args[:2] != ["-q", "-x"]:
+        if args[:1] == ["-q"]:
+            args = args[1:]
+        if args[:1] != ["-x"]:
             return False
-        args = args[2:]
+        args = args[1:]
         if args[:2] == ["-p", "no:cacheprovider"]:
             args = args[2:]
-        return all(a.endswith(".py") and _safe_arg(a) for a in args)  # whole suite, or specific test files
+        return not pytest_problem(args)               # the whole suite, or some of it
     return False

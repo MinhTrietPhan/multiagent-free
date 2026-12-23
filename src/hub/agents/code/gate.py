@@ -7,8 +7,8 @@ other file of this computer. When no container can be started it is NOT run at a
     with draft(project):            # everything the Code Agent starts in here is unapproved code
         execute(argv, cwd, …)       # container, or NOT_RUN and the reason
 
-Every runner of the Code Agent starts its programs through ``execute`` (or ``boxed_process`` for commands.py), which is
-plain ``subprocess.run`` when no draft is being tried. ``HUB_SANDBOX=host`` takes the gate away.
+Every runner of the Code Agent starts its programs through ``execute`` (or ``boxed_process`` for commands.py), which
+just runs them when no draft is being tried. ``HUB_SANDBOX=host`` takes the gate away.
 
 The container needs the project's libraries. They are what the project imports or declares AND this computer already
 has for it, in the same versions, installed once into a Docker volume of that project (``_prepare_python``); for Node
@@ -27,6 +27,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ... import process
 from ...memory.store import data_dir
 from ...progress import report as progress
 from . import sandbox
@@ -34,6 +35,7 @@ from . import sandbox
 NOT_RUN = -7001                       # returncode of a program the gate did not start
 PREPARE_SECONDS, PREPARE_AGAIN = 420, 600.0
 OUT = "/hub/out"
+KEPT_OUTPUT = 1_000_000               # characters of a check that never stops printing
 _PYTHON = re.compile(r"^(?:python(?:\d(?:\.\d+)?)?w?|py)$")
 _NODE = {"node", "npm", "npx"}
 # The container lacks something this computer may have: says nothing about the code
@@ -172,14 +174,14 @@ def execute(argv: list[str], cwd: Path, timeout: float, env: dict[str, str], out
     now = drafting()
     safe = reads_only(argv, cwd) if now else None
     if now is None or safe:
-        started = time.monotonic()
-        try:
-            done = subprocess.run(safe or argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env,
-                                  encoding="utf-8", errors="replace")
-        except subprocess.TimeoutExpired:
-            return Done(None, "", time.monotonic() - started)
-        return Done(done.returncode, ((done.stdout or "") + (done.stderr or "")).strip(), time.monotonic() - started)
+        return run_here(safe or argv, cwd, timeout, env)
     return boxed_process(argv, Path(cwd), timeout, env, out)
+
+
+def run_here(argv: list[str], cwd: Path, timeout: float, env: dict[str, str]) -> Done:
+    # stderr after stdout: the callers read the end, and a program writing to a file prints its error before its text
+    done = process.run(argv, cwd, timeout, env, merge=False)
+    return Done(done.code, "" if done.code is None else (done.out + done.err).strip()[-KEPT_OUTPUT:], done.seconds)
 
 
 def boxed_process(argv: list[str], cwd: Path, timeout: float, env: dict[str, str], out: Path | None = None) -> Done:

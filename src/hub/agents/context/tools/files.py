@@ -8,8 +8,8 @@ from ....project_files import is_ignored_path, iter_project_files
 
 def _git_files(root: Path) -> list[str] | None:
     try:
-        r = subprocess.run(['git', '-C', str(root), 'ls-files', '--cached', '--others', '--exclude-standard'], capture_output=True, text=True, check=True)
-        return [l for l in r.stdout.splitlines() if l]
+        r = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], capture_output=True, check=True)
+        return [l for l in r.stdout.decode('utf-8', 'replace').split('\0') if l]      # -z: "bài1.py" as it is, not quoted
     except Exception:
         swallowed()
         return None

@@ -45,6 +45,8 @@ def buttons_for(question: str) -> list[list[tuple[str, str]]]:
         page = _DIFF_PAGE.search(text)
         if page:
             current, total = int(page.group(1)), int(page.group(2))
+            if "diff tiếp = " in text.rsplit("Trả lời:", 1)[-1]:
+                rows.append([("📄 Xem phần sau", "diff tiếp")])
             if total > 1:
                 nxt = current % total + 1
                 rows.append([(f"📄 Diff file {nxt}/{total}", f"diff {nxt}")])

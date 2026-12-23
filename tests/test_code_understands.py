@@ -218,7 +218,7 @@ def test_a_draft_runs_with_the_projects_own_venv(tmp_path, monkeypatch):
         (root / ".venv" / rel).symlink_to(sys.executable)
     plan = ct.plan_checks(root, ["main.py"])
     assert str(root / ".venv") in plan[0][0]
-    monkeypatch.setattr(ct.subprocess, "run", lambda argv, **kw: ct.subprocess.CompletedProcess(argv, 0, "", ""))
+    monkeypatch.setattr(ct.gate, "run_here", lambda *a: ct.gate.Done(0))
     with Shadow(root) as sh:
         results = ct.run_checks(sh.root, plan, 30, ct.ToolBudget(10))
     assert [r["ok"] for r in results] == [True], results
@@ -442,7 +442,7 @@ def test_a_box_is_filled_before_its_button_is_pressed(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("text,tier", [("pytest", "auto"), ("pytest test_cart.py", "auto"), ("python -m pytest test_cart.py", "auto"),
-                                       ("pytest -k login", "ask"), ("pytest ../x.py", "deny")])
+                                       ("pytest -k login", "auto"), ("pytest --cov=src", "ask"), ("pytest ../x.py", "deny")])
 def test_pytest_alone_runs_like_python_m_pytest(tmp_path, text, tier):
     from hub.agents.code.commands import classify_command
     found = classify_command(text, tmp_path)

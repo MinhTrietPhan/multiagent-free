@@ -102,6 +102,18 @@ def is_private_path(rel: str | Path, root: str | Path | None = None) -> bool:
     return any(_match(text, pattern) for pattern in private_patterns(root))
 
 
+def is_private_in_repo(rel: str | Path, top: str | Path) -> bool:
+    """The same for a path inside a repository: the .hubignore of every folder on the way to the file counts, so a
+    project that is one folder of a larger repository keeps its own list."""
+    parts = [p for p in str(rel).replace("\\", "/").split("/") if p]
+    folder = Path(top)
+    for i in range(max(1, len(parts))):
+        if is_private_path("/".join(parts[i:]), folder):
+            return True
+        folder = folder / parts[i] if parts else folder
+    return False
+
+
 # --------------------------------------------------------------------------- content
 PLACEHOLDER = re.compile(r"⟦\s*([A-Z]+)_(\d+)\s*⟧")
 

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import ast
+import codecs
+import contextlib
 import difflib
 import hashlib
 import json
@@ -63,6 +65,7 @@ def read_text_file(path: Path) -> tuple[str, str, str]:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError("file không phải UTF-8") from exc
+    text = text.removeprefix("\ufeff")                    # the mark of Windows editors is not part of the code (see _file_change)
     newline = "\r\n" if "\r\n" in text else "\n"
     return text.replace("\r\n", "\n"), newline, hashlib.sha256(raw).hexdigest()
 
@@ -790,18 +793,19 @@ def _file_change(root: Path, rel: str, group: list[dict], elsewhere: str, rules:
     if target.exists() and not target.is_file():
         raise _BadEdit(f"{rel}: không phải file thường.")
     original = digest = None
-    newline = "\n"
+    newline, bom = "\n", False
     if target.exists():
         try:
             original, newline, digest = read_text_file(target)
         except (ValueError, OSError) as exc:
             raise _BadEdit(f"{rel}: không đọc được ({exc}).") from exc
         raw = target.read_bytes()
+        bom = raw.startswith(codecs.BOM_UTF8)
         if raw.count(b"\r\n") and raw.count(b"\n") > raw.count(b"\r\n"):
             rules.warnings.append(f"{rel}: newline hỗn hợp (CRLF và LF), sẽ chuẩn hoá về CRLF.")
     text = original
     for number, edit in enumerate(group, 1):
-        text = _apply_edit(rel, number, edit, text, original, elsewhere, rules)
+        text = _apply_edit(rel, number, edit, text, original, elsewhere, rules).removeprefix("\ufeff")
     if text == original:
         return None
     if len(text.encode("utf-8")) > MAX_FILE_BYTES:
@@ -817,7 +821,7 @@ def _file_change(root: Path, rel: str, group: list[dict], elsewhere: str, rules:
     after = top_symbols_any(rel, text)
     return {
         "path": rel, "action": "create" if original is None else "modify", "new_text": text,
-        "newline": newline, "orig_hash": digest, "diff": diff, "added": added, "removed": removed,
+        "newline": newline, "bom": bom, "orig_hash": digest, "diff": diff, "added": added, "removed": removed,
         # Used by the deterministic review: new definitions and the ones that already existed.
         "added_symbols": [s for s in after if s not in before], "siblings": before,
         "removed_symbols": [s for s in before if s not in after],
@@ -876,13 +880,23 @@ class ApplyResult:
     backup_dir: str = ""
 
 
+def file_bytes(change: dict) -> bytes:
+    """A change as it is written: the newlines and the byte order mark the file had."""
+    return (codecs.BOM_UTF8 if change.get("bom") else b"") + change["new_text"].replace("\n", change["newline"]).encode("utf-8")
+
+
 def _atomic_write(target: Path, data: bytes) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".code-agent.tmp")
-    tmp.write_bytes(data)
-    if target.exists():
-        shutil.copymode(target, tmp)
-    os.replace(tmp, target)
+    try:
+        tmp.write_bytes(data)
+        if target.exists():
+            shutil.copymode(target, tmp)
+        os.replace(tmp, target)
+    except BaseException:                                  # the file is open elsewhere: no .tmp stays in the project
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
 
 
 MANIFEST = ".hub-undo-manifest.json"   # unusual name: never collides with a backed-up project file
@@ -963,7 +977,7 @@ def apply_changes(root: Path, changes: list[dict], backup_root: Path, note: str 
     written: list[tuple[dict, Path]] = []
     try:
         for change, target in targets:
-            _atomic_write(target, change["new_text"].replace("\n", change["newline"]).encode("utf-8"))
+            _atomic_write(target, file_bytes(change))
             written.append((change, target))
         cancel.note_change()
     except Exception as exc:  # roll back everything written so far
@@ -994,11 +1008,16 @@ def _git(root: Path, args: list[str], timeout: int = 20) -> str | None:
     if not args or args[0] not in GIT_READ_ONLY:
         raise ValueError(f"git subcommand không nằm trong allowlist: {args[:1]}")
     try:
-        done = subprocess.run(["git", "-C", str(root), "--no-pager", *args], capture_output=True, text=True,
+        done = subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=false", "--no-pager", *args], capture_output=True, text=True,
                               timeout=timeout, encoding="utf-8", errors="replace")
     except (OSError, subprocess.TimeoutExpired):
         return None
     return done.stdout if done.returncode == 0 else None
+
+
+def git_names(root: Path, args: list[str]) -> list[str]:
+    """File names of a git listing. -z: git writes any other list with quotes and codes for some names."""
+    return [name for name in (_git(root, [*args, "-z"]) or "").split("\0") if name]
 
 
 def git_dirty_paths(root: Path) -> set[str] | None:
@@ -1007,8 +1026,7 @@ def git_dirty_paths(root: Path) -> set[str] | None:
         return None
     out = set()
     for extra in ([], ["--cached"]):
-        text = _git(root, ["diff", "--name-only", "--relative", *extra])
-        out.update(line.strip() for line in (text or "").splitlines() if line.strip())
+        out.update(git_names(root, ["diff", "--name-only", "--relative", *extra]))
     return out
 
 

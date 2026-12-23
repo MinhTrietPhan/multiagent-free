@@ -1,6 +1,6 @@
 """The last review (local /review or /review pr N), kept so `/code sửa theo review` can act on it.
 
-Stored under ``<data dir>/reviews``: ``last.json`` plus ``pr-<repo>-<n>.json`` for pull requests. Nothing is written
+Stored under ``<data dir>/reviews``: ``last.json``, ``last-<project>.json`` plus ``pr-<project>-<n>.json`` for pull requests. Nothing is written
 into the project.
 """
 from __future__ import annotations
@@ -35,7 +35,8 @@ def save(root: str | Path, kind: str, title: str, text: str, findings: list[dict
     payload = json.dumps(record, ensure_ascii=False, indent=1)
     if number is not None:
         (folder / f"pr-{repo_key(root)}-{number}.json").write_text(payload, encoding="utf-8")
-    (folder / "last.json").write_text(payload, encoding="utf-8")
+    for name in ("last.json", f"last-{repo_key(root)}.json"):
+        (folder / name).write_text(payload, encoding="utf-8")
     return record
 
 
@@ -44,10 +45,14 @@ def load(root: str | Path | None = None, number: int | None = None) -> dict | No
     if number is not None and root is not None:
         path = folder / f"pr-{repo_key(root)}-{number}.json"
     else:
-        path = folder / "last.json"
+        path = folder / (f"last-{repo_key(root)}.json" if root is not None else "last.json")
+        if root is not None and not path.is_file():
+            path = folder / "last.json"                    # saved before every project had its own
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        return None
+    if root is not None and repo_key(record.get("root") or "") != repo_key(root):
         return None
     if number is not None and record.get("number") != number:
         return None
@@ -80,19 +85,20 @@ def as_context(record: dict) -> str:
     return f"{head}\n{body[:MAX_CONTEXT_CHARS]}"
 
 
-def context_for(text: str) -> str:
-    """'' unless the request asks to act on a review and one is stored ("sửa theo review PR #12")."""
+def context_for(text: str, root: str | Path | None = None) -> str:
+    """'' unless the request asks to act on a review and one is stored ("sửa theo review PR #12"). With ``root``: a review
+    of that project only."""
     if not wants_review(text):
         return ""
     number = re.search(r"#\s*(\d+)|\bpr\s*(\d+)", _fold(text))
     record = None
     if number:
         wanted = int(number.group(1) or number.group(2))
-        last = load()
+        last = load() if root is None else {"root": root}
         if last and last.get("number") == wanted:
             record = last
         elif last:
             record = load(last.get("root"), wanted)
     else:
-        record = load()
+        record = load(root)
     return as_context(record) if record else ""

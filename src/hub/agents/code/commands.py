@@ -31,18 +31,14 @@ import os
 import re
 import shlex
 import shutil
-import signal
-import subprocess
 import sys
-import tempfile
-import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from ... import cancel
+from ... import process
 from .checks import NPM_PLACEHOLDER, npm_scripts, package_json
 from .effects import compiler_effects, script_changes, tool_changes
-from .security import is_allowed_command
+from .security import is_allowed_command, pytest_problem
 
 SMOKE_SECONDS = 8
 NPM_SMOKE_SECONDS = 20
@@ -116,9 +112,11 @@ def _python_command(text: str, args: list[str], root: Path) -> Command:
         return _pip_command(text, args[2:])
     if args[:1] == ["-m"] and len(args) >= 2 and args[1] in {"pytest", "compileall", "ruff"}:
         if args[1] == "pytest":
-            files = [a for a in args[2:] if not a.startswith("-")]
-            if all(f.endswith(".py") and _safe_rel(f) for f in files):
-                return Command(text, AUTO, "check", "chạy test", parts=["-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *files])
+            if why := pytest_problem(args[2:]):
+                return _deny(text, why)
+            own = [a for a in args[2:] if not re.fullmatch(r"-[qx]+", a)]                 # these two are always there: -qq hides the result
+            quiet = [] if any(re.fullmatch(r"-[qxsl]*v[qvxsl]*|--verbose", a) for a in own) else ["-q"]
+            return Command(text, AUTO, "check", "chạy test", parts=["-m", "pytest", *quiet, "-x", "-p", "no:cacheprovider", *own])
         return _deny(text, "chỉ chạy pytest với file test trong dự án (compileall/ruff do Python tự chạy)")
     if args[0] == "-m" and len(args) >= 2:
         module = args[1]
@@ -186,7 +184,7 @@ def classify_command(text: str, root: Path) -> Command:
         return _pip_command(raw, argv[1:])
     if name in {"pytest", "pytest.exe"}:               # the same thing as `python -m pytest`, which runs without asking
         tests = _python_command(raw, ["-m", "pytest", *argv[1:]], root)
-        if tests.tier == AUTO:
+        if tests.tier == AUTO:                         # other options: an unfamiliar command, the user is asked
             return tests
     if name in {"node", "node.exe"}:
         return _node_command(raw, argv[1:], root)
@@ -417,61 +415,10 @@ def resolve_program(program: str, root: Path) -> tuple[str | None, str]:
     return (exe, "") if exe else (None, f"máy chưa cài `{program}`")
 
 
-def _kill_tree(proc: subprocess.Popen) -> None:
-    try:
-        if sys.platform == "win32":
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-        else:
-            os.killpg(proc.pid, signal.SIGKILL)
-    except (OSError, subprocess.SubprocessError):
-        pass
-    try:
-        proc.kill()
-    except OSError:
-        pass
-
-
-def _wait(proc: subprocess.Popen, timeout: float) -> int:
-    """proc.wait(timeout) that also ends on /stop."""
-    if not cancel.active():
-        return proc.wait(timeout=timeout)
-    end = time.monotonic() + timeout
-    while True:
-        try:
-            return proc.wait(timeout=max(0.01, min(cancel.POLL, end - time.monotonic())))
-        except subprocess.TimeoutExpired:
-            if time.monotonic() >= end:
-                raise
-            cancel.check()
-
-
 def run_process(argv: list[str], cwd: Path, timeout: int, env: dict[str, str]) -> tuple[int | None, str, float]:
-    """(returncode or None on timeout, output tail, seconds). Output goes through a temp file, not a pipe."""
-    flags = {}
-    if sys.platform == "win32":
-        flags["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
-    else:
-        flags["start_new_session"] = True
-    started = time.monotonic()
-    with tempfile.TemporaryFile() as out:
-        proc = subprocess.Popen(argv, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                env=env, **flags)
-        try:
-            code: int | None = _wait(proc, timeout)
-        except cancel.Stopped:
-            _kill_tree(proc)
-            raise
-        except subprocess.TimeoutExpired:
-            _kill_tree(proc)
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                pass
-            code = None
-        out.seek(0)
-        text = out.read().decode("utf-8", errors="replace")
-    return code, text.strip()[-OUTPUT_CAP:], time.monotonic() - started
+    """(returncode or None on timeout, output tail, seconds). Ends on /stop, with everything it started."""
+    done = process.run(argv, cwd, timeout, env)
+    return done.code, done.out.strip()[-OUTPUT_CAP:], done.seconds
 
 
 def _missing_module(output: str, root: Path) -> str | None:
@@ -676,7 +623,10 @@ def run_command(command: Command, root: Path, default_timeout: int, python: str 
     if smoke and re.search(r"\bEOFError\b", output):
         result.update(ok=True, note="chương trình chờ nhập từ bàn phím (đã chạy tới bước nhập)")
         return result
-    if re.search(r"Cannot find module|ERR_MODULE_NOT_FOUND", output) and not (Path(root) / "node_modules").is_dir():
+    gone = re.search(r"Cannot find (?:module|package) '([^']+)'", output)
+    # './utils' or a whole path is a file of the project that is not there: that IS the code
+    package = gone and (not re.match(r"\.{1,2}[\\/]|[\\/]|[A-Za-z]:", gone.group(1)) or "node_modules" in gone.group(1))
+    if package and not (Path(root) / "node_modules").is_dir():
         result.update(ok=True, skipped=True, note="chưa cài package npm (thiếu node_modules) — không phải lỗi code")
         return result
     if missing := _missing_module(output, Path(root)):
