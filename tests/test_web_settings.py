@@ -100,13 +100,15 @@ def test_plugins_memory_backup_and_model(home):
 def test_a_key_is_tried_without_being_in_the_address():
     seen = []
 
-    def opener(request, timeout):
-        seen.append(request)
-        if code:
-            raise urllib.error.HTTPError(request.full_url, code, "x", {}, BytesIO())
-        return BytesIO(b"{}")
+    def answers(code):
+        def opener(request, timeout):
+            seen.append(request)
+            if code:
+                raise urllib.error.HTTPError(request.full_url, code, "x", {}, BytesIO())
+            return BytesIO(b"{}")
+        return opener
     for code, ok in ((0, True), (401, False), (429, True)):
-        assert settings.test_key("GOOGLE_API_KEY", "typed-key", opener)["ok"] is ok
+        assert settings.test_key("GOOGLE_API_KEY", "typed-key", answers(code))["ok"] is ok
     assert "typed-key" not in seen[0].full_url and seen[0].get_header("X-goog-api-key") == "typed-key"
     with pytest.raises(ValueError):
         settings.test_key("HUB_MODELS", "x")
