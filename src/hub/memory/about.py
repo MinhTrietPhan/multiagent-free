@@ -8,6 +8,7 @@ that looks like a password or a key is kept, and a Telegram group neither reads 
 """
 from __future__ import annotations
 
+import hashlib
 import re
 
 from ..schedules import fold
@@ -43,6 +44,11 @@ def _entries(store: MemoryStore) -> list[str]:
     return [line.lstrip("-* ").strip() for line in store.read_user_memory().splitlines() if line.strip()]
 
 
+def _mark(line: str) -> str:
+    """What the button of a line carries: its number may belong to another line by the time it is pressed."""
+    return "#" + hashlib.sha256(_fold(line).encode("utf-8")).hexdigest()[:8]
+
+
 def _keep(note: str, store: MemoryStore) -> str:
     from ..quick import Reply
     note = _clean(note)
@@ -54,13 +60,17 @@ def _keep(note: str, store: MemoryStore) -> str:
     if _fold(note) in map(_fold, saved):
         return f"💾 Điều này tôi đã nhớ rồi: «{note}»"
     store.append_user_memory(note)
-    return Reply(f"💾 Đã nhớ: «{note}»", buttons=[[("↩ Quên câu này", f"/memory quên {len(saved) + 1}"), ("📋 Đang nhớ gì", "/memory")]])
+    return Reply(f"💾 Đã nhớ: «{note}»", buttons=[[("↩ Quên câu này", f"/memory quên {_mark(note)}"), ("📋 Đang nhớ gì", "/memory")]])
 
 
 def _forget(which: str, store: MemoryStore) -> str:
     from ..quick import Reply
     saved = _entries(store)
     wanted = _fold(which)
+    if re.fullmatch(r"#[0-9a-f]{8}", which.strip()):
+        if (line := next((line for line in saved if _mark(line) == which.strip()), None)) is None:
+            return Reply("Câu đó không còn trong trí nhớ nữa. Xem lại /memory.", ok=False)
+        which = str(saved.index(line) + 1)
     found = [int(which) - 1] if which.strip().isdigit() else [n for n, line in enumerate(saved) if wanted in _fold(line)]
     if len(found) != 1 or not 0 <= found[0] < len(saved):
         return Reply(f"Có {len(found)} dòng khớp, chưa quên gì. Dùng số thứ tự trong /memory." if len(found) != 1 else "Không có dòng số đó. Xem lại /memory.", ok=False)

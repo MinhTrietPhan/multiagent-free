@@ -126,7 +126,14 @@ _ASSIGNMENT = re.compile(
     r"(?i)(?P<name>\b" + _SECRET_NAME + r")\b"
     r"(?P<sep>[\"']?\s*[:=]\s*)(?P<quote>[\"'])(?P<value>[^\"'\s]{6,})(?P=quote)"
 )
-_ENV_ASSIGNMENT = re.compile(r"(?im)^(?P<name>\s*(?:export\s+)?" + _SECRET_NAME + r")(?P<sep>\s*=\s*)(?P<value>[^\s\"'#]{6,})\s*$")
+_ENV_ASSIGNMENT = re.compile(r"(?im)^(?P<name>\s*(?:export\s+)?" + _SECRET_NAME + r")(?P<sep>\s*=\s*)(?P<value>[^\s\"'#]{6,})(?=[ \t]*$)")
+# Without quotes: "Password=…;" of a connection string, "password: …" of YAML, "DB_PASSWORD=… # prod", "?token=…"
+_LOOSE_NAME = r"(?P<name>\b(?:" + _SECRET_NAME + r"|m[ậa]t kh[ẩa]u(?: \w+){0,3}?)\b[\"']?)"
+_YAML_LINE = re.compile(r"(?im)^(?P<lead>[ \t]*(?:-[ \t]+)?)" + _LOOSE_NAME + r"(?P<sep>:[ \t]+)(?P<value>[^\s\"'#;,][^\s\"';,]{5,})(?=[ \t]*(?:#.*)?$)")
+_LOOSE = re.compile(r"(?i)" + _LOOSE_NAME + r"(?P<sep>[ \t]*[:=][ \t]*)(?P<value>(?![=>])[^\s\"';]{6,})(?P<end>;?)")
+# What stands there in code: a call, an index, an attribute, a type, a file
+_CODE_VALUE = re.compile(r"!*[A-Za-z_][\w.]*[(\[]|[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)+$|(?:[A-Z][a-z]+)+$|\.{0,2}/|~/|[A-Za-z]:\\|\w+://|"
+                         r"(?i:string|integer|number|boolean|object|bytes|required|optional|undefined|varchar|unknown|secret|password)$")
 _EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _PHONE_VN = re.compile(r"(?<![\w.+])(?:\+84|0084|0)(?:[35789])(?:[ .-]?\d){8}(?![\w])")
 _HOME_PATHS = (
@@ -229,6 +236,8 @@ class Redactor:
         text = _URL_CREDENTIALS.sub(lambda m: m.group("scheme") + self._hold("CRED", m.group("cred")) + "@", text)
         text = _ASSIGNMENT.sub(self._assignment, text)
         text = _ENV_ASSIGNMENT.sub(self._env_assignment, text)
+        text = _YAML_LINE.sub(self._yaml_line, text)
+        text = _LOOSE.sub(self._loose, text)
         for value in self._paths:
             if value in text:
                 text = text.replace(value, self._hold("PATH", value))
@@ -256,6 +265,29 @@ class Redactor:
         if PLACEHOLDER.search(value) or _SAFE_VALUE.match(value):
             return match.group(0)
         return f"{match.group('name')}{match.group('sep')}{self._hold('SECRET', value)}"
+
+    def _hold_loose(self, value: str, whole: bool) -> str | None:
+        """The placeholder, None when the value is a placeholder already, a variable or a piece of code.
+        ``whole``: nothing was cut off, so a bracket that stays open is not a call."""
+        if whole and any(value.count(a) > value.count(b) for a, b in ("()", "[]")):
+            return self._hold("SECRET", value)
+        constant = _SAFE_VALUE.match(value) and not (value.isalnum() and re.search(r"\d", value))
+        return None if constant or PLACEHOLDER.search(value) or _CODE_VALUE.match(value) else self._hold("SECRET", value)
+
+    def _yaml_line(self, match: re.Match) -> str:
+        held = self._hold_loose(match["value"], whole=True)
+        return f"{match['lead']}{match['name']}{match['sep']}{held}" if held else match[0]
+
+    def _loose(self, match: re.Match) -> str:
+        value, end = match["value"], match["end"]
+        connection = match["sep"] == "=" and bool(end)
+        if not connection:                                    # "Password=…;" is a connection string: anything may be in it
+            kept = value.rstrip(",.)]}")
+            value, end = kept, value[len(kept):] + end
+            if len(value) < 6 or not re.search(r"[\d@!$%^&*+~?#]", value):
+                return match[0]
+        held = self._hold_loose(value, whole=connection)
+        return f"{match['name']}{match['sep']}{held}{end}" if held else match[0]
 
     def _email(self, match: re.Match) -> str:
         value = match.group(0)

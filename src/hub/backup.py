@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import tempfile
 import zipfile
@@ -33,7 +34,8 @@ KEEP = ("hub.sqlite3", "telegram_sessions.sqlite3", "user_memory.md", "memory_su
 KEEP_FOLDERS = ("skills", "exports", "code-agent/plans", "project_notes")
 EVERY = timedelta(days=7)
 NAME = re.compile(r"agent-hub-(\d{8}-\d{6})(-truoc-khoi-phuc)?\.zip")
-MAX_FILE, MAX_SEND = 200 * 2**20, 49 * 2**20
+MAX_FILE, MAX_SEND = 200 * 2**20, 49 * 2**20              # MAX_FILE: in the folders; the hub's own files may be larger
+PIECE = 2**20
 OFF = {"off", "0", "false", "no", "tat"}
 
 
@@ -102,17 +104,18 @@ def create(now: datetime | None = None, where: Path | None = None, label: str = 
                 if path.suffix == ".sqlite3":
                     _copy_database(path, Path(scratch, path.name))
                     path = Path(scratch, path.name)
-                data = path.read_bytes()
-                sums[name] = hashlib.sha256(data).hexdigest()
-                out.writestr(name, data)
+                with path.open("rb") as source, out.open(name, "w", force_zip64=True) as target_file:
+                    sums[name] = _pour(source, target_file)
             out.writestr("manifest.json", json.dumps({"made": now.isoformat(timespec="seconds"), "files": sums}, indent=1))
-        _read(partial)                                              # a copy that cannot be read back is not a copy
+        _check(partial)                                             # a copy that cannot be read back is not a copy
         partial.replace(target)
-    except (OSError, sqlite3.Error, zipfile.BadZipFile) as exc:
+    except (OSError, sqlite3.Error, zipfile.BadZipFile, BackupError) as exc:
         try:
             partial.unlink(missing_ok=True)
         except OSError:                     # Linux: "not a directory" when the backup folder is a file
             pass
+        if isinstance(exc, BackupError):
+            raise
         raise BackupError(f"không ghi được vào {where} ({type(exc).__name__})") from exc
     return target
 
@@ -124,46 +127,62 @@ def _allowed(name: str) -> bool:
     return name in KEEP or any(name.startswith(f"{f}/") for f in KEEP_FOLDERS)
 
 
-def _read(path: Path) -> dict[str, bytes]:
-    """Every file of a copy, checked against its manifest; raises when one is damaged or is not ours."""
+def _pour(source, target=None) -> str:
+    """Copy piece by piece (a chat history may be larger than what is free in memory); its checksum."""
+    digest = hashlib.sha256()
+    while piece := source.read(PIECE):
+        digest.update(piece)
+        if target is not None:
+            target.write(piece)
+    return digest.hexdigest()
+
+
+def _check(path: Path) -> list[str]:
+    """The files of a copy, each checked against its manifest; raises when one is damaged or is not ours."""
     with zipfile.ZipFile(path) as archive:
         try:
             sums = json.loads(archive.read("manifest.json"))["files"]
-            out = {}
+            out = []
             for name, expected in sums.items():
-                if not _allowed(name) or archive.getinfo(name).file_size > MAX_FILE:
+                if not _allowed(name) or name not in KEEP and archive.getinfo(name).file_size > MAX_FILE:
                     raise BackupError(f"{path.name} có file lạ: {name[:80]}")
-                out[name] = archive.read(name)
-                if hashlib.sha256(out[name]).hexdigest() != expected:
-                    raise BackupError(f"{path.name} bị hỏng ở {name}")
+                with archive.open(name) as source:
+                    if _pour(source) != expected:
+                        raise BackupError(f"{path.name} bị hỏng ở {name}")
+                out.append(name)
         except (KeyError, ValueError, TypeError, AttributeError) as exc:
             raise BackupError(f"{path.name} không phải bản sao lưu của hub") from exc
     return out
 
 
+def _take_out(archive: zipfile.ZipFile, name: str, target: Path) -> None:
+    with archive.open(name) as source, target.open("wb") as out:
+        shutil.copyfileobj(source, out, PIECE)
+
+
 def restore(path: Path, now: datetime | None = None) -> tuple[int, Path | None]:
     """Put the files of a copy back; files it does not hold stay. Returns (files, copy of the data before)."""
     try:
-        files = _read(path)
+        files = _check(path)
     except (OSError, zipfile.BadZipFile) as exc:
         raise BackupError(f"không đọc được {path.name} ({type(exc).__name__})") from exc
     root = data_dir()
     before = create(now, label="-truoc-khoi-phuc") if _wanted(root) else None
     done = 0
     try:
-        with tempfile.TemporaryDirectory(prefix="hub-restore-") as scratch:
-            for name, data in files.items():
+        with tempfile.TemporaryDirectory(prefix="hub-restore-") as scratch, zipfile.ZipFile(path) as archive:
+            for name in files:
                 target = root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if target.suffix == ".sqlite3":
-                    Path(scratch, target.name).write_bytes(data)
+                    _take_out(archive, name, Path(scratch, target.name))
                     _copy_database(Path(scratch, target.name), target)   # into the open database, not over its file
                 else:
                     tmp = target.with_name(target.name + ".restore")
-                    tmp.write_bytes(data)
+                    _take_out(archive, name, tmp)
                     tmp.replace(target)
                 done += 1
-    except (OSError, sqlite3.Error) as exc:
+    except (OSError, sqlite3.Error, zipfile.BadZipFile) as exc:
         raise BackupError(f"dừng giữa chừng ({type(exc).__name__}), mới trả lại {done}/{len(files)} file. "
                           f"Dữ liệu trước đó còn trong {before}") from exc
     return done, before
@@ -230,7 +249,7 @@ def _list(found: list[Path], where: Path) -> str:
 
 def _ask_restore(path: Path) -> str:
     from .quick import Reply
-    names = list(_read(path))
+    names = _check(path)
     folders = sorted({n.split("/")[0] for n in names if "/" in n})
     what = [n for n in names if "/" not in n] + [f"{f}/ ({sum(n.startswith(f + '/') for n in names)} file)" for f in folders]
     return Reply(f"♻️ Khôi phục bản **{_when(path)}**?\nSẽ ghi đè: {', '.join(what)}.\n"

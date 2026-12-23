@@ -10,6 +10,7 @@ Order of operations for one call::
 * Cooldowns follow what Gemini actually said: a per-minute 429 waits for the
   ``retryDelay`` (≈1 min), a per-day 429 waits until the quota resets, a 5xx
   waits 30 s. (Previously every error parked the model for an hour.)
+* A dropped connection is nobody's quota: the same model is asked once more, and without a network it says so.
 * Optional ``HUB_LIMITS`` make the gateway wait/skip *before* sending a request
   that would be rejected, so failed requests do not eat the free quota.
 """
@@ -41,13 +42,33 @@ RATE_COOLDOWN_SECONDS = 60       # 429 without a retry hint
 TRANSIENT_COOLDOWN_SECONDS = 30  # 5xx
 OVERLOAD_COOLDOWN_SECONDS = 300  # 503 high demand
 SLOW_COOLDOWN_SECONDS = 600      # no answer within HUB_MODEL_TIMEOUT: the next model answers for a while
+DROPPED_COOLDOWN_SECONDS = 5     # the connection, not the model, was at fault
+MAX_DROPS = 3                    # of one call to one provider: then it is the network
 
 
 def is_retryable_error(error: Exception) -> bool:
     message = str(error).lower()
     patterns = ['429', 'resource_exhausted', 'rate_limit', 'quota exceeded', '500', '502', '503', '504',
                 'service unavailable', 'timeout', 'timed out', 'deadline exceeded']
-    return any(pattern in message for pattern in patterns) or is_missing_model_error(error)
+    return any(pattern in message for pattern in patterns) or is_missing_model_error(error) or is_dropped_error(error)
+
+
+# Names, not classes: httpx, aiohttp, requests and the SDKs each bring their own (httpx: TransportError is the parent of most)
+_DROPPED = {"TransportError", "ConnectionError", "APIConnectionError", "ClientConnectionError", "IncompleteRead", "gaierror", "SSLError"}
+
+
+def is_dropped_error(error: BaseException | None) -> bool:
+    """The connection failed or broke off (also when a library wrapped the error); a model that only takes too long is not this."""
+    for _ in range(6):
+        if error is None:
+            return False
+        names = {kind.__name__ for kind in type(error).__mro__}
+        if names & {"ReadTimeout", "WriteTimeout", "PoolTimeout"}:
+            return False
+        if names & _DROPPED:
+            return True
+        error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+    return False
 
 
 def is_missing_model_error(error: Exception) -> bool:
@@ -69,8 +90,11 @@ def is_slow_error(error: Exception) -> bool:
 
 
 def is_shared_input_quota_error(error: Exception) -> bool:
-    """Detect project/API-key input-token quota errors shared across Gemini models."""
+    """Detect project/API-key input-token quota errors shared across Gemini models. One that names its model, or says that
+    this model has no quota at all, is about that model only: the next one can answer."""
     message = str(error).lower()
+    if "permodel" in message or re.search(r"\blimit: ?0\b|\bmodel: ?[\w./-]+", message):
+        return False
     return any(pattern in message for pattern in (
         "generate_content_free_tier_input_token_count",
         "generate_content_input_token_count",
@@ -96,6 +120,20 @@ _RETRY_HINTS = (
 )
 
 
+# Groq and OpenAI: "try again in 7m12s", also about a day's quota (theirs comes back bit by bit, not at midnight)
+_COME_BACK = re.compile(r"try again in (?=\d)(?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]*\d)(ms|s))?", re.IGNORECASE)
+
+
+def come_back_seconds(error: Exception) -> float | None:
+    if not (found := _COME_BACK.search(str(error))):
+        return None
+    try:
+        seconds = float(found[3] or 0)
+    except ValueError:
+        return None
+    return int(found[1] or 0) * 3600 + int(found[2] or 0) * 60 + (seconds / 1000 if (found[4] or "").lower() == "ms" else seconds)
+
+
 def retry_delay_seconds(error: Exception) -> float | None:
     text = str(error)
     for pattern in _RETRY_HINTS:
@@ -109,7 +147,11 @@ def retry_delay_seconds(error: Exception) -> float | None:
 
 
 def cooldown_seconds(error: Exception) -> int:
-    """How long a model should rest after this error, based on what Gemini reported."""
+    """How long a model should rest after this error, based on what its provider reported."""
+    if is_dropped_error(error):
+        return DROPPED_COOLDOWN_SECONDS
+    if is_rate_error(error) and (wait := come_back_seconds(error)) is not None:
+        return int(min(86400, max(5.0, wait + 1)))
     if is_daily_quota_error(error) or is_missing_model_error(error):
         return seconds_until_quota_reset()
     if is_slow_error(error):
@@ -125,6 +167,8 @@ def cooldown_seconds(error: Exception) -> int:
 
 
 def _reason(error: Exception) -> str:
+    if is_dropped_error(error):
+        return 'mất kết nối mạng'
     if is_daily_quota_error(error):
         return 'hết quota trong ngày'
     if is_rate_error(error):
@@ -463,12 +507,13 @@ class ModelRouter:
         images = has_images(safe_input)
         audio = has_audio(safe_input)
         others_only = False             # Gemini's shared input quota is used up: only other providers are left
+        drops: dict[str, int] = {}     # provider -> connections that failed in this call
         pool = list(self.models)
         for place, model in enumerate(pool):
             model_name = model.model
             if self.tracker.is_cooling(model_name):
                 continue
-            if others_only and not provider_of(model_name):
+            if others_only and not provider_of(model_name) or drops.get(provider_of(model_name), 0) >= MAX_DROPS:
                 continue
             if images and not getattr(model, "accepts_images", True):
                 continue                        # a text-only provider model (see HUB_VISION_MODELS)
@@ -512,6 +557,13 @@ class ModelRouter:
                 if not is_retryable_error(error) and not passed_over:
                     raise                       # (another provider's model that refuses the request: the next may do it)
                 logger.warning('Model %s failed: %s', model_name, error)
+                if is_dropped_error(error):
+                    drops[provider_of(model_name)] = drops.get(provider_of(model_name), 0) + 1
+                    if sum(drops.values()) == 1:                      # the best model that is free, once more
+                        pool.insert(place + 1, model)
+                        errors.append(error)
+                        cancel.sleep(1)
+                        continue
                 self.tracker.failure(model_name, error)
                 errors.append(error)
                 if is_shared_input_quota_error(error):
@@ -548,6 +600,8 @@ class ModelRouter:
             return redactor.restore_obj(result)
         if empty is not None:
             return redactor.restore_obj(empty[0])       # the caller says so to the user
+        if errors and all(map(is_dropped_error, errors)):
+            raise RuntimeError("Không kết nối được tới model. Kiểm tra mạng rồi gửi lại.") from errors[-1]
         if errors:
             raise RuntimeError('Tất cả model trong MODEL_POOL đều không khả dụng.') from errors[-1]
         raise RuntimeError('Không còn model khả dụng trong MODEL_POOL (đang nghỉ do quota/rate limit; xem /models).')

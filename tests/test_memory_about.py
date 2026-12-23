@@ -58,3 +58,14 @@ def test_the_chat_agent_and_the_code_agent_read_it(ctx, tmp_path):
         build_chat_graph(lambda _key: Model(), tools_provider=dict).invoke({"messages": [HumanMessage("quán phở hôm trước tôi hỏi là quán nào")]})
         assert "Gọi tôi là sếp" in _remembered(tmp_path, "thêm nút")
     assert "Gọi tôi là sếp" in asked[0] and "Phở Thìn" in asked[0]
+
+
+def test_an_old_undo_button_never_takes_another_line(ctx):
+    natural("nhớ là tôi thích trà", ctx)
+    said = natural("nhớ là tôi dùng Python", ctx)
+    undo = next(command for row in said.buttons for label, command in row if "Quên" in label)
+    memory_command("quên 1", ctx)
+    memory_command("thêm con tôi tên Bi", ctx)                       # now line 2, the place the button was made for
+    press = lambda: quick.find(undo)[0].run(undo.partition(" ")[2], ctx)  # noqa: E731
+    assert "Đã quên: «Tôi dùng Python»" in press()
+    assert "không còn" in press() and "Bi" in ctx.store.read_user_memory()

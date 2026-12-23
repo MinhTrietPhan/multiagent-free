@@ -17,7 +17,7 @@ from typing import Literal, Union
 
 from pydantic import BaseModel, Field
 
-from .table import DATE, NUMBER, TEXT, Table, fmt, markdown_table, parse_date, parse_number
+from .table import BOOL, DATE, NUMBER, TEXT, Table, fmt, markdown_table, parse_date, parse_number
 
 AGGS = ("count", "sum", "mean", "median", "min", "max", "nunique")
 AGG_LABELS = {"count": "số dòng", "sum": "tổng", "mean": "trung bình", "median": "trung vị", "min": "nhỏ nhất",
@@ -283,7 +283,7 @@ def render(table: Table, query: Query, columns: list[str], rows: list[list], mat
         lines.append(" · ".join(f"**{c}: {fmt(v)}**" for c, v in zip(columns, rows[0])))
     if query.group_by and (hidden := _group_count(table, query) - len(rows)) > 0:
         lines += ["", f"Còn {hidden:,} nhóm nữa không hiện ở đây."]
-    used = {*(m.column for m in query.metrics), *(f.column for f in query.filters), query.sort_by, *(query.select or ([] if query.metrics else table.columns))}
+    used = {*(m.column for m in query.metrics), *(f.column for f in query.filters), *(g.partition(":")[0] for g in query.group_by), query.sort_by, *(query.select or ([] if query.metrics else table.columns))}
     lines += [f"\nLưu ý: {note}." for column, note in table.readings.items() if column in used]
     return "\n".join(lines)
 
@@ -375,6 +375,10 @@ def rule_query(table: Table, question: str) -> Query | None:
         part = _PARTS[part_match.group(1)]
         dated = next((g for g in groups if table.types[g] == DATE), "")
         groups = [f"{dated or date_cols[0]}:{part}", *[g for g in groups if g != dated]]
+    things = [c for _, c in mentioned if c not in groups and table.types[c] in {TEXT, BOOL}] if agg == "count" else []
+    if len(things) > 1 or things and table.types[things[0]] == BOOL:
+        return None                                             # "bao nhiêu đơn đã giao": a condition
+    count = Metric(column=things[0], agg="nunique") if things else Metric(agg="count")       # "bao nhiêu khách hàng": not rows
     numbers = by_number + [c for _, c in mentioned if not _dimension(table, c) and c not in by_number]
     if by_number and not groups and not top and len(numbers) > 1:
         return None                                             # "doanh thu theo số lượng": group or rank? the model decides
@@ -385,7 +389,7 @@ def rule_query(table: Table, question: str) -> Query | None:
         if not agg:
             return None
         if agg == "count":
-            return Query(metrics=[Metric(agg="count")])
+            return Query(metrics=[count])
         if not numbers:
             return None
         return Query(metrics=[Metric(column=numbers[0], agg=agg)])
@@ -394,7 +398,7 @@ def rule_query(table: Table, question: str) -> Query | None:
     if agg != "count" and not numbers:
         return None
     shown = numbers[:1] if by_number else numbers[:3]          # "doanh thu và số lượng theo khu vực": both
-    metrics = [Metric(column=c, agg=agg) for c in shown] if agg != "count" else [Metric(agg="count")]
+    metrics = [Metric(column=c, agg=agg) for c in shown] if agg != "count" else [count]
     chart = "none"
     if _CHART.search(q):
         chart = "line" if ":" in groups[0] and not groups[0].endswith(":weekday") else "bar"

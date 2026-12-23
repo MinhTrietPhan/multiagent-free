@@ -352,7 +352,7 @@ Theo điều khoản của bản miễn phí, Google có thể dùng nội dung 
 
 - Thay bằng placeholder `⟦KIND_N⟧` trước khi gửi:
   - API key (Google `AIza…`, `sk-…`, `ghp_…`, `AKIA…`, Slack, token Telegram), JWT, private key.
-  - Phép gán `password=/token=/api_key=`, connection string có `user:pass@`.
+  - Phép gán `password=/token=/api_key=` có hay không có dấu nháy, `password: …` trong YAML, `Password=…;` trong connection string, «mật khẩu: …», và `user:pass@` trong địa chỉ.
   - Chuỗi ngẫu nhiên dài, email, số điện thoại VN.
   - Đường dẫn `C:\Users\<tên>` hoặc `/home/<tên>`, và các từ bạn tự khai trong `HUB_REDACT_TERMS`.
 - Placeholder trong câu trả lời được **khôi phục cục bộ**. Code Agent **từ chối** mọi patch còn chứa placeholder, nên không bao giờ ghi `⟦SECRET⟧` xuống đĩa.
@@ -402,7 +402,8 @@ Ví dụ: `HUB_MODELS=gemini-2.5-flash-lite,gemini-2.5-flash,groq:llama-3.3-70b-
 
 - **Giới hạn tốc độ:**
   - Khai giới hạn của bạn trong `HUB_LIMITS=gemini-2.5-flash:10rpm,250000tpm,250rpd;...`. Hub chờ ngắn (tối đa `HUB_RATE_MAX_WAIT` giây) khi sắp chạm RPM, thay vì đổi sang model yếu hơn.
-  - Gặp 429 theo phút thì model chỉ nghỉ đúng `retryDelay` (khoảng 60 giây), không nghỉ 1 giờ. Hết quota ngày thì nghỉ tới lúc reset (nửa đêm giờ Pacific).
+  - Gặp 429 theo phút thì model chỉ nghỉ đúng `retryDelay` (khoảng 60 giây), không nghỉ 1 giờ. Hết quota ngày thì nghỉ tới lúc reset (nửa đêm giờ Pacific); Groq báo "try again in 7m12s" thì nghỉ đúng chừng đó.
+  - Rớt kết nối giữa chừng thì hub hỏi lại đúng model đó một lần rồi mới đổi model. Mất mạng hẳn thì báo ngay, không thử hết cả danh sách.
 - **Sổ ghi lượng dùng:** lưu request và token theo agent/model/ngày. Xem bằng `/usage`. Cuối mỗi lượt có dòng `🔢 N lần gọi LLM · ~Xk token`.
 - **Cache câu trả lời:** research 6 giờ, supervisor 1 giờ (`HUB_CACHE_TTL_<AGENT>`). Code Agent không bao giờ dùng cache.
 - **Thứ tự prompt:** phần cố định đặt trước (quy tắc, bản đồ repo), phần thay đổi đặt sau, để Gemini tận dụng implicit caching.
@@ -1278,6 +1279,7 @@ HUB_RESEARCH_DEBUG=false
 - **Gemini không thấy dữ liệu.** Với câu cần Gemini, nó chỉ nhận tên cột, kiểu, khoảng giá trị và tối đa 3 giá trị mẫu mỗi cột (`HUB_DATA_SAMPLES`). Nó trả về một truy vấn có cấu trúc (lọc, nhóm, tính, sắp xếp), không phải code. Python kiểm tra tên cột và giá trị rồi tự tính trên toàn bộ file. Đặt `HUB_DATA_LLM=false` để không bao giờ gửi gì.
 - **Nhớ file trong cuộc trò chuyện.** Sau `/data <file>`, chỉ cần hỏi `/data <câu hỏi>`. Câu như "tổng doanh thu theo tháng" gõ ngay sau đó cũng tự vào Data Agent. Gõ "phân tích ban-hang.xlsx" cũng vào Data Agent mà không cần `/data`.
 - **Số và ngày kiểu Việt Nam** được hiểu: `1.200.000`, `1,5`, `12%`, `₫`, `dd/mm/yyyy` và ô ngày của Excel. Số kiểu Anh (`1,200.50`) cũng đọc được: hub xem cả cột để biết dấu phẩy ngăn hàng nghìn hay phần lẻ, không chắc thì ghi rõ trong câu trả lời. Nhiều sheet: thêm `sheet <tên>`.
+- Gõ tên sheet không cần dấu nháy, không cần dấu (`sheet quy 2`); sheet không có thì hub liệt kê các sheet, không tự đọc sheet khác. Cột có ngày kiểu Mỹ (`01/13/2024`) thì cả cột được đọc tháng trước ngày sau, và câu trả lời ghi rõ.
 - **Telegram:** gửi file `.xlsx` hoặc `.csv`, caption là câu hỏi (bỏ trống để xem tổng quan).
 - Tên file giống file bí mật (`.env`, `credentials…`) bị từ chối. File đọc tối đa 500.000 dòng.
 

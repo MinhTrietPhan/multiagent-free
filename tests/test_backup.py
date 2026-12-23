@@ -2,6 +2,7 @@
 import json
 import re
 import sqlite3
+import tracemalloc
 import zipfile
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -141,3 +142,33 @@ def test_every_data_file_is_kept_or_left_out_on_purpose():
     for path in SRC.rglob("*.py"):
         named |= set(re.findall(r'data_dir\(\) / "([\w.-]+\.(?:jsonl?|sqlite3|csv|md))"', path.read_text(encoding="utf-8")))
     assert named - left_out - set(backup.KEEP) == set()
+
+
+def test_a_large_history_is_copied_and_comes_back(data, monkeypatch):
+    monkeypatch.setattr(backup, "MAX_FILE", 1000)                       # hub.sqlite3 is larger
+    assert "Đã sao lưu" in backup.backup_command("", CTX, NOW)
+    with closing(sqlite3.connect(data / "hub.sqlite3")) as db:
+        db.execute("delete from t")
+        db.commit()
+    assert "Đã khôi phục" in backup.backup_command(f"dong-y {NOW:%Y%m%d-%H%M%S}", CTX, NOW + timedelta(hours=1)) and rows(data) == [1]
+
+
+def test_a_copy_that_fails_leaves_nothing_behind(data, monkeypatch):
+    def bad(*_a):
+        raise backup.BackupError("hỏng")
+    monkeypatch.setattr(backup, "_check", bad)
+    assert "Không làm được" in backup.backup_command("", CTX, NOW)
+    assert not list(backup.folder().iterdir())
+
+
+def test_a_copy_is_checked_without_holding_it_in_memory(data, monkeypatch):
+    with (data / "expenses.csv").open("wb") as out:
+        for _ in range(48):
+            out.write(b"0123456789abcdef" * 65536)
+    tracemalloc.start()
+    try:
+        backup.create(NOW)
+        backup.restore(backup.copies()[0], NOW + timedelta(hours=1))
+        assert tracemalloc.get_traced_memory()[1] < 24 * 2**20
+    finally:
+        tracemalloc.stop()

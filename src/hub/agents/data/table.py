@@ -13,6 +13,7 @@ import json
 import math
 import re
 import statistics
+import unicodedata
 import zipfile
 from collections import Counter
 from dataclasses import dataclass, field
@@ -32,8 +33,11 @@ _NUM_CLEAN = re.compile(r"[\s₫$€£¥%]|VNĐ|VND|đ$", re.IGNORECASE)
 _VN_THOUSANDS = re.compile(r"^-?(?!0\.)\d{1,3}(?:\.\d{3})+(?:,\d+)?$")          # "0.125" is never thousands
 _EN_THOUSANDS = re.compile(r"^-?(?!0,)\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
 _PLAIN = re.compile(r"^-?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:e[-+]?\d+)?$", re.IGNORECASE)
-_DATE_FORMATS = ("%Y-%m-%d", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M", "%d/%m/%Y",
-                 "%d/%m/%Y %H:%M", "%d-%m-%Y", "%Y/%m/%d", "%m/%d/%Y", "%d.%m.%Y")
+_TIMES = ("", " %H:%M", " %H:%M:%S")
+_YEAR_FIRST = {"-": ["%Y-%m-%d" + t for t in _TIMES] + ["%Y-%m-%dT%H:%M:%S"], "/": ["%Y/%m/%d" + t for t in _TIMES], ".": []}
+_DAY_FIRST = {sep: [f"%d{sep}%m{sep}%Y{t}" for t in _TIMES] for sep in "-/."}
+_MONTH_FIRST = ["%m/%d/%Y" + t for t in _TIMES]
+_SLASHED = re.compile(r"\s*(\d{1,2})/(\d{1,2})/\d{4}\b")
 _TRUE, _FALSE = {"true", "yes", "có", "x", "1", "đúng"}, {"false", "no", "không", "0", "sai", ""}
 EMPTY = {"", "na", "n/a", "nan", "null", "none", "-", "—"}
 
@@ -150,6 +154,37 @@ def _col_index(ref: str) -> int:
     return n - 1
 
 
+def _same_name(name: str) -> str:
+    plain = unicodedata.normalize("NFD", name.replace("đ", "d").replace("Đ", "D"))
+    return " ".join("".join(c for c in plain if unicodedata.category(c) != "Mn").casefold().split())
+
+
+def _sheets(book: zipfile.ZipFile) -> list[tuple[str, str]]:
+    workbook = ET.fromstring(book.read("xl/workbook.xml"))
+    return [(s.get("name") or "", s.get(_REL) or "") for s in workbook.findall("m:sheets/m:sheet", _NS)]
+
+
+def sheet_names(path: Path) -> list[str]:
+    """[] for a file without sheets, or one that cannot be read (``load`` says why)."""
+    if path.suffix.lower() not in {".xlsx", ".xlsm"}:
+        return []
+    try:
+        with zipfile.ZipFile(path) as book:
+            return [name for name, _ in _sheets(book)]
+    except (OSError, KeyError, zipfile.BadZipFile, ET.ParseError):
+        return []
+
+
+def _pick_sheet(sheets: list[tuple[str, str]], wanted: str, file: str) -> tuple[str, str]:
+    if not wanted:
+        return sheets[0]
+    found = next((s for s in sheets if s[0].casefold() == wanted.casefold()), None) or \
+        next((s for s in sheets if _same_name(s[0]) == _same_name(wanted)), None)
+    if found is None:
+        raise DataError(f"{file} không có sheet «{wanted}». Các sheet: {', '.join(s[0] for s in sheets[:30])}.")
+    return found
+
+
 def _read_xlsx(path: Path, wanted: str = "") -> tuple[list[str], list[list], str, list[str]]:
     try:
         book = zipfile.ZipFile(path)
@@ -161,15 +196,14 @@ def _read_xlsx(path: Path, wanted: str = "") -> tuple[list[str], list[list], str
         if "xl/sharedStrings.xml" in names:
             for si in ET.fromstring(book.read("xl/sharedStrings.xml")).findall("m:si", _NS):
                 shared.append("".join(t.text or "" for t in si.iter(f"{{{_NS['m']}}}t")))
-        workbook = ET.fromstring(book.read("xl/workbook.xml"))
-        sheets = [(s.get("name") or "", s.get(_REL) or "") for s in workbook.findall("m:sheets/m:sheet", _NS)]
+        sheets = _sheets(book)
         rels = {}
         if "xl/_rels/workbook.xml.rels" in names:
             for rel in ET.fromstring(book.read("xl/_rels/workbook.xml.rels")):
                 rels[rel.get("Id")] = rel.get("Target", "")
         if not sheets:
             raise DataError(f"{path.name} không có sheet nào.")
-        pick = next((s for s in sheets if s[0].casefold() == wanted.casefold()), sheets[0]) if wanted else sheets[0]
+        pick = _pick_sheet(sheets, wanted, path.name)
         target = rels.get(pick[1], "worksheets/sheet1.xml").lstrip("/")
         target = target if target.startswith("xl/") else f"xl/{target}"
         date_styles = _date_styles(book, names)
@@ -287,7 +321,13 @@ def parse_number(value, style: str = ""):
     return int(number) if number.is_integer() and abs(number) < 2 ** 53 and "e" not in text.lower() else number
 
 
-def parse_date(value):
+def month_first(texts: list[str]) -> bool:
+    """Does this column write 01/13/2024? One such date decides how all of them are read, unless another says the opposite."""
+    pairs = [(int(m[1]), int(m[2])) for m in map(_SLASHED.match, texts) if m]
+    return any(b > 12 for _, b in pairs) and not any(a > 12 for a, _ in pairs)
+
+
+def parse_date(value, american: bool = False):
     if isinstance(value, datetime):
         return value
     if isinstance(value, date):
@@ -295,7 +335,13 @@ def parse_date(value):
     text = str(value or "").strip()
     if not text or len(text) > 25 or not re.match(r"^\d", text):
         return None
-    for fmt in _DATE_FORMATS:
+    sep = re.search(r"\D", text)
+    if not sep or sep[0] not in _DAY_FIRST:
+        return None
+    formats = _YEAR_FIRST[sep[0]] if sep.start() == 4 else _DAY_FIRST[sep[0]]
+    if sep[0] == "/" and sep.start() != 4:
+        formats = [*_MONTH_FIRST, *formats] if american else [*formats, *_MONTH_FIRST]
+    for fmt in formats:
         try:
             moment = datetime.strptime(text, fmt)
         except ValueError:
@@ -313,7 +359,9 @@ def _type_columns(table: Table) -> None:
         values = [r[i] for r in table.rows if not _is_empty(r[i])]
         kind = _guess(values)
         table.types[name] = kind
-        style = ""
+        style, american = "", False
+        if kind == DATE and (american := month_first([v for v in values if isinstance(v, str)])):
+            table.readings[name] = f"ngày trong cột {name} được đọc theo kiểu tháng trước ngày sau (01/02 là 2 tháng 1)"
         if kind == NUMBER:
             style, unclear = number_style([v for v in values if isinstance(v, str)])
             if unclear:
@@ -325,11 +373,15 @@ def _type_columns(table: Table) -> None:
             elif kind == NUMBER:
                 row[i] = parse_number(value, style)
             elif kind == DATE:
-                row[i] = parse_date(value)
+                row[i] = parse_date(value, american)
             elif kind == BOOL:
                 row[i] = value if isinstance(value, bool) else str(value).strip().casefold() in _TRUE
             else:
                 row[i] = str(value).strip()
+        if kind == DATE and any(isinstance(row[i], datetime) for row in table.rows):          # a date and a time cannot be compared
+            for row in table.rows:
+                if row[i] is not None and not isinstance(row[i], datetime):
+                    row[i] = datetime.combine(row[i], datetime.min.time())
 
 
 def _guess(values: list) -> str:

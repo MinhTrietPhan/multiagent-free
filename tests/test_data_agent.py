@@ -328,3 +328,58 @@ def test_a_long_timeline_is_not_cut_without_a_word(tmp_path):
     spec = dq.rule_query(table, "tổng doanh thu theo ngày")
     text = dq.render(table, spec, *dq.execute(table, spec))
     assert "2024-06-30" in text and "50 nhóm" in text                          # 200 shown, 50 more are named
+
+
+def test_dates_with_and_without_a_time_in_one_column(tmp_path):
+    table = table_of(tmp_path, "Ngày;Tiền\n2024-01-01 10:00;1\n2024-01-02;2\n2024-02-03 08:30:15;4\n")
+    assert table.types["Ngày"] == DATE and "2024-02-03" in overview(table)
+    ask_for = dq.rule_query(table, "tổng tiền theo tháng")
+    assert dq.execute(table, ask_for)[1] == [["2024-01", 3], ["2024-02", 4]]
+    late = dq.Query(filters=[dq.Filter(column="Ngày", op="<=", value="2024-01-02")], metrics=[dq.Metric(column="Tiền", agg="sum")])
+    assert dq.execute(table, late)[1] == [[3]]
+    first = dq.Query(metrics=[dq.Metric(column="Ngày", agg="min"), dq.Metric(column="Ngày", agg="max")])
+    assert dq.execute(table, first)[1][0][0] < dq.execute(table, first)[1][0][1]
+
+
+@pytest.mark.parametrize("cells,months", [
+    (["13/01/2024 10:20:30", "02/03/2024 00:00:00"], [1, 3]), (["01/13/2024", "02/03/2024"], [1, 2]), (["13/01/2024", "02/03/2024"], [1, 3]), (["01/02/2024", "02/03/2024"], [2, 3]),
+    (["1/13/2024 9:05", "2/3/2024 10:00"], [1, 2])])
+def test_the_order_of_day_and_month_is_read_from_the_whole_column(tmp_path, cells, months):
+    table = table_of(tmp_path, "Ngày;Tiền\n" + "".join(f"{c};1\n" for c in cells))
+    assert table.types["Ngày"] == DATE and [d.month for d in table.col("Ngày")] == months
+    assert ("tháng trước ngày sau" in dq.render(table, dq.Query(group_by=["Ngày:month"]), *dq.execute(table, dq.Query(group_by=["Ngày:month"])))) == (cells[0].startswith(("01/13", "1/13")))
+
+
+def two_sheets(path):
+    write_xlsx(path, [["Khu vực", "Tiền"], ["Bắc", 1]], sheet="Quý 1")
+    with zipfile.ZipFile(path) as old:
+        files = {n: old.read(n).decode() for n in old.namelist()}
+    files["xl/workbook.xml"] = files["xl/workbook.xml"].replace("</sheets>", '<sheet name="Quý 2" sheetId="2" r:id="rId2"/></sheets>')
+    files["xl/_rels/workbook.xml.rels"] = files["xl/_rels/workbook.xml.rels"].replace("</Relationships>", '<Relationship Id="rId2" Target="worksheets/sheet2.xml" Type="x"/></Relationships>')
+    files["xl/worksheets/sheet2.xml"] = files["xl/worksheets/sheet1.xml"].replace("<v>1</v></c></row></sheetData>", "<v>50</v></c></row></sheetData>")
+    with zipfile.ZipFile(path, "w") as book:
+        for name, text in files.items():
+            book.writestr(name, text)
+
+
+@pytest.mark.parametrize("asked", ['sheet "Quý 2" | tổng tiền', "sheet Quý 2 | tổng tiền", "sheet quy 2 tổng tiền", "tổng tiền sheet: Quý 2", "sheet 'QUÝ 2' tổng tiền"])
+def test_the_sheet_that_was_named_is_read(tmp_path, asked):
+    path = tmp_path / "s.xlsx"
+    two_sheets(path)
+    said, _ = ask(build_data_node(no_llm), f"/data {path} {asked}")
+    assert "**tổng Tiền: 50**" in said
+
+
+def test_a_sheet_that_is_not_there_is_said(tmp_path):
+    path = tmp_path / "s.xlsx"
+    two_sheets(path)
+    said, _ = ask(build_data_node(no_llm), f'/data {path} sheet "Q2" | tổng tiền')
+    assert "Q2" in said and "Quý 1, Quý 2" in said and "tổng Tiền" not in said
+
+
+def test_how_many_customers_counts_customers_not_rows(sales):
+    table = load(sales)
+    column = next(c for c in table.columns if table.types[c] == TEXT)
+    spec = dq.rule_query(table, f"có bao nhiêu {column}")
+    assert dq.execute(table, spec)[1] == [[len(set(table.col(column)))]] and "khác nhau" in dq.describe(spec)
+    assert dq.rule_query(table, "có bao nhiêu dòng").metrics[0].agg == "count"

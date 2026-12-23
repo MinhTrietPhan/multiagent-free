@@ -52,3 +52,30 @@ def test_an_error_does_not_end_the_conversation(repl, monkeypatch, capsys):
     lines(monkeypatch, "chào", "/help", "exit")
     repl.run()
     assert "LỖI · ValueError: hỏng" in capsys.readouterr().out
+
+
+def test_a_failed_first_turn_does_not_repeat_the_history(monkeypatch, capsys):
+    seen, broken = [], [True, True, False]
+
+    def chat(state):
+        seen.append([m.content for m in state["messages"]])
+        if broken.pop(0):
+            raise RuntimeError("hết lượt")
+        return {"messages": [AIMessage("xong", name="chat")], "next": "chat"}
+    graph = StateGraph(HubState)
+    graph.add_node("chat", chat)
+    graph.add_edge(START, "chat")
+    monkeypatch.setattr(cli, "offer_memory", lambda *_a: None)
+    monkeypatch.setattr(cli.act, "acting", lambda _ctx: nullcontext())
+    store = MemoryStore()
+    first = cli.Repl(graph.compile(checkpointer=MemorySaver()), store)
+    store.save_turn(first.thread_id, "câu cũ", "trả lời cũ", "chat")
+    lines(monkeypatch, "một", "hai", "ba", "exit")
+    first.run()
+    assert seen[-1].count("câu cũ") == 1 and seen[-1][-1] == "ba" and "xong" in capsys.readouterr().out
+
+
+def test_the_agent_that_took_over_is_named(monkeypatch):
+    app = type("App", (), {})()
+    monkeypatch.setattr(cli, "invoke_with_progress", lambda *_a: {"messages": [AIMessage("tin", name="research")], "next": "chat", "handoff": "research"})
+    assert cli._turn(app, "x", {}, None, None, None) == ("tin", "research")

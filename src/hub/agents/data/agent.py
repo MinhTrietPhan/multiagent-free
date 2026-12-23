@@ -17,7 +17,7 @@ from langchain_core.messages import AIMessage
 
 from ...progress import report as progress
 from . import chart, query as dq
-from .table import DataError, Table, load, overview, schema_text
+from .table import DataError, Table, load, overview, schema_text, sheet_names
 
 _DATA_EXT = r"(?:csv|tsv|txt|json|jsonl|ndjson|xlsx|xlsm)"
 _QUOTED = re.compile(rf"[\"'`“”]([^\"'`“”\n]+?\.{_DATA_EXT})[\"'`“”]", re.IGNORECASE)
@@ -47,8 +47,18 @@ def llm_enabled() -> bool:
     return os.getenv("HUB_DATA_LLM", "true").strip().casefold() not in {"0", "false", "no", "off"}
 
 
-def parse_request(text: str) -> tuple[str, str, str]:
-    """(path or '', question, sheet) from '/data D:\\x\\sales.xlsx sheet Q1 | tổng doanh thu theo tháng'."""
+def _named_sheet(text: str, names: list[str]) -> re.Match | None:
+    """"sheet Quý 2 | …" without quotes, for a file that has a sheet of this name (also typed without accents)."""
+    plain = dq.fold(text)
+    if not names or len(plain) != len(text):
+        return None
+    known = "|".join(re.escape(dq.fold(n)) for n in sorted(names, key=len, reverse=True) if n)
+    return re.search(rf"\bsheet\s*[:=]?\s*[\"']?({known})[\"']?(?!\w)", plain)
+
+
+def parse_request(text: str, sheets: list[str] | None = None) -> tuple[str, str, str]:
+    """(path or '', question, sheet) from '/data D:\\x\\sales.xlsx sheet Q1 | tổng doanh thu theo tháng'.
+    ``sheets``: the names in that file, for one of several words."""
     value = re.sub(r"^/?data\b\s*", "", str(text or "").strip(), flags=re.IGNORECASE)
     path = ""
     for pattern in (_QUOTED, _ABSOLUTE, _RELATIVE):
@@ -58,9 +68,9 @@ def parse_request(text: str) -> tuple[str, str, str]:
             value = (value[:match.start()] + " " + value[match.end():]).strip()
             break
     sheet = ""
-    found = _SHEET.search(value)
+    found = _named_sheet(value, sheets or []) or _SHEET.search(value)
     if found and path:
-        sheet = found.group(1).strip("\"'")
+        sheet = value[found.start(1):found.end(1)].strip("\"'")
         value = (value[:found.start()] + value[found.end():]).strip()
     question = value.strip().lstrip("|:,-").strip()
     return path, question, sheet
@@ -124,6 +134,8 @@ def build_data_node(llm_factory=None):
         if not raw and not remembered:
             return reply("Chưa có file dữ liệu nào trong cuộc trò chuyện này.\n\n" + USAGE)
         path = resolve(raw, state) if raw else Path(remembered["path"])
+        if raw and sheet:
+            _, question, sheet = parse_request(_last_user_text(state), sheet_names(path))
         sheet = sheet or ("" if raw else remembered.get("sheet", ""))
         try:
             table = load_cached(path, sheet)

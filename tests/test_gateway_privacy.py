@@ -235,3 +235,46 @@ def test_relevant_memory_keeps_only_related_entries():
     picked = relevant_memory(notes, "chạy pytest cho bearing", budget=300)
     assert "pytest cho dự án bearing" in picked and len(picked) <= 300
     assert relevant_memory("- ngắn", "x", budget=300) == "- ngắn"
+
+
+# ----------------------------------------------------------------------------- passwords without quotes
+@pytest.mark.parametrize("text,secret", [
+    ("Server=db1;Database=shop;User Id=sa;Password=Abc@12345;Encrypt=true", "Abc@12345"),
+    ("Server=db1;Pwd=Ab#cd,12)x;Encrypt=true", "Ab#cd,12)x"),
+    ("Server=db1;Password=onlyletters;", "onlyletters"),
+    ("db:\n  user: app\n  password: hunter22xx\n  port: 5432", "hunter22xx"),
+    ("  password: justwords", "justwords"),
+    ("- api_key: k3y-of-mine  # test", "k3y-of-mine"),
+    ("DB_PASSWORD=Abc12345 # prod", "Abc12345"),
+    ("DB_PASSWORD=Ab#12345", "Ab#12345"),
+    ("chạy với password=meocon99, rồi thử lại", "meocon99"),
+    ("mật khẩu: meocon99 nhé", "meocon99"),
+    ("curl 'https://example.com/a?token=abc123def&x=1'", "abc123def"),
+])
+def test_an_unquoted_password_is_hidden(text, secret):
+    redactor = Redactor()
+    safe = redactor.redact(text)
+    assert secret not in safe and redactor.restore(safe) == text
+    for kept in ("Server=db1", "port: 5432", "Encrypt=true", "# prod", "rồi thử lại"):
+        assert kept not in text or kept in safe
+
+
+@pytest.mark.parametrize("code", [
+    "def login(user: str, password: string) -> Token:", "  password: string;", "token: Optional[str] = None", "    token: SecretStr", "  password: String",
+    "client = Client(api_key=os.environ['KEY1'], secret=settings.secret2)", "token = tokens[0] if tokens else make_token2()", "if password == other1.password2:",
+    "password: ${DB_PASSWORD}", "secret: ./keys/file1.pem", "Password must be 12345678 long", "access token: invalid signature", "token => token1x", "max_tokens=4096000",
+])
+def test_code_about_passwords_is_left_as_it_is(code):
+    assert Redactor().redact(code + "\nx = 1") == code + "\nx = 1"
+
+
+def test_hiding_a_value_keeps_the_lines_after_it():
+    text = "import x\ntoken = load_from(x)  \n\n\npassword: hunter22xx\n\nDB_PASSWORD=Abc12345\n\n\nprint(1)\n"
+    redactor = Redactor()
+    safe = redactor.redact(text)
+    assert safe.count("\n") == text.count("\n") and redactor.restore(safe) == text
+
+
+@pytest.mark.parametrize("text", ["Server=a;Password=Ab(cd12;x=1", "password: Ab(cd[12"])
+def test_a_password_with_a_bracket_is_not_taken_for_code(text):
+    assert "cd" not in Redactor().redact(text)

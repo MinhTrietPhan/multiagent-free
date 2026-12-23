@@ -407,7 +407,7 @@ def _turn(app, text: str, config: dict, ask, say, forced: str | None, project: s
         say(result['__interrupt__'][0].value)
         result = invoke_with_progress(app, Command(resume=ask('')), config)
     last = result['messages'][-1]
-    return (act.with_paths(last), result.get('next') or getattr(last, 'name', None))
+    return act.with_paths(last), result.get('handoff') or result.get('next') or getattr(last, 'name', None)
 
 
 def run_turn(app, text: str, config: dict, ask=input, say=print, forced: str | None=None) -> str:
@@ -850,7 +850,7 @@ class Repl:
         ctx = self.context()
         try:
             with act.acting(ctx):
-                if self.restore_pending:
+                if self.restore_pending and not has_state(self.app, self.config):      # a first turn that failed has put the history there
                     reply, agent = self.first_turn(body, forced)
                 else:
                     reply, agent = _turn(self.app, body, self.config, _chat_input, print, forced, ctx.extra["bound"])
