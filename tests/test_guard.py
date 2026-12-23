@@ -186,7 +186,7 @@ class Phone:
         self.number += 1
         who = {"id": 1 if bot else user, "is_bot": bot, "first_name": "x"}
         entities = [{"type": "bot_command", "offset": 0, "length": len(text.split()[0])}] if text.startswith("/") else []
-        return {"message_id": self.number, "date": 1, "chat": {"id": 7, "type": "private"}, "from": who, "text": text, "entities": entities}
+        return {"message_id": self.number, "date": int(time.time()), "chat": {"id": 7, "type": "private"}, "from": who, "text": text, "entities": entities}
 
     def _send(self, **update):
         from telegram import Update

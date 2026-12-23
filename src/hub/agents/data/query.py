@@ -266,6 +266,13 @@ def describe(query: Query) -> str:
     return " · ".join(parts)
 
 
+def _group_count(table: Table, query: Query) -> int:
+    filters = [(f, table.columns.index(find_column(table, f.column))) for f in query.filters]
+    keys = [(table.columns.index(c), part) for c, part in (_key(table, g) for g in query.group_by)]
+    return len({tuple(_part(r[i], part) for i, part in keys) for r in table.rows
+                if all(_match(table, Filter(column=table.columns[i], op=f.op, value=f.value), r, i) for f, i in filters)})
+
+
 def render(table: Table, query: Query, columns: list[str], rows: list[list], matched: int) -> str:
     lines = [f"## 📊 {query.title or table.name}", f"Hiểu là: {describe(query)}"]
     if query.filters:
@@ -274,6 +281,10 @@ def render(table: Table, query: Query, columns: list[str], rows: list[list], mat
     if len(rows) == 1 and len(columns) <= 3 and not query.group_by and query.metrics:
         lines.append("")
         lines.append(" · ".join(f"**{c}: {fmt(v)}**" for c, v in zip(columns, rows[0])))
+    if query.group_by and (hidden := _group_count(table, query) - len(rows)) > 0:
+        lines += ["", f"Còn {hidden:,} nhóm nữa không hiện ở đây."]
+    used = {*(m.column for m in query.metrics), *(f.column for f in query.filters), query.sort_by, *(query.select or ([] if query.metrics else table.columns))}
+    lines += [f"\nLưu ý: {note}." for column, note in table.readings.items() if column in used]
     return "\n".join(lines)
 
 
@@ -289,6 +300,10 @@ _CONDITION = re.compile(r"[<>=]|\b(?:chi|loc|where|neu|khi|trong (?:nam|thang|ng
                         r"greater|less|between|giua)\b")
 _CHART = re.compile(r"\b(?:bieu do|ve|chart|plot|graph|do thi)\b")
 _TOP = re.compile(r"\btop\s*(\d{1,3})\b|\b(\d{1,3})\s+\S+.*\b(?:cao nhat|lon nhat|nhieu nhat|thap nhat|nho nhat|it nhat)")
+_FILLERS = frozenset("""cho toi minh em biet xem hay giup nhe nha di voi a vay the tinh hien ra la cua cac nhung cai moi tung theo trong file
+    bang du lieu nay day co duoc nao gi va tat ca toan bo dong cong ket qua ban please show me what is the of in all by per each and with how many
+    rows a an number highest lowest most least""".split())
+_DIMENSIONS = {"ngày", "tháng", "quý", "năm", "thứ", "ngay", "thang", "quy", "nam", "day", "month", "quarter", "year", "weekday"}
 _PARTS = {"ngay": "day", "thang": "month", "quy": "quarter", "nam": "year", "thu": "weekday", "day": "day",
           "month": "month", "quarter": "quarter", "year": "year", "weekday": "weekday"}
 
@@ -309,6 +324,25 @@ def _mentioned(table: Table, folded: str) -> list[tuple[int, str]]:
     return sorted(found)
 
 
+def _dimension(table: Table, column: str) -> bool:
+    """Something to group by, never to add up: a text or a date, or the numbers of a column called "Tháng"."""
+    return table.types[column] != NUMBER or column.strip().casefold() in _DIMENSIONS
+
+
+def _all_understood(blanked: str, part: str) -> bool:
+    """Is every word of the question (without its column names) one the rules act on? Else the answer would silently
+    leave something out: "tổng doanh thu của Miền Bắc" is not the total of the table."""
+    aggs = {a for word, a in _AGG_WORDS if re.search(rf"\b{word}\b", blanked)}
+    if len(aggs & {"sum", "mean", "median"}) > 1 or {"min", "max"} <= aggs:
+        return False                                            # two questions in one
+    for word, _ in _AGG_WORDS:
+        blanked = re.sub(rf"\b{word}\b", " ", blanked)
+    blanked = _CHART.sub(" ", re.sub(r"\btop\b", " ", blanked))
+    if part:
+        blanked = re.sub(rf"\b{part}\b", " ", blanked, count=1)
+    return all(w in _FILLERS for w in re.findall(r"[^\W\d_]+", blanked))
+
+
 def rule_query(table: Table, question: str) -> Query | None:
     """A Query for plain questions, or None when the model should read it (conditions, numbers, unclear)."""
     q = fold(question)
@@ -327,17 +361,23 @@ def rule_query(table: Table, question: str) -> Query | None:
     by_number: list[str] = []         # numbers after "theo": what to rank by
     for start, column in mentioned:
         before, after = q[max(0, start - 12):start], q[start + len(fold(column).strip()):][:6]
-        also = bool(groups) and re.search(r"(?:\bva|\band|,)\s+$", before) and table.types[column] != NUMBER
+        also = bool(groups) and re.search(r"(?:\bva|\band|,)\s+$", before) and _dimension(table, column)
         if re.search(_GROUP_WORDS + r"\s+$", before) or re.match(r"\s+nao\b", after) or also or (
-                top and not groups and table.types[column] != NUMBER):
-            (by_number if table.types[column] == NUMBER else groups).append(column)
+                top and not groups and _dimension(table, column)):
+            (groups if _dimension(table, column) else by_number).append(column)
     part_match = re.search(_GROUP_WORDS + r"\s+(ngay|thang|quy|nam|thu|day|month|quarter|year|weekday)\b", q)
     date_cols = [c for c in table.columns if table.types[c] == DATE]
-    if part_match and date_cols:
+    numbered = [g for g in groups if table.types[g] == NUMBER]              # "theo tháng" with a column "Tháng": 1, 2, 3…
+    use_part = bool(part_match and date_cols and not numbered)
+    if not _all_understood(blanked, part_match.group(1) if use_part else ""):
+        return None
+    if use_part:
         part = _PARTS[part_match.group(1)]
         dated = next((g for g in groups if table.types[g] == DATE), "")
         groups = [f"{dated or date_cols[0]}:{part}", *[g for g in groups if g != dated]]
-    numbers = by_number + [c for _, c in mentioned if table.types[c] == NUMBER and c not in by_number]
+    numbers = by_number + [c for _, c in mentioned if not _dimension(table, c) and c not in by_number]
+    if by_number and not groups and not top and len(numbers) > 1:
+        return None                                             # "doanh thu theo số lượng": group or rank? the model decides
     rank = top or agg in {"max", "min"} or bool(by_number)
     if not groups:
         if top and numbers:                                     # "top 5 dòng có giá cao nhất": list rows
@@ -358,9 +398,10 @@ def rule_query(table: Table, question: str) -> Query | None:
     chart = "none"
     if _CHART.search(q):
         chart = "line" if ":" in groups[0] and not groups[0].endswith(":weekday") else "bar"
-    timeline = ":" in groups[0] and not rank
-    return Query(group_by=groups, metrics=metrics, limit=limit if top else (5 if rank and not timeline else 50),
-                 descending=not lowest, chart=chart)
+    timeline = (":" in groups[0] or groups[0] in numbered) and not rank
+    return Query(group_by=groups, metrics=metrics, limit=limit if top else MAX_LIMIT if timeline else 5 if rank else 50,
+                 sort_by=groups[0] if timeline and groups[0] in numbered else "", descending=not lowest and not (timeline and groups[0] in numbered),
+                 chart=chart)
 
 
 # --------------------------------------------------------------------------- the model's turn

@@ -79,7 +79,9 @@ _SNAPSHOT_JS = r"""(max) => {
       options: tag === 'select' ? [...el.options].slice(0, 25).map(o => clean(o.text)) : [],
       group: choice || ['radio', 'checkbox'].includes(role) ? questionOf(el).slice(0, 120) : '',
       submit: !!form && (tag === 'button' ? (el.type || 'submit') === 'submit' : ['submit', 'image'].includes(type)),
-      in_form: !!form, search: searchForm(form), href: tag === 'a' ? el.href : '' });
+      in_form: !!form, search: searchForm(form), href: tag === 'a' ? el.href : '',
+      // a "link" that opens no page: its click runs a script of the page, like a button
+      acts: tag !== 'a' || /^(#!?|javascript:.*)?$/i.test((el.getAttribute('href') || '').trim()) || el.hasAttribute('onclick') || el.hasAttribute('data-method') });
   }
   const captcha = [...document.querySelectorAll('iframe')].some(f => shown(f) &&
     /recaptcha\/(api2|enterprise)\/(anchor|bframe)(?!.*size=invisible)|hcaptcha\.com|challenges\.cloudflare\.com|arkoselabs|geetest/.test(f.src || '')) ||

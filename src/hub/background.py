@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from .faults import swallowed
@@ -26,6 +26,7 @@ class Event:
     title: str                     # heading in the VS Code inbox
     text: str                      # str or quick.Reply (files, buttons)
     chat_id: int = 0               # Telegram chat (0 = the allowed user's private chat)
+    made: datetime = field(default_factory=datetime.now)
 
 
 def _reminders(now) -> list[Event]:

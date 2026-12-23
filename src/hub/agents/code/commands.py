@@ -41,6 +41,7 @@ from pathlib import Path
 
 from ... import cancel
 from .checks import NPM_PLACEHOLDER, npm_scripts, package_json
+from .effects import compiler_effects, script_changes, tool_changes
 from .security import is_allowed_command
 
 SMOKE_SECONDS = 8
@@ -188,7 +189,7 @@ def classify_command(text: str, root: Path) -> Command:
         if tests.tier == AUTO:
             return tests
     if name in {"node", "node.exe"}:
-        return _node_command(raw, argv[1:])
+        return _node_command(raw, argv[1:], root)
     tool = name.removesuffix(".cmd").removesuffix(".exe")
     if tool in PACKAGE_MANAGERS:
         return _package_manager_command(raw, tool, argv[1:], root)
@@ -214,7 +215,7 @@ def _args_ok(args: list[str]) -> str:
     return ""
 
 
-def _node_command(raw: str, args: list[str]) -> Command:
+def _node_command(raw: str, args: list[str], root: Path) -> Command:
     if args[:1] in (["-e"], ["--eval"], ["-p"], ["--print"]):
         return _deny(raw, "không chạy code inline (node -e); hãy ghi vào file rồi chạy file đó")
     if args[:1] == ["--check"] and len(args) == 2 and _safe_rel(args[1]) and args[1].endswith((".js", ".mjs", ".cjs")):
@@ -223,6 +224,10 @@ def _node_command(raw: str, args: list[str]) -> Command:
         return Command(raw, AUTO, "check", "chạy test node", parts=args, program="node")
     script = args[0].replace("\\", "/") if args else ""
     if script.endswith((".js", ".mjs", ".cjs")) and _safe_rel(script) and all(_ARG.match(a) for a in args[1:]):
+        package = re.search(r"(?:^|/)node_modules/((?:@[^/]+/)?[^/]+)/", script.casefold())
+        tool = {"typescript": "tsc"}.get(package.group(1), package.group(1)) if package else ""
+        if package and (why := tool_changes(tool, args[1:], root)):          # npx eslint --fix, said another way
+            return Command(raw, ASK, "check", why, parts=args, program="node")
         return Command(raw, AUTO, "smoke", "chạy thử chương trình", SMOKE_SECONDS, parts=args)
     return _deny(raw, "chỉ chạy file .js trong dự án (hoặc node --check / node --test)")
 
@@ -251,6 +256,8 @@ def _package_manager_command(raw: str, pm: str, args: list[str], root: Path) -> 
         return Command(raw, ASK, "npm", f"chạy script {script}", NPM_SMOKE_SECONDS, parts=args, program=pm)
     if script == "test" and NPM_PLACEHOLDER in scripts.get("test", ""):
         return _deny(raw, "script test của package.json chỉ là mẫu mặc định (chưa có test)")
+    if script in CHECK_SCRIPTS and (why := script_changes(scripts, script, args[1:] if args[0] == script else args[2:])):
+        return Command(raw, ASK, "check", why, parts=args, program=pm)
     if script in CHECK_SCRIPTS and "--watch" not in scripts.get(script, ""):
         return Command(raw, AUTO, "check", f"chạy script {script} của dự án", parts=args, program=pm)
     return Command(raw, ASK, "npm", f"chạy script {script} (chạy thử có giới hạn)", NPM_SMOKE_SECONDS, parts=args,
@@ -262,11 +269,12 @@ def _npx_command(raw: str, args: list[str], root: Path) -> Command:
         return _deny(raw, f"tham số không hợp lệ: {bad if args else '(trống)'}")
     tool = args[0]
     local = _local_bin(Path(root), tool)
-    if local and tool in NODE_TOOLS and (tool != "prettier" or "--check" in args):
+    changes = tool_changes(tool, args[1:], root) if tool in NODE_TOOLS else ""
+    if local and tool in NODE_TOOLS and not changes and (tool != "prettier" or "--check" in args):
         if tool in {"vitest", "jest"} and "--watch" in args:
             return _deny(raw, f"{tool} --watch không bao giờ dừng; bỏ --watch")
         return Command(raw, AUTO, "check", f"chạy {tool} của dự án", parts=args[1:], program=tool)
-    why = "tải và chạy package từ npm" if not local else f"chạy {tool} của dự án"
+    why = "tải và chạy package từ npm" if not local else changes or f"chạy {tool} của dự án"
     return Command(raw, ASK, "other", why, parts=args, program="npx")
 
 
@@ -278,6 +286,9 @@ def _compiled_command(raw: str, tool: str, args: list[str]) -> Command:
               "dotnet": {"build", "test"}}[tool]
     installs = {"go": {"get", "install", "mod"}, "cargo": {"add", "fetch", "update", "install"},
                 "dotnet": {"restore", "add", "tool"}}[tool]
+    if (sub in checks or sub == "run") and (why := compiler_effects(tool, args)):
+        return Command(raw, ASK, "check" if sub in checks else "smoke", why, 0 if sub in checks else COMPILED_SMOKE_SECONDS[tool],
+                       parts=args, program=tool)
     if sub in checks:
         return Command(raw, AUTO, "check", f"{tool} {sub}", parts=args, program=tool)
     if sub == "run":

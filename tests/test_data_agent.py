@@ -258,3 +258,73 @@ def test_routing(text, last, expected):
 def test_routing_leaves_unrelated_questions_alone():
     assert keyword_route("tổng doanh thu theo tháng", NAMES, None) != "data"
     assert keyword_route("đọc file sales.csv bằng pandas thế nào?", NAMES, None) != "data"
+
+
+# --------------------------------------------------------------------------- never a wrong total without a word
+def table_of(tmp_path, text):
+    path = tmp_path / "bang.csv"
+    path.write_text(text, encoding="utf-8")
+    return load(path)
+
+
+@pytest.mark.parametrize("cells, values", [
+    (["1,200", "3,400", "2,500"], [1200, 3400, 2500]),                       # English thousands
+    (["1,234,567", "2,234,567"], [1234567, 2234567]),
+    (["1,200", "12.5"], [1200, 12.5]),
+    (["1,234.50", "980"], [1234.5, 980]),
+    (["0,125", "1,250", "2,375"], [0.125, 1.25, 2.375]),                     # "0,125" can only be a decimal
+    (["1,5", "2,375"], [1.5, 2.375]),
+    (["0.125", "1.250", "2.375"], [0.125, 1.25, 2.375]),
+    (["1.200", "3.400"], [1200, 3400]),                                      # Vietnamese thousands
+    (["1.200", "12,5"], [1200, 12.5]),
+    (["1.234.567,5", "980"], [1234567.5, 980]),
+    (["1,5", "2.5"], [1.5, 2.5]),                                            # both used as decimals
+    (["-1,200", "(3,400)"], [-1200, -3400]),
+])
+def test_the_number_style_is_read_from_the_whole_column(tmp_path, cells, values):
+    assert table_of(tmp_path, "Tên;Giá\n" + "".join(f"a;{c}\n" for c in cells)).col("Giá") == values
+
+
+def test_an_unclear_comma_is_said_in_the_answer(tmp_path):
+    table = table_of(tmp_path, "Tên;Giá\na;1,200\nb;3,400\n")
+    spec = dq.rule_query(table, "tổng giá")
+    text = dq.render(table, spec, *dq.execute(table, spec))
+    assert "4,600" in text and "`1,200`" in text and "hàng nghìn" in text
+    clear = table_of(tmp_path, "Tên;Giá\na;1,234.5\nb;3,400\n")
+    assert "hàng nghìn" not in dq.render(clear, spec, *dq.execute(clear, spec))
+
+
+@pytest.mark.parametrize("question", [
+    "tổng doanh thu của Nam", "tổng doanh thu miền Nam", "doanh thu trung bình của khách hàng An", "tổng doanh thu sản phẩm Áo",
+    "tổng doanh thu theo khu vực trừ Bắc", "tổng doanh thu và lợi nhuận", "tổng và trung bình doanh thu", "tổng doanh thu theo khách hàng",
+    "tổng doanh thu theo khu vực tăng dần", "tổng doanh thu theo số lượng", "tháng nào doanh thu cao nhất"])
+def test_a_word_the_rules_do_not_know_goes_to_the_model(sales, question):
+    assert dq.rule_query(load(sales), question) is None
+
+
+@pytest.mark.parametrize("question", [
+    "cho tôi biết tổng doanh thu là bao nhiêu", "tính tổng doanh thu theo từng khu vực giúp tôi nhé", "vẽ biểu đồ doanh thu theo tháng",
+    "file này có bao nhiêu dòng vậy", "tổng doanh thu của tất cả khu vực", "doanh thu của từng sản phẩm",
+    "top 3 khu vực có doanh thu cao nhất", "show total doanh thu by khu vực"])
+def test_filler_words_still_cost_no_request(sales, question):
+    assert dq.rule_query(load(sales), question) is not None
+
+
+def test_a_month_column_of_numbers_is_grouped_not_added(tmp_path):
+    table = table_of(tmp_path, "Tháng;Khu vực;Doanh thu\n2;Nam;200\n1;Nam;100\n10;Bắc;300\n1;Bắc;50\n")
+    assert dq.execute(table, dq.rule_query(table, "tổng doanh thu theo tháng"))[1] == [[1, 150], [2, 200], [10, 300]]
+    assert dq.execute(table, dq.rule_query(table, "tháng nào doanh thu cao nhất"))[1][0] == [10, 300]
+    columns, _rows, _ = dq.execute(table, dq.rule_query(table, "tổng doanh thu theo khu vực và tháng"))
+    assert columns == ["Khu vực", "Tháng", "tổng Doanh thu"]
+    years = table_of(tmp_path, "Năm;Doanh thu\n2024;20\n2023;10\n")
+    assert dq.execute(years, dq.rule_query(years, "tổng doanh thu theo năm"))[1] == [[2023, 10], [2024, 20]]
+    assert dq.rule_query(years, "tổng doanh thu theo tháng") is None          # the table has no months
+
+
+def test_a_long_timeline_is_not_cut_without_a_word(tmp_path):
+    from datetime import timedelta
+    rows = "".join(f"{date(2024, 1, 1) + timedelta(days=n)};1\n" for n in range(250))
+    table = table_of(tmp_path, "Ngày;Doanh thu\n" + rows)
+    spec = dq.rule_query(table, "tổng doanh thu theo ngày")
+    text = dq.render(table, spec, *dq.execute(table, spec))
+    assert "2024-06-30" in text and "50 nhóm" in text                          # 200 shown, 50 more are named

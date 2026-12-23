@@ -12,8 +12,10 @@ import logging
 import re
 import os
 import threading
+import time
 import uuid
 from contextlib import closing, contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -43,17 +45,19 @@ from ...attachments import attachments_in, safe_upload_name
 from ...faults import swallowed
 from ...review import run_review
 from .buttons import buttons_for, decode, encode, question_token
+from . import delivery
 from .line import Line, make_processor
 from .status import STOPPING, ProgressRelay, run_with_status
 from .text import clean_agent_output, render_telegram_html, split_telegram_text
 from ...usage import privacy_report, record_turn, usage_report
-from ...schedules import ScheduleStore, inbox_for, schedule_reply
+from ...schedules import ScheduleStore, catchup_minutes, inbox_for, schedule_reply
 
 if TYPE_CHECKING:                          # optional dependency: imported when the bot starts
     from telegram import Update
     from telegram.ext import ContextTypes
 
 LOGGER = logging.getLogger("agent_hub.telegram")
+NETWORK_WAIT = 300                                 # seconds a due job waits for the network
 DATA_UPLOADS = {".xlsx", ".xlsm", ".csv", ".tsv"}   # sent to /data instead of document Q&A
 
 
@@ -652,17 +656,18 @@ async def _send_to_chat(bot, chat_id: int, text: str, reply_markup=None) -> None
     for index, chunk in enumerate(chunks):
         extra = {"reply_markup": reply_markup} if reply_markup is not None and index == len(chunks) - 1 else {}
         try:
-            await bot.send_message(chat_id=chat_id, text=render_telegram_html(chunk),
-                                   parse_mode="HTML", disable_web_page_preview=True, **extra)
+            await delivery.send(lambda: bot.send_message(chat_id=chat_id, text=render_telegram_html(chunk),
+                                                         parse_mode="HTML", disable_web_page_preview=True, **extra))
         except Exception as exc:
             if exc.__class__.__name__ not in {"BadRequest", "TelegramError"}:
                 raise
-            await bot.send_message(chat_id=chat_id, text=chunk, disable_web_page_preview=True, **extra)
+            await delivery.send(lambda: bot.send_message(chat_id=chat_id, text=chunk, disable_web_page_preview=True, **extra))
 
 
-async def run_due_schedules(hub, schedules: ScheduleStore, bot, allowed_user_id: int, now=None) -> int:
+async def run_due_schedules(hub, schedules: ScheduleStore, bot, allowed_user_id: int, now=None, outbox: delivery.Outbox | None = None) -> int:
     """One scheduler tick: run the due jobs of the allowed user (and those made in the CLI / VS Code on this
-    machine, user 0), send each result here and leave a copy in the VS Code inbox."""
+    machine, user 0), send each result here and leave a copy in the VS Code inbox. ``outbox``: sends what could not be
+    sent now; the jobs after it run all the same."""
     ran = 0
     inbox = inbox_for(schedules)
     for item in await asyncio.to_thread(schedules.due, now, {allowed_user_id, 0}):
@@ -675,8 +680,14 @@ async def run_due_schedules(hub, schedules: ScheduleStore, bot, allowed_user_id:
             inbox.add(item, reply, now)
         except Exception:
             LOGGER.exception("Could not keep the result for VS Code")
-        await _send_to_chat(bot, chat_id, f"⏰ {item.when} · {item.command}\n\n{reply}", _quick_markup(reply))
         ran += 1
+        text = f"⏰ {item.when} · {item.command}\n\n{reply}"
+        try:
+            await _send_to_chat(bot, chat_id, text, _quick_markup(reply))
+        except Exception as exc:
+            LOGGER.warning("Could not send the result of schedule %s: %s", item.id, type(exc).__name__)
+            if outbox is not None and delivery.passing(exc):
+                outbox.add([background.Event(f"⏰ {item.when}", quick.Reply(text, buttons=getattr(reply, "buttons", ())), chat_id)], kept=True)
     return ran
 
 
@@ -688,15 +699,14 @@ async def _send_text(message, text: str, reply_markup=None, quote: bool = False)
         rendered = render_telegram_html(chunk)
         extra = {"do_quote": True} if quote and index == 0 else {}      # other messages stand in between: show what it answers
         try:
-            await message.reply_text(
-                rendered, parse_mode="HTML", disable_web_page_preview=True, reply_markup=markup, **extra
-            )
+            await delivery.send(lambda: message.reply_text(
+                rendered, parse_mode="HTML", disable_web_page_preview=True, reply_markup=markup, **extra))
         except Exception as exc:
             # A malformed/unsupported entity must not make the whole reply disappear.
             if exc.__class__.__name__ not in {"BadRequest", "TelegramError"}:
                 raise
             LOGGER.warning("Telegram HTML rendering failed; sending plain text: %s", exc)
-            await message.reply_text(chunk, disable_web_page_preview=True, reply_markup=markup, **extra)
+            await delivery.send(lambda: message.reply_text(chunk, disable_web_page_preview=True, reply_markup=markup, **extra))
 
 
 
@@ -772,7 +782,70 @@ class BotHandlers:
         self._ids = itertools.count(1)
         self.shown: dict[str, ProgressRelay] = {}                      # requests with a status message now, for «Dừng»
         self.retries: dict[str, tuple] = {}                            # what failed: (work, thread, waiting question)
+        self.outbox = delivery.Outbox(lambda: inbox_for(self.schedules))
+        self.late: dict[str, Any] = {}                                 # updates that came too late, until the user decides
+        self.wanted: set[int] = set()                                  # … and the ones to run after all
+        self.clock = timedelta(0)                                      # how far the clock of this computer is ahead of Telegram's
+        self.offline_since: float | None = None
         hub.queued = lambda: [job.label for job in self.line.jobs]
+
+    async def only_new(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Before every handler. An edited message was acted on already, and one from hours ago (the computer was off)
+        may not be wanted any more: "tắt máy" must not shut down the computer the user has just switched on."""
+        from telegram.ext import ApplicationHandlerStop
+        if update.edited_message is not None:
+            raise ApplicationHandlerStop
+        message, user = update.message, update.effective_user
+        if message is None or user is None or user.id != self.allowed_user_id or guard.locked():       # locked: only the keypad
+            return
+        if update.update_id in self.wanted:
+            self.wanted.discard(update.update_id)
+            return
+        text = message.text or message.caption or ""
+        if delivery.age(message) - self.clock <= delivery.LATE or guard.is_lock_word(text) or re.match(r"/lock\b", text):
+            return
+        if re.match(r"/pin\S*\s", text):                                # the handler deletes it, but it may not unlock any more
+            try:
+                await message.delete()
+            except Exception:
+                LOGGER.warning("Could not delete a message that may hold the PIN")
+            raise ApplicationHandlerStop
+        key = str(update.update_id)
+        shown = " ".join(text.split())
+        shown = f"«{shown[:120]}{'…' if len(shown) > 120 else ''}»" if shown else "tin này"
+        try:
+            asked = await delivery.send(lambda: message.reply_text(
+                f"🕓 Bạn gửi {shown} lúc {message.date.astimezone():%H:%M %d/%m}, khi tôi chưa chạy. Bây giờ còn muốn làm không?", do_quote=True,
+                reply_markup=self.InlineKeyboardMarkup([[self.InlineKeyboardButton("▶ Làm đi", callback_data=f"l|{key}|y"),
+                                                         self.InlineKeyboardButton("Bỏ qua", callback_data=f"l|{key}|n")]])))
+        except Exception as error:                 # after any other exception the library goes on to the real handler
+            LOGGER.exception("Could not ask about a late message; it was not run")
+            raise ApplicationHandlerStop from error
+        sent = getattr(asked, "date", None)
+        if isinstance(sent, datetime) and sent.year > 2000 and sent - message.date <= delivery.LATE:
+            self.clock = datetime.now(timezone.utc) - sent               # the message is new: this computer's clock is wrong
+            try:
+                await asked.delete()
+            except Exception:
+                swallowed()
+            return
+        self.late[key] = update
+        while len(self.late) > 50:
+            self.late.pop(next(iter(self.late)))
+        raise ApplicationHandlerStop
+
+    async def late_pressed(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        query = update.callback_query
+        _l, key, choice = ((query.data or "").split("|") + ["", ""])[:3]
+        old = self.late.pop(key, None)
+        await query.answer(None if old or choice != "y" else "Tin này không còn, bạn gửi lại giúp tôi.")
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except Exception:
+            swallowed()
+        if old is not None and choice == "y":
+            self.wanted.add(old.update_id)
+            await context.application.process_update(old)
 
     async def authorized(self, update: Update, pin: str = "") -> bool:
         """The owner's account, and the bot is not locked. `pin`: what this is called when it needs the PIN first."""
@@ -932,20 +1005,38 @@ class BotHandlers:
             try:
                 if guard.locked():                         # they run once the bot is unlocked
                     continue
-                if await run_due_schedules(self.hub, self.schedules, app.bot, self.allowed_user_id) and self.line.jobs:
+                if await self.wait_for_network(app.bot):
+                    continue
+                if await run_due_schedules(self.hub, self.schedules, app.bot, self.allowed_user_id, outbox=self.outbox) and self.line.jobs:
                     app.create_task(self.line.go())
             except Exception:
                 LOGGER.exception("Scheduled run failed")
 
+    async def wait_for_network(self, bot, now: datetime | None = None) -> bool:
+        """A job is due but the network is not there yet (the computer has just woken up): give it a few minutes, a
+        search would only fail. Never so long that the job gets too old to run."""
+        now = now or datetime.now()
+        late = [now - at for item in await asyncio.to_thread(self.schedules.list)
+                if item.user_id in {self.allowed_user_id, 0} and (at := item.next_at) is not None and at <= now]
+        if not late:
+            return False
+        try:
+            await bot.get_me()
+        except Exception as error:
+            since = self.offline_since = self.offline_since or time.monotonic()
+            soon_too_old = any(timedelta(0) < timedelta(minutes=catchup_minutes()) - x < timedelta(minutes=2) for x in late)
+            return delivery.passing(error) and time.monotonic() - since < NETWORK_WAIT and not soon_too_old
+        self.offline_since = None
+        return False
+
     async def background_loop(self, app) -> None:
         """Reminders, timers, watched pages…: not behind the turn lock, an agent at work must not delay them."""
-        held: list = []                                     # what came up while the bot was locked
         while True:
             await asyncio.sleep(background.TICK)
             try:
-                held += await asyncio.to_thread(background.collect)
-                while held and not guard.locked():
-                    await self.deliver_event(app.bot, held.pop(0))
+                self.outbox.add(await asyncio.to_thread(background.collect))
+                if not guard.locked():                      # what comes up while the bot is locked waits
+                    await self.outbox.flush(lambda event: self.deliver_event(app.bot, event))
             except Exception:
                 LOGGER.exception("Background delivery failed")
 
@@ -954,11 +1045,13 @@ class BotHandlers:
         rows = getattr(event.text, "buttons", None)
         markup = self.InlineKeyboardMarkup([[self.InlineKeyboardButton(label, callback_data=f"q|{command}")
                                         for label, command in row] for row in rows]) if rows else None
-        await _send_to_chat(bot, chat_id, event.text, markup)
+        await _send_to_chat(bot, chat_id, delivery.late_note(event) + event.text, markup)
         for path in getattr(event.text, "files", []):
-            with Path(path).open("rb") as handle:
-                await bot.send_document(chat_id=chat_id, document=handle, filename=Path(path).name)
-        await asyncio.to_thread(inbox_for(self.schedules).add_text, event.title, background._plain(event.text))
+            try:
+                with Path(path).open("rb") as handle:
+                    await bot.send_document(chat_id=chat_id, document=handle, filename=Path(path).name)
+            except Exception:                               # the text is there: do not say everything again
+                LOGGER.exception("Could not send %s", Path(path).name)
 
     async def start_scheduler(self, app) -> None:
         from telegram import BotCommand
@@ -1179,6 +1272,9 @@ class BotHandlers:
             return
         if not await self.authorized(update):
             await query.answer("🔒 Bot đang khoá: /pin" if user is not None and user.id == self.allowed_user_id else None)
+            return
+        if (query.data or "").startswith("l|"):                   # a message that came too late: Làm đi / Bỏ qua
+            await self.late_pressed(update, context)
             return
         user, chat = update.effective_user, update.effective_chat
         if (query.data or "").startswith("m|"):                   # memory suggestion: Lưu / Bỏ qua
@@ -1449,7 +1545,9 @@ class BotHandlers:
         await _send_text(update.effective_message, add_hint(" ".join(context.args or [])))
 
     def register(self, application) -> None:
-        from telegram.ext import CallbackQueryHandler, CommandHandler, MessageHandler, filters
+        from telegram import Update
+        from telegram.ext import CallbackQueryHandler, CommandHandler, MessageHandler, TypeHandler, filters
+        application.add_handler(TypeHandler(Update, self.only_new), group=-1)
         application.add_handler(CommandHandler("start", self.start))
         application.add_handler(CommandHandler("recall", self.recall_command))
         application.add_handler(CommandHandler("schedule", self.schedule_command))

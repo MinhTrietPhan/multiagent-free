@@ -271,3 +271,65 @@ def test_lite_research_plans_without_the_llm_and_reads_once():
                                 summarizer=ArticleSummarizer(enabled=False))
     state, items, _ = pipeline.run("vite 5 ERR_REQUIRE_ESM fix", lite=True)
     assert state.intent == "answer" and state.max_reflections <= 1 and state.llm_calls == 0 and not state.deep
+
+
+# ----------------------------------------------------------------------------- what changes files is never automatic
+def with_tools(root: Path, scripts: dict, *bins: str) -> None:
+    node_project(root, scripts)
+    for name in bins:
+        (root / "node_modules" / ".bin" / name).write_text("#!/bin/sh")
+
+
+@pytest.mark.parametrize("text, tier", [
+    ("npx eslint src", AUTO), ("npx eslint --fix src", ASK), ("eslint src --fix-type layout", ASK), ("npx eslint -o a.js src", ASK),
+    ("npx eslint --fix-dry-run src", AUTO),
+    ("npx prettier --check src", AUTO), ("npx prettier --check --write src", ASK), ("npx prettier -w src", ASK),
+    ("npx tsc --noEmit", AUTO), ("npx tsc", ASK), ("npx tsc --noEmit false", ASK), ("npx tsc --init --noEmit", ASK),
+    ("npx jest", AUTO), ("npx jest -u", ASK), ("npx jest --updateSnapshot", ASK), ("npx jest --update-snapshot=true", ASK),
+    ("npx vitest run", AUTO), ("npx vitest run --update", ASK), ("npx vitest run -u", ASK), ("npx mocha -u tdd", AUTO),
+    ("node node_modules/eslint/bin/eslint.js --fix src", ASK),
+    ("npm run lint", AUTO), ("npm run lint -- --fix", ASK), ("npm run lint --fix", ASK), ("yarn lint --fix", ASK), ("npm test -- -u", ASK),
+    ("npm run check", ASK), ("npm run typecheck", ASK), ("npm run compile", ASK), ("npm run build", AUTO),
+    ("npm test --script-shell=./x", ASK),
+])
+def test_commands_that_change_files_are_asked_about(tmp_path, text, tier):
+    with_tools(tmp_path, {"lint": "eslint .", "test": "jest", "build": "tsc && vite build", "check": "eslint . --fix && tsc --noEmit",
+                          "typecheck": "npm run format && tsc --noEmit", "format": "prettier --write .",
+                          "compile": "tsc --noEmit", "precompile": "prettier -w src"},
+               "eslint", "prettier", "tsc", "jest", "vitest", "mocha")
+    found = classify_command(text, tmp_path)
+    assert found.tier == tier, found
+    if tier == ASK:
+        assert "sửa file" in found.reason or "chạy chương trình khác" in found.reason
+
+
+def test_a_compiler_that_writes_nothing_by_its_own_settings_is_automatic(tmp_path):
+    with_tools(tmp_path, {}, "tsc")
+    (tmp_path / "tsconfig.json").write_text('{ // chỉ kiểm tra\n "compilerOptions": { "noEmit": true } }', encoding="utf-8")
+    assert classify_command("npx tsc", tmp_path).tier == AUTO
+    assert classify_command("npx tsc -p other.json", tmp_path).tier == ASK
+
+
+@pytest.mark.parametrize("text, tier", [
+    ("go run ./cmd/app", AUTO), ("go run example.com/tool@latest", ASK), ("go test -run TestA ./...", AUTO),
+    ("go test -exec ./x ./...", ASK), ("go build -toolexec=./x ./...", ASK), ("go vet -vettool=./x ./...", ASK),
+    ("go vet --vettool ./x ./...", ASK), ("go build -mod=mod ./...", ASK), ("go test ./... -update", ASK), ("go vet -fix ./...", ASK),
+    ("go build -ldflags=-extld=./x ./...", ASK), ("go run . -exec", AUTO),
+    ("cargo test --release", AUTO), ("cargo clippy --fix", ASK), ("cargo build --config x.toml", ASK), ("cargo check -Zunstable-options", ASK),
+    ("cargo run -- --config x.toml", AUTO), ("cargo +nightly build", ASK),
+])
+def test_compilers_do_not_start_other_programs_by_themselves(tmp_path, text, tier):
+    assert classify_command(text, tmp_path).tier == tier
+
+
+def test_exploring_does_not_change_the_project(tmp_path, monkeypatch):
+    """`run` of the tool loop works before any approval."""
+    from types import SimpleNamespace
+
+    from hub.agents.code import commands, loop
+    with_tools(tmp_path, {"lint": "eslint ."}, "eslint")
+    monkeypatch.setattr(commands, "run_command", lambda *_a, **_k: pytest.fail("đã chạy"))
+    settings = SimpleNamespace(auto_run_tests=True, command_timeout=5, python_path="")
+    for text in ("npx eslint --fix src", "npm run lint -- --fix"):
+        with pytest.raises(ValueError, match="sửa file"):
+            loop.tool_run(tmp_path, text, settings)

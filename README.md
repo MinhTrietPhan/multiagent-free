@@ -594,6 +594,7 @@ Bật / Dừng / Khởi động lại / Xem log.
 - Mỗi lúc chỉ chạy một bot: hai bot cùng token sẽ tranh tin nhắn (Telegram báo 409 Conflict). Mở `hub-telegram`
   trong terminal khi bot đang chạy nền thì nó báo đã có bot và thoát.
 - Khi rảnh bot tốn khoảng 100 MB RAM, CPU gần như 0, và không tốn request Gemini khi không có tin nhắn.
+- Tin bạn gửi khi bot đang tắt mà đã quá 5 phút thì bot hỏi **Làm đi / Bỏ qua**, không tự làm. Sửa một tin đã gửi không làm nó chạy lại.
 - Log không chứa token. Token sai hoặc đã bị thu hồi thì bot dừng hẳn và log ghi cách sửa, không chạy lại mãi.
 - `hub update` tự khởi động lại bot đang chạy nền.
 
@@ -632,6 +633,7 @@ Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <
 - **Ai chạy lịch:** bot Telegram (`hub-telegram`) hoặc backend của khung chat VS Code, cái nào đang mở. Mở cả hai thì
   một file khoá đảm bảo mỗi lần chỉ chạy một lần. Không cái nào mở thì lịch chờ; lần lỡ chỉ chạy bù trong
   `HUB_SCHEDULE_CATCHUP_MINUTES` phút (mặc định 30), lịch lặp không dồn lại nhiều lần.
+- **Rớt mạng:** bot thử gửi lại; vẫn không được thì giữ kết quả và lời nhắc, có mạng lại thì gửi theo thứ tự, kèm giờ gốc.
 - **Kết quả gửi về cả hai nơi:** Telegram (qua bot, hoặc Bot API khi lịch chạy trong VS Code; cần
   `HUB_TELEGRAM_BOT_TOKEN` + `HUB_TELEGRAM_ALLOWED_USER_ID`) và VS Code (hiện trong khung chat kèm thông báo, lưu vào lịch
   sử; VS Code đang đóng thì hiện lần mở sau, giữ tối đa 7 ngày).
@@ -828,7 +830,7 @@ Model ghi các lệnh cần chạy sau khi sửa vào `commands`; Python phân l
 |---|---|---|
 | Tự chạy: chạy thử | `python main.py`, `python -m <module của dự án>`, `node app.js`, `go run .`, `cargo run`, `dotnet run` | Chạy thử vài giây (Go 40s, Rust 120s, .NET 60s vì lần đầu phải biên dịch), không có cửa sổ, không có bàn phím (`SDL_VIDEODRIVER=dummy`). Chương trình vẫn chạy khi hết giờ mà không lỗi (game, server) được tính là chạy được. |
 | Tự chạy: kiểm tra | `python -m pytest …`, `npx tsc --noEmit`, `npx eslint …`, `npx vitest run`/`jest` (chỉ khi đã có trong `node_modules`), `npm test`, `npm run build/lint/test/typecheck` (script có trong `package.json`, không phải `--watch`), `node --check`, `go build/vet/test`, `cargo check/build/test/clippy`, `dotnet build/test` | Như kiểm tra sau khi sửa; lỗi được đưa lại cho agent. |
-| Hỏi trước | Cài đặt: `python -m venv .venv`, `pip install …` (luôn vào `.venv` của dự án, không bao giờ vào Python của hub), `npm/pnpm/yarn/bun install`, `go get`/`go mod tidy`, `cargo add`, `dotnet restore`. Script khác (`npm start`, `npm run dev`), `npx` một package chưa cài (sẽ tải về), `mvn`, `gradle`, `make`, `docker`, `git init`, và **mọi chương trình lạ khác** | Hiện câu hỏi `⚙️ Agent muốn chạy lệnh`, mỗi lệnh một số kèm lý do. Trả lời `y` = cho phép tất cả, `n` = bỏ qua, hoặc số (vd `1 3`) = chỉ cho phép các lệnh đó. Nút **Cho phép / Bỏ qua** trên Telegram/VS Code. |
+| Hỏi trước | Cài đặt: `python -m venv .venv`, `pip install …` (luôn vào `.venv` của dự án, không bao giờ vào Python của hub), `npm/pnpm/yarn/bun install`, `go get`/`go mod tidy`, `cargo add`, `dotnet restore`. Script khác (`npm start`, `npm run dev`), `npx` một package chưa cài (sẽ tải về), `mvn`, `gradle`, `make`, `docker`, `git init`, và **mọi chương trình lạ khác**. Lệnh kiểm tra mà có sửa file hoặc gọi chương trình khác cũng phải hỏi: `eslint --fix`, `prettier --write`, `jest -u`, `tsc` không có `--noEmit`, script npm có chứa những thứ đó, `go run …@latest`, `go vet -vettool`, `cargo --config` ([effects.py](src/hub/agents/code/effects.py)) | Hiện câu hỏi `⚙️ Agent muốn chạy lệnh`, mỗi lệnh một số kèm lý do. Trả lời `y` = cho phép tất cả, `n` = bỏ qua, hoặc số (vd `1 3`) = chỉ cho phép các lệnh đó. Nút **Cho phép / Bỏ qua** trên Telegram/VS Code. |
 | Chặn | `&&`, `\|`, `;`, `>`, đường dẫn tuyệt đối (cả sau `=`), URL, `..`, code inline (`python -c`, `node -e`), shell (`cmd`, `powershell`, `bash`), xoá file (`rm`, `del`), công cụ hệ thống/mạng (`curl`, `ssh`, `reg`, `taskkill`…), git ngoài `init` | Báo lý do trong báo cáo. Git dùng `/git`. |
 
 - Có `pip install` mà dự án chưa có `.venv` thì Python tự thêm `python -m venv .venv` phía trước.
@@ -1087,6 +1089,7 @@ src/hub/agents/code/
 ├── newproject.py  # nhận diện yêu cầu tạo dự án mới, chọn thư mục
 ├── plan.py        # /code plan: kế hoạch nhiều bước, lưu tiến độ, nhánh hub/…, commit mỗi bước
 ├── commands.py    # phân loại lệnh (tự chạy / hỏi / chặn), chạy thử có giới hạn
+├── effects.py     # lệnh kiểm tra nào thật ra có sửa file hoặc gọi chương trình khác
 ├── checks.py      # kiểm tra tự động cho JS/TS, Go, Rust, C# và nhận lỗi có từ trước
 ├── autofix.py     # ruff/eslint --fix trước khi gọi Gemini, nhận ra lần sửa không tiến triển
 ├── loop.py        # vòng gọi công cụ (read/grep/glob/ls/outline/refs/run_tests/run/trace/play/browse/research)
@@ -1231,6 +1234,7 @@ HUB_RESEARCH_DEBUG=false
 | `/git merge [nhánh]` | Gộp `<nhánh>` vào nhánh hiện tại (`git merge --no-edit`). Không ghi tên khi đang ở nhánh `hub/…` của `/code plan`: chuyển về nhánh mặc định rồi gộp nhánh đó vào. Từ chối khi còn thay đổi chưa commit; không bao giờ xoá nhánh | 0 |
 
 - Trang duyệt ghi rõ nhánh, danh sách file, message/tiêu đề/mô tả và từng lệnh sẽ chạy. Lệnh lỗi thì dừng, các lệnh sau không chạy.
+- Chỉ commit đúng các file ghi trên trang duyệt: file xuất hiện sau đó không được thêm vào; đã đổi nhánh hoặc có file khác được stage thì dừng và báo.
 - **Không bao giờ:** force push, reset, rebase, xoá nhánh, commit file bí mật (file bí mật đã lỡ stage thì từ chối và hướng dẫn bỏ stage), hay thêm dòng `Co-Authored-By`/"Generated with" vào message và mô tả PR.
 - Message do Gemini viết dùng cùng diff đã lọc như `/review` và đi qua gateway (che key/email…). Mô tả PR chỉ dùng tiêu đề commit và `diff --stat`, không gửi code.
 - PR cần [GitHub CLI](https://cli.github.com) đã đăng nhập (`gh auth login`, bạn tự chạy trong terminal) và một nhánh khác nhánh mặc định. Nhánh đã có PR thì agent báo link thay vì tạo cái thứ hai.
@@ -1265,11 +1269,11 @@ HUB_RESEARCH_DEBUG=false
 | `/data D:\so-lieu\ban-hang.xlsx` | 0: tổng quan từng cột (kiểu, ô trống, min/TB/max, giá trị hay gặp, dòng trùng) và 5 dòng đầu |
 | `/data tổng doanh thu theo khu vực` · `top 5 sản phẩm theo số lượng` · `đếm theo tháng` | 0: Python hiểu câu hỏi |
 | `/data doanh thu trung bình theo tháng, vẽ biểu đồ` | 0, và lưu biểu đồ `.svg` trong `<data dir>/charts` |
-| `/data doanh thu năm 2024 của khu vực Nam theo sản phẩm` | 1: câu có điều kiện lọc hoặc cách hỏi lạ |
+| `/data doanh thu năm 2024 của khu vực Nam theo sản phẩm` | 1: câu có điều kiện lọc, hoặc có từ mà luật của Python không hiểu |
 
 - **Gemini không thấy dữ liệu.** Với câu cần Gemini, nó chỉ nhận tên cột, kiểu, khoảng giá trị và tối đa 3 giá trị mẫu mỗi cột (`HUB_DATA_SAMPLES`). Nó trả về một truy vấn có cấu trúc (lọc, nhóm, tính, sắp xếp), không phải code. Python kiểm tra tên cột và giá trị rồi tự tính trên toàn bộ file. Đặt `HUB_DATA_LLM=false` để không bao giờ gửi gì.
 - **Nhớ file trong cuộc trò chuyện.** Sau `/data <file>`, chỉ cần hỏi `/data <câu hỏi>`. Câu như "tổng doanh thu theo tháng" gõ ngay sau đó cũng tự vào Data Agent. Gõ "phân tích ban-hang.xlsx" cũng vào Data Agent mà không cần `/data`.
-- **Số và ngày kiểu Việt Nam** được hiểu: `1.200.000`, `1,5`, `12%`, `₫`, `dd/mm/yyyy` và ô ngày của Excel. Nhiều sheet: thêm `sheet <tên>`.
+- **Số và ngày kiểu Việt Nam** được hiểu: `1.200.000`, `1,5`, `12%`, `₫`, `dd/mm/yyyy` và ô ngày của Excel. Số kiểu Anh (`1,200.50`) cũng đọc được: hub xem cả cột để biết dấu phẩy ngăn hàng nghìn hay phần lẻ, không chắc thì ghi rõ trong câu trả lời. Nhiều sheet: thêm `sheet <tên>`.
 - **Telegram:** gửi file `.xlsx` hoặc `.csv`, caption là câu hỏi (bỏ trống để xem tổng quan).
 - Tên file giống file bí mật (`.env`, `credentials…`) bị từ chối. File đọc tối đa 500.000 dòng.
 
@@ -1340,7 +1344,7 @@ Nhắc việc, hẹn giờ, `/alerts` và sao lưu hằng tuần chỉ báo về
 `/web <việc>` làm việc trên trang web thay bạn: bấm nút, chọn mục, điền form. Ví dụ: `/web vào https://… đăng ký học thử cho bé An, số điện thoại …`. Cần `pip install -e ".[research-browser]"` rồi `playwright install chromium`.
 
 - Mỗi request gồm nhiều thao tác (điền cả form một lần); một việc dùng tối đa `HUB_WEB_STEPS` request (mặc định 12).
-- **Hỏi trước khi gửi:** gửi form, đăng bài, xoá, đồng ý điều khoản đều hiện rõ những gì sắp gửi và chờ bạn duyệt. Ô nào model tự điền mà bạn không nói tới thì được đánh dấu.
+- **Hỏi trước khi gửi:** gửi form (kể cả bằng link chạy như nút), đăng bài, xoá, đồng ý điều khoản đều hiện rõ những gì sắp gửi và chờ bạn duyệt. Ô nào model tự điền mà bạn không nói tới thì được đánh dấu.
 - **Không bao giờ làm:** nhập mật khẩu, mã OTP, số thẻ; thanh toán, đặt hàng; vượt CAPTCHA. Gặp những thứ này, agent dừng và để bạn làm trong cửa sổ trình duyệt rồi đi tiếp.
 - Các quy tắc trên là code ([policy.py](src/hub/agents/web/policy.py)), chữ trên trang web không thay đổi được.
 - `/web lưu <tên>` giữ lại việc vừa xong; `/web chạy <tên>` làm lại mà **không tốn request** khi trang chưa đổi, vẫn hỏi trước khi gửi. Đổi thông tin: `/web chạy <tên> | tên bé là Bình`.

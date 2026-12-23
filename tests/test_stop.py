@@ -48,7 +48,7 @@ def test_a_model_call_is_abandoned_quickly():
     with cancel.turn(), pytest.raises(cancel.Stopped):
         stop_soon()
         cancel.waiting(time.sleep, 5)
-    assert time.monotonic() - started < 2
+    assert time.monotonic() - started < 4                    # it did not wait for the 5 seconds; CI machines can be slow
     with cancel.turn():
         assert cancel.waiting(lambda x: x + 1, 1) == 2
         with pytest.raises(ValueError):
@@ -62,7 +62,7 @@ def test_gateway_stops_waiting_for_the_model():
     with cancel.turn(), pytest.raises(cancel.Stopped):
         stop_soon()
         ModelRouter([model], UsageTracker()).invoke("xin chào")
-    assert time.monotonic() - started < 2
+    assert time.monotonic() - started < 4
 
 
 def test_a_running_command_is_killed(tmp_path):

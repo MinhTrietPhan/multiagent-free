@@ -238,3 +238,83 @@ def test_git_agent_is_registered_and_routed():
 def test_bare_git_command_means_status():
     from hub.registry import default_request
     assert default_request("git") == "status" and default_request("code") == "" and default_request(None) == ""
+
+
+# ----------------------------------------------------------------------------- only what the page showed
+def committed(root):
+    out = subprocess.run(["git", "-C", str(root), "show", "--name-only", "--no-renames", "-z", "--format=", "HEAD"], capture_output=True, check=True)
+    return set(filter(None, out.stdout.decode("utf-8").strip("\n").split("\0")))
+
+
+def test_a_file_that_appears_after_the_page_is_not_committed(repo):
+    (repo / "app.py").write_text("print('v2')\n")
+    plan = ops.plan_commit(ops.repo_info(repo), "Update", False)
+    assert ".env" not in ops.render_confirm(plan.as_dict())
+    (repo / ".env").write_text("TOKEN=abc\n")
+    (repo / "later.py").write_text("x = 1\n")
+    assert "## Git · xong" in ops.execute(plan.as_dict())
+    assert committed(repo) == {"app.py"}
+    assert git(repo, "status", "--porcelain").splitlines() == ["?? .env", "?? later.py"]
+
+
+def test_what_was_staged_after_the_page_stops_the_commit(repo):
+    (repo / "app.py").write_text("print('v2')\n")
+    plan = ops.plan_commit(ops.repo_info(repo), "Update", False)
+    (repo / ".env").write_text("TOKEN=abc\n")
+    git(repo, "add", ".env")
+    result = ops.execute(plan.as_dict())
+    assert "chưa chạy" in result and ".env" in result and git(repo, "log", "-1", "--format=%s") == "Initial"
+
+
+def test_another_branch_than_the_page_showed_stops_the_commit(repo):
+    (repo / "app.py").write_text("print('v2')\n")
+    plan = ops.plan_commit(ops.repo_info(repo), "Update", False)
+    git(repo, "switch", "-q", "-c", "other")
+    result = ops.execute(plan.as_dict())
+    assert "chưa chạy" in result and "`main`" in result and "`other`" in result
+    assert git(repo, "log", "-1", "--format=%s") == "Initial"
+
+
+def test_every_kind_of_change_is_committed_exactly(repo):
+    for name in ("cu.py", "xoa.py", "xoa2.py", "doi.py"):
+        (repo / name).write_text(f"# {name}\n" + "x = 1\n" * 20, encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "More")
+    (repo / "xoa.py").unlink()                                         # deleted, not staged
+    git(repo, "rm", "-q", "xoa2.py")                                   # deletion staged: the path is nowhere any more
+    git(repo, "mv", "doi.py", "đổi tên.py")
+    (repo / "cu.py").rename(repo / "a[1].py")
+    (repo / "ghi chú tiếng Việt.md").write_text("chào\n", encoding="utf-8")
+    plan = ops.plan_commit(ops.repo_info(repo), "Mixed", False)
+    (repo / "a1.py").write_text("no\n")                               # `a[1].py` is a name, not a pattern
+    assert "## Git · xong" in ops.execute(plan.as_dict())
+    assert committed(repo) == {"xoa.py", "xoa2.py", "doi.py", "đổi tên.py", "cu.py", "a[1].py", "ghi chú tiếng Việt.md"}
+    assert git(repo, "status", "--porcelain") == "?? a1.py"
+
+
+def test_a_secret_renamed_to_a_harmless_name_is_not_committed(repo):
+    (repo / ".env").write_text("TOKEN=abc\n" * 5)
+    git(repo, "add", "-f", ".env")
+    git(repo, "commit", "-q", "-m", "Oops")
+    git(repo, "mv", ".env", "ghichu.txt")
+    plan = ops.plan_commit(ops.repo_info(repo), "Rename", False)
+    assert not plan.steps and ".env" in plan.reply
+
+
+def test_commit_works_for_a_project_in_a_folder_of_the_repo(repo):
+    inside = repo / "packages" / "web"
+    inside.mkdir(parents=True)
+    (inside / "index.js").write_text("1\n")
+    plan = ops.plan_commit(ops.repo_info(inside), "Add web", False)
+    assert "## Git · xong" in ops.execute(plan.as_dict()) and committed(repo) == {"packages/web/index.js"}
+
+
+def test_the_first_commit_of_a_repo(tmp_path):
+    root = tmp_path / "fresh"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    git(root, "config", "user.email", "dev@example.com")
+    git(root, "config", "user.name", "Dev")
+    (root / "a.py").write_text("1\n")
+    plan = ops.plan_commit(ops.repo_info(root), "First", False)
+    assert "## Git · xong" in ops.execute(plan.as_dict()) and committed(root) == {"a.py"}

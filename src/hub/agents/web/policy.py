@@ -63,10 +63,12 @@ def judge(do: str, element: dict | None, text: str, page: dict, typed: bool) -> 
         return OK, ""
     if element.get("submit") and not _MOVE.fullmatch(name):
         return ASK, f"bấm «{element['name'] or 'nút gửi'}»"
-    if element["role"] in {"link", "tab", "option", "menuitem", "combobox", "textbox", "select", "listbox"}:
-        # a link normally only opens a page; "Đăng ký" in a menu does too, "Huỷ đăng ký" and "Xoá" may act at once
-        risky = element["role"] in {"link", "menuitem"} and re.search(
-            r"\b(?:xoa|huy|dang xuat|unsubscribe|delete|remove|log ?out|sign ?out|cancel)\b", name)
+    link = element["role"] in {"link", "menuitem"}
+    if not (link and element.get("acts")) and element["role"] in {"link", "tab", "option", "menuitem", "combobox", "textbox", "select", "listbox"}:
+        # a link normally only opens a page; "Đăng ký" in a menu does too, "Huỷ đăng ký" and "Xác nhận" may act at once.
+        # After something was filled in, a link called "Gửi" is no menu any more.
+        risky = link and (typed and _SEND.search(name) or re.search(
+            r"\b(?:xoa|huy|dang xuat|xac nhan|dong y|unsubscribe|delete|remove|log ?out|sign ?out|cancel|confirm|agree)\b", name))
         return (ASK, f"bấm «{element['name']}»") if risky else (OK, "")
     if _SEND.search(name) and not element.get("popup"):
         return ASK, f"bấm «{element['name']}»"

@@ -92,6 +92,9 @@ FORM = """<!doctype html><meta charset=utf-8><title>Đăng ký</title>
 <fieldset><legend>Buổi học</legend><label><input type=radio name=time value=am>Sáng</label><label><input type=radio name=time value=pm>Chiều</label></fieldset>
 <label>Ghi chú <textarea name=note></textarea></label><button>Gửi đăng ký</button></form>"""
 LOGIN = "<!doctype html><meta charset=utf-8><title>Đăng nhập</title><form method=post action=/sent><input name=u aria-label='Tài khoản'><input type=password name=p aria-label='Mật khẩu'><button>Vào</button></form>"
+LINKS = """<!doctype html><meta charset=utf-8><title>Đăng ký</title><form id=f method=post action=/sent><input name=name aria-label="Họ tên">
+<a href="#" onclick="f.submit();return false">Gửi đăng ký</a></form><a href=/x data-method=delete>Xoá</a> <a href="javascript:void(0)">Kịch bản</a>
+<span role=menuitem tabindex=0>Mục</span> <a href=/form>Trang khác</a> <a href="#duoi">Phần dưới</a>"""
 PAY = "<!doctype html><meta charset=utf-8><title>Giỏ</title><button onclick=\"fetch('/sent',{method:'POST',body:'paid=1'})\">Thanh toán</button>"
 
 
@@ -118,7 +121,7 @@ def site(chromium):
 
         def do_GET(self):
             path = self.path.split("?")[0]
-            self._send({"/form": FORM, "/login": LOGIN, "/pay": PAY,
+            self._send({"/form": FORM, "/login": LOGIN, "/pay": PAY, "/linkform": LINKS,
                         "/search": "<title>Kết quả</title><p>Khoá Mầm non: 900.000đ</p>"}.get(path, HOME))
 
         def do_POST(self):
@@ -289,3 +292,37 @@ def test_saved_task_hands_over_to_the_model_when_the_page_changed(site):
     model = Model({"finish": "Không còn nút đó."})
     _a, _c, out = run(model, "/web chạy cu")
     assert "Không còn nút đó" in out["messages"][-1].content and "Nút đã mất" in model.prompts[0]
+
+
+# ----------------------------------------------------------------------------- links that act like buttons
+@pytest.mark.parametrize("item, typed, verdict", [
+    (element("Gửi đơn", role="link", acts=True), False, policy.ASK),                    # <a href="#" onclick=…>
+    (element("Đăng ký", role="menuitem", acts=True), False, policy.ASK),
+    (element("Nút lạ", role="link", acts=True), True, policy.ASK),                      # as an unknown button after typing
+    (element("Nút lạ", role="link", acts=True), False, policy.OK),
+    (element("Xem thêm", role="link", acts=True), True, policy.OK),
+    (element("Gửi đăng ký", role="link", in_form=True), True, policy.ASK),              # filled something, then a "send" link
+    (element("Đăng ký", role="link"), False, policy.OK),                                # only opens the page with the form
+    (element("Giới thiệu", role="link"), True, policy.OK),
+    (element("Xác nhận tham gia", role="link"), False, policy.ASK),                     # …/confirm?id=1 acts when it is opened
+    (element("Thanh toán", role="link", acts=True), False, policy.USER),
+])
+def test_a_link_that_sends_is_asked_about_like_a_button(item, typed, verdict):
+    assert policy.judge("click", item, "x", PAGE, typed)[0] == verdict
+
+
+def test_a_send_link_in_a_real_page_asks_first(site):
+    url, posts = site
+    model = Model({"actions": [("type", "Họ tên", "An"), ("click", "Gửi đăng ký")]}, {"done": True, "answer": "Đã gửi"})
+    app, config, out = run(model, f"{url}/linkform điền tên An rồi gửi đăng ký")
+    assert "Gửi đăng ký" in question(out) and posts == []
+    app.invoke(Command(resume="n"), config)
+    assert posts == []
+
+
+def test_links_that_only_open_a_page_are_told_apart(site):
+    url, _posts = site
+    driver = drv.open_driver(allow_local=True)
+    driver.goto(f"{url}/linkform")
+    acts = {i["name"]: i["acts"] for i in driver.look()["items"] if i["role"] in {"link", "menuitem"}}
+    assert acts == {"Gửi đăng ký": True, "Xoá": True, "Kịch bản": True, "Mục": True, "Trang khác": False, "Phần dưới": False}

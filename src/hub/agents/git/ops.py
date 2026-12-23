@@ -54,6 +54,7 @@ class Plan:
     reply: str = ""                  # read-only answer, or why nothing can be done (no steps)
     header: list[str] = field(default_factory=list)
     steps: list[dict] = field(default_factory=list)
+    shown: dict = field(default_factory=dict)      # what the page said {"branch", "paths"}: checked again before a commit runs
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -183,9 +184,10 @@ def repo_info(root: Path, runner=run) -> Repo | None:
     return Repo(Path(root), branch, upstream, remotes, ahead, behind, has_head)
 
 
-def changes(root: Path, runner=run) -> list[tuple[str, str]]:
-    """(XY status, path) of every change, untracked files included (porcelain -z: safe with any file name)."""
-    text = _out(runner, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], root) or ""
+def changes(root: Path, runner=run, renames: bool = True) -> list[tuple[str, str]]:
+    """(XY status, path) of every change, untracked files included (porcelain -z: safe with any file name).
+    ``renames=False``: a renamed file is a deleted one and a new one, so both names are there."""
+    text = _out(runner, ["status", "--porcelain=v1", "-z", "--untracked-files=all", *([] if renames else ["--no-renames"])], root) or ""
     entries = text.split("\0")
     out, i = [], 0
     while i < len(entries):
@@ -325,7 +327,7 @@ def plan_branch(repo: Repo, name: str, runner=run) -> Plan:
 
 def plan_commit(repo: Repo, message: str, push: bool, write_message=None, runner=run) -> Plan:
     plan = Plan("commit_push" if push else "commit", str(repo.root))
-    items = changes(repo.root, runner)
+    items = changes(repo.root, runner, renames=False)
     if not items:
         if push:
             return plan_push(repo, runner)
@@ -353,12 +355,13 @@ def plan_commit(repo: Repo, message: str, push: bool, write_message=None, runner
                       + 'Ghi rõ: `/git commit "Sửa lỗi đăng nhập"`.')
         return plan
     paths = [p for _s, p in eligible]
-    if skipped:
-        add = Step("git", ["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
-                   f"git add {len(paths)} file (bỏ qua file bí mật)", input="\0".join(paths))
-    else:
-        add = Step("git", ["add", "-A"], "git add -A")
-    plan.steps = [asdict(add), asdict(Step("git", ["commit", "-F", "-"], "git commit", input=message + "\n"))]
+    plan.shown = {"branch": repo.branch, "paths": paths}
+    # Exactly the files on the page, never `git add -A`: one that appears while the page waits is not part of it.
+    # Status paths start at the top of the repository and are names, not patterns; "D " is staged and nowhere to be found.
+    if unstaged := [f":(top,literal){p}" for s, p in eligible if s[1] != " "]:
+        plan.steps.append(asdict(Step("git", ["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                                      f"git add {len(unstaged)} file" + (" (bỏ qua file bí mật)" if skipped else ""), input="\0".join(unstaged))))
+    plan.steps.append(asdict(Step("git", ["commit", "-F", "-"], "git commit", input=message + "\n")))
     plan.header = [_branch_line(repo)]
     if repo.branch in PROTECTED:
         plan.header.append(f"Lưu ý: commit thẳng vào nhánh `{repo.branch}`.")
@@ -528,8 +531,23 @@ def render_confirm(plan: dict) -> str:
     return "\n".join(lines)
 
 
+def _changed_since(plan: dict, runner) -> str:
+    """Why the commit on the page is not the one that would be made now, or ""."""
+    shown = plan.get("shown") or {}
+    if not shown:
+        return ""
+    branch = (_out(runner, ["symbolic-ref", "--short", "-q", "HEAD"], plan["root"]) or "").strip()
+    if branch != shown["branch"]:
+        return f"lúc hỏi đang ở nhánh `{shown['branch'] or 'detached HEAD'}`, giờ là `{branch or 'detached HEAD'}`"
+    known = set(shown["paths"])
+    staged = [p for s, p in changes(Path(plan["root"]), runner, renames=False) if s[0] not in " ?" and p not in known]
+    return ("có file mới được stage mà trang xin phép chưa có: " + ", ".join(staged[:10]) + (" …" if len(staged) > 10 else "")) if staged else ""
+
+
 def execute(plan: dict, runner=run) -> str:
     root = plan.get("root", "")
+    if why := _changed_since(plan, runner):
+        return f"## Git · chưa chạy\nDự án đã đổi từ lúc hỏi: {why}.\nChưa stage, chưa commit gì. Gõ lại `/git commit` để xem danh sách mới."
     done, lines = [], []
     for step in plan.get("steps") or []:
         code, output = runner(step["program"], step["args"], root, step.get("input", ""), step.get("timeout", GIT_TIMEOUT))

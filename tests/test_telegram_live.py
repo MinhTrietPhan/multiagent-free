@@ -285,3 +285,82 @@ def test_start_says_what_to_do_in_plain_words(live):
         hello = await tele.wait("đã sẵn sàng")
         assert "Supervisor" not in hello["text"] and "/project" in str(tele.buttons(hello))
     live(scenario)
+
+
+# --------------------------------------------------------------------------- old and edited messages
+def test_a_message_from_hours_ago_is_asked_about_not_run(live, monkeypatch):
+    from hub.interfaces.telegram import bot
+    ran = []
+    monkeypatch.setattr(bot.TelegramHub, "run_quick", lambda self, _u, _c, text, *_a: ran.append(text) or "đã chạy lệnh")
+
+    async def scenario(tele):
+        old = int(time.time()) - 10 * 3600
+        await tele.put({"message": {**tele._message("tắt máy giúp tôi"), "date": old}})
+        asked = await tele.wait("còn muốn làm không")
+        assert "«tắt máy giúp tôi»" in asked["text"]
+        await tele.put({"message": {**tele._message("/may tắt"), "date": old}})
+        second = await tele.wait("«/may tắt»")
+        await tele.say("bây giờ là mấy giờ rồi bạn")                              # a new one is answered at once
+        await tele.wait("trả lời: bây giờ")
+        assert ran == [] and not any("trả lời: tắt máy" in str(d["text"]) for d in tele.sent())
+        await tele.press(tele.buttons(second)["Bỏ qua"])
+        await tele.press(tele.buttons(asked)["▶ Làm đi"])
+        await tele.wait("trả lời: tắt máy giúp tôi")
+        await tele.press(tele.buttons(asked)["▶ Làm đi"])                          # a second tap does nothing
+        await tele.press(tele.buttons(second)["▶ Làm đi"])
+        await tele.say("xong rồi nha bạn ơi")
+        await tele.wait("trả lời: xong rồi")
+        assert ran == [] and sum("trả lời: tắt máy" in str(d["text"]) for d in tele.sent()) == 1
+    live(scenario)
+
+
+def test_a_late_message_is_not_run_when_the_question_cannot_be_sent(live, monkeypatch):
+    from telegram import Message
+    from telegram.error import NetworkError
+
+    from hub.interfaces.telegram import delivery
+    monkeypatch.setattr(delivery, "PAUSES", (0, 0))
+    real = Message.reply_text
+
+    async def reply(self, text, *args, **kwargs):
+        if "còn muốn làm không" in text:
+            raise NetworkError("mất mạng")
+        return await real(self, text, *args, **kwargs)
+    monkeypatch.setattr(Message, "reply_text", reply)
+
+    async def scenario(tele):
+        await tele.put({"message": {**tele._message("tắt máy giúp tôi"), "date": int(time.time()) - 36000}})
+        await tele.say("chào bạn nha hôm nay")
+        await tele.wait("trả lời: chào bạn")
+        assert not any("trả lời: tắt máy" in str(d["text"]) for d in tele.sent())
+    live(scenario)
+
+
+def test_an_edited_message_is_not_run_again(live):
+    async def scenario(tele):
+        await tele.put({"edited_message": {**tele._message("đổi câu này thành câu khác"), "edit_date": int(time.time())}})
+        await tele.put({"edited_message": {**tele._message("/code sửa lại"), "edit_date": int(time.time())}})
+        await tele.say("chào bạn nha hôm nay")
+        await tele.wait("trả lời: chào bạn")
+        assert tele.code == [] and not any("đổi câu này" in str(d["text"]) for d in tele.sent())
+    live(scenario)
+
+
+def test_a_computer_with_a_wrong_clock_still_answers(live):
+    """Telegram's own time of the question shows that the message is new."""
+    async def scenario(tele):
+        real = tele.request
+
+        async def request(_self, url, method, request_data=None, **kwargs):
+            status, body = await real(_self, url, method, request_data, **kwargs)
+            answer = json.loads(body)
+            if isinstance(answer["result"], dict) and "date" in answer["result"]:
+                answer["result"]["date"] = int(time.time()) - 3600                   # this computer is an hour ahead
+            return status, json.dumps(answer).encode()
+        tele.request = request
+        for text in ("câu thứ nhất của tôi", "câu thứ hai của tôi"):
+            await tele.put({"message": {**tele._message(text), "date": int(time.time()) - 3600}})
+            await tele.wait(f"trả lời: {text}")
+        assert sum("còn muốn làm" in str(d["text"]) for d in tele.sent()) == 1          # asked (and taken back) once
+        assert any(name == "deleteMessage" for name, _ in tele.calls)
+    live(scenario)

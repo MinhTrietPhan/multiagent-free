@@ -29,8 +29,8 @@ NUMBER, DATE, BOOL, TEXT = "number", "date", "bool", "text"
 _NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 _REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 _NUM_CLEAN = re.compile(r"[\s₫$€£¥%]|VNĐ|VND|đ$", re.IGNORECASE)
-_VN_THOUSANDS = re.compile(r"^-?\d{1,3}(?:\.\d{3})+(?:,\d+)?$")
-_EN_THOUSANDS = re.compile(r"^-?\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
+_VN_THOUSANDS = re.compile(r"^-?(?!0\.)\d{1,3}(?:\.\d{3})+(?:,\d+)?$")          # "0.125" is never thousands
+_EN_THOUSANDS = re.compile(r"^-?(?!0,)\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
 _PLAIN = re.compile(r"^-?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:e[-+]?\d+)?$", re.IGNORECASE)
 _DATE_FORMATS = ("%Y-%m-%d", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M", "%d/%m/%Y",
                  "%d/%m/%Y %H:%M", "%d-%m-%Y", "%Y/%m/%d", "%m/%d/%Y", "%d.%m.%Y")
@@ -51,6 +51,7 @@ class Table:
     sheet: str = ""
     truncated: bool = False
     sheets: list[str] = field(default_factory=list)
+    readings: dict[str, str] = field(default_factory=dict)      # column -> how its numbers were read, when that was not certain
 
     def col(self, name: str) -> list:
         i = self.columns.index(name)
@@ -238,19 +239,45 @@ def _unique_names(header: list[str], width: int) -> list[str]:
 
 
 # --------------------------------------------------------------------------- typing
+def _number_text(value) -> str:
+    text = _NUM_CLEAN.sub("", str(value)).strip()
+    return "-" + text[1:-1] if text.startswith("(") and text.endswith(")") else text
+
+
+def number_style(texts: list[str]) -> tuple[str, str]:
+    """How a column writes numbers: ("vn", …) 1.200,5 · ("en", …) 1,200.5 · ("", …) no separators, or no single style.
+    The second value is an example when "1,200" could also have been a decimal: the answer says how it was read."""
+    marked = {t for t in map(_number_text, texts) if re.fullmatch(r"-?[\d.,]*\d", t) and re.search(r"[.,]", t)}
+    votes = {"vn": 0, "en": 0}
+    for text in marked:                                       # both marks, or one mark twice: no doubt
+        if "," in text and "." in text:
+            votes["vn" if text.rfind(",") > text.rfind(".") else "en"] += 1
+        elif text.count(",") > 1 or text.count(".") > 1:
+            votes["en" if "," in text else "vn"] += 1
+    if any(votes.values()):
+        return max(votes, key=lambda s: votes[s]), ""
+    commas, dots = [t for t in marked if "," in t], [t for t in marked if "." in t]
+    thousands_en, thousands_vn = all(map(_EN_THOUSANDS.match, commas)), all(map(_VN_THOUSANDS.match, dots))
+    if commas and dots:
+        return ("vn" if thousands_vn else "en" if thousands_en else ""), ""
+    if commas:
+        return ("en", min(commas)) if thousands_en else ("vn", "")
+    return ("vn" if thousands_vn else "en") if dots else "", ""
+
+
 def parse_number(value, style: str = ""):
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, (int, float)):
         return None if isinstance(value, float) and math.isnan(value) else value
-    text = _NUM_CLEAN.sub("", str(value)).strip()
-    if text.startswith("(") and text.endswith(")"):
-        text = "-" + text[1:-1]
+    text = _number_text(value)
     if not text:
         return None
-    if style == "vn" or (not style and _VN_THOUSANDS.match(text)):
+    if style == "vn" and ("." not in text or _VN_THOUSANDS.match(text)) or not style and _VN_THOUSANDS.match(text):
         text = text.replace(".", "").replace(",", ".")
-    elif style == "en" or _EN_THOUSANDS.match(text):
+    elif style == "en" and "," not in text:
+        pass                                              # "1.250" is one and a quarter here
+    elif _EN_THOUSANDS.match(text) and style != "vn":
         text = text.replace(",", "")
     elif "," in text and "." not in text:
         text = text.replace(",", ".")
@@ -288,9 +315,9 @@ def _type_columns(table: Table) -> None:
         table.types[name] = kind
         style = ""
         if kind == NUMBER:
-            texts = [str(v) for v in values[:500] if isinstance(v, str)]
-            vn = sum(bool(_VN_THOUSANDS.match(_NUM_CLEAN.sub("", t))) or ("," in t and "." not in t) for t in texts)
-            style = "vn" if texts and vn > len(texts) / 2 else ""
+            style, unclear = number_style([v for v in values if isinstance(v, str)])
+            if unclear:
+                table.readings[name] = f"`{unclear}` trong cột {name} được đọc là {fmt(parse_number(unclear, style))} (dấu phẩy ngăn hàng nghìn)"
         for row in table.rows:
             value = row[i]
             if _is_empty(value):
