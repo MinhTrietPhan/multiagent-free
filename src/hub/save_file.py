@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import unicodedata
 from pathlib import Path
 
@@ -122,6 +123,9 @@ def free_path(folder: Path, name: str) -> Path:
     return target
 
 
+TO_LOOK_AT = {".html", ".htm", ".svg", ".txt", ".md", ".csv"}      # opening any other file may run it (.bat, .py, .js)
+
+
 def _last_path() -> Path:
     return data_dir() / "saved_last.json"
 
@@ -140,7 +144,7 @@ def already_there(text: str, messages: list):
         if not files:
             continue
         main = next((f for f in files if f.name in {"index.html", "main.py"}), files[0])
-        page = main.suffix in {".html", ".svg", ".txt", ".md", ".csv"}
+        page = main.suffix.lower() in TO_LOOK_AT
         if page:
             _last_path().write_text(json.dumps({"path": str(main)}, ensure_ascii=False), encoding="utf-8")
         return Reply(f"📁 File đã có sẵn trên máy rồi, tôi tạo ở lượt trước: `{main}`" + (f" (và {len(files) - 1} file khác cùng thư mục)." if len(files) > 1 else "."),
@@ -163,7 +167,7 @@ def save(text: str, messages: list, bound: str | None = None):
     target.write_text(code if code.endswith("\n") else code + "\n", encoding="utf-8", newline="\n")
     _last_path().write_text(json.dumps({"path": str(target)}, ensure_ascii=False), encoding="utf-8")
     lines = len(code.splitlines())
-    open_button = [[("🌐 Mở file", "/save mở")]] if target.suffix in {".html", ".svg", ".htm", ".txt", ".md", ".csv"} else []
+    open_button = [[("🌐 Mở file", "/save mở")]] if target.suffix.lower() in TO_LOOK_AT else []
     return Reply(f"💾 Đã lưu `{target}` ({lines} dòng).", files=[str(target)], buttons=open_button)
 
 
@@ -188,12 +192,18 @@ def _open_last() -> str:
     from . import pc
     if not pc.enabled():
         return "Điều khiển máy đang tắt (HUB_PC=0 trong .env)."
+    if path.suffix.lower() not in TO_LOOK_AT:
+        return f"Mở `{path}` có thể là chạy nó, nên tôi không tự làm. Bạn xem lại nội dung rồi tự mở file trên máy."
+    _start(path)
+    return f"🌐 Đã mở `{path.name}`."
+
+
+def _start(path: Path) -> None:
     if os.name == "nt":
         os.startfile(str(path))          # noqa: S606 - a file the hub itself wrote, opened with its usual program
     else:
         import subprocess
-        subprocess.Popen(["xdg-open" if os.name != "darwin" else "open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return f"🌐 Đã mở `{path.name}`."
+        subprocess.Popen(["xdg-open" if sys.platform != "darwin" else "open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 @needs_pin("save")

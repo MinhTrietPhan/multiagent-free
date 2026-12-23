@@ -14,6 +14,7 @@ import os
 import threading
 import time
 import uuid
+from collections import deque
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -50,7 +51,7 @@ from .line import Line, make_processor
 from .status import STOPPING, ProgressRelay, run_with_status
 from .text import clean_agent_output, render_telegram_html, split_telegram_text
 from ...usage import privacy_report, record_turn, usage_report
-from ...schedules import ScheduleStore, catchup_minutes, inbox_for, schedule_reply
+from ...schedules import ScheduleStore, StoreDamaged, catchup_minutes, inbox_for, missed_text, schedule_reply
 
 if TYPE_CHECKING:                          # optional dependency: imported when the bot starts
     from telegram import Update
@@ -58,6 +59,7 @@ if TYPE_CHECKING:                          # optional dependency: imported when 
 
 LOGGER = logging.getLogger("agent_hub.telegram")
 NETWORK_WAIT = 300                                 # seconds a due job waits for the network
+OLD_BUTTON = timedelta(hours=1)                    # after that a button that shuts down, closes or restores does nothing
 DATA_UPLOADS = {".xlsx", ".xlsm", ".csv", ".tsv"}   # sent to /data instead of document Q&A
 
 
@@ -262,6 +264,7 @@ class TelegramHub:
             if history:
                 thread_id = self.sessions.get_thread(self._chat_key(user_id, chat_id))
                 self.store.save_turn(thread_id, history[0], reply, history[1])
+                self._talked.setdefault(thread_id, []).append((history[0], str(reply)[:2000]))     # the next turn knows of it
                 record_turn(history[0], history[1], "telegram", source="command")
             return _with_cost(reply)
 
@@ -664,16 +667,23 @@ async def _send_to_chat(bot, chat_id: int, text: str, reply_markup=None) -> None
             await delivery.send(lambda: bot.send_message(chat_id=chat_id, text=chunk, disable_web_page_preview=True, **extra))
 
 
-async def run_due_schedules(hub, schedules: ScheduleStore, bot, allowed_user_id: int, now=None, outbox: delivery.Outbox | None = None) -> int:
+async def run_due_schedules(hub, schedules: ScheduleStore, bot, allowed_user_id: int, now=None, outbox: delivery.Outbox | None = None,
+                            since: datetime | None = None) -> int:
     """One scheduler tick: run the due jobs of the allowed user (and those made in the CLI / VS Code on this
     machine, user 0), send each result here and leave a copy in the VS Code inbox. ``outbox``: sends what could not be
-    sent now; the jobs after it run all the same."""
-    ran = 0
+    sent now; the jobs after it run all the same. ``since``: the bot was locked from then on, what was due waited."""
+    ran, missed = 0, []
     inbox = inbox_for(schedules)
-    for item in await asyncio.to_thread(schedules.due, now, {allowed_user_id, 0}):
+    try:
+        ready = await asyncio.to_thread(schedules.due, now, {allowed_user_id, 0}, missed, since)
+    except StoreDamaged as exc:
+        await _send_to_chat(bot, allowed_user_id, f"⚠️ {exc}")
+        return 0
+    for item in [*missed, *ready]:
         chat_id = item.chat_id or allowed_user_id
         try:
-            reply = await asyncio.to_thread(hub.run_scheduled, item.user_id or allowed_user_id, chat_id, item.command)
+            reply = missed_text(item) if item in missed else \
+                await asyncio.to_thread(hub.run_scheduled, item.user_id or allowed_user_id, chat_id, item.command)
         except Exception as exc:          # one broken schedule must not stop the loop
             reply = f"Lịch {item.id} lỗi: {type(exc).__name__}: {exc}"
         try:
@@ -704,6 +714,7 @@ async def _send_text(message, text: str, reply_markup=None, quote: bool = False)
         except Exception as exc:
             # A malformed/unsupported entity must not make the whole reply disappear.
             if exc.__class__.__name__ not in {"BadRequest", "TelegramError"}:
+                exc.unsent = "\n\n".join(chunks[index:])                    # for the outbox
                 raise
             LOGGER.warning("Telegram HTML rendering failed; sending plain text: %s", exc)
             await delivery.send(lambda: message.reply_text(chunk, disable_web_page_preview=True, reply_markup=markup, **extra))
@@ -782,7 +793,9 @@ class BotHandlers:
         self._ids = itertools.count(1)
         self.shown: dict[str, ProgressRelay] = {}                      # requests with a status message now, for «Dừng»
         self.retries: dict[str, tuple] = {}                            # what failed: (work, thread, waiting question)
-        self.outbox = delivery.Outbox(lambda: inbox_for(self.schedules))
+        self.outbox = delivery.Outbox(lambda: inbox_for(self.schedules), store.directory / "telegram_outbox.json")
+        self.pressed: deque[tuple[int, int]] = deque(maxlen=200)       # messages whose command button was used: (chat, message)
+        self.locked_from: datetime | None = None                       # schedules due since then wait for the PIN
         self.late: dict[str, Any] = {}                                 # updates that came too late, until the user decides
         self.wanted: set[int] = set()                                  # … and the ones to run after all
         self.clock = timedelta(0)                                      # how far the clock of this computer is ahead of Telegram's
@@ -1003,14 +1016,21 @@ class BotHandlers:
         while True:
             await asyncio.sleep(30)
             try:
-                if guard.locked():                         # they run once the bot is unlocked
-                    continue
-                if await self.wait_for_network(app.bot):
-                    continue
-                if await run_due_schedules(self.hub, self.schedules, app.bot, self.allowed_user_id, outbox=self.outbox) and self.line.jobs:
+                if await self.look_at_schedules(app.bot) and self.line.jobs:
                     app.create_task(self.line.go())
             except Exception:
                 LOGGER.exception("Scheduled run failed")
+
+    async def look_at_schedules(self, bot, now: datetime | None = None) -> int:
+        now = now or datetime.now()
+        if guard.locked():                                 # they run once the bot is unlocked
+            self.locked_from = self.locked_from or now
+            return 0
+        if await self.wait_for_network(bot, now):
+            return 0
+        ran = await run_due_schedules(self.hub, self.schedules, bot, self.allowed_user_id, now, self.outbox, self.locked_from)
+        self.locked_from = None
+        return ran
 
     async def wait_for_network(self, bot, now: datetime | None = None) -> bool:
         """A job is due but the network is not there yet (the computer has just woken up): give it a few minutes, a
@@ -1035,7 +1055,9 @@ class BotHandlers:
             await asyncio.sleep(background.TICK)
             try:
                 self.outbox.add(await asyncio.to_thread(background.collect))
-                if not guard.locked():                      # what comes up while the bot is locked waits
+                if guard.locked():                          # what comes up while the bot is locked waits
+                    self.outbox.hold("bot đang khoá")
+                else:
                     await self.outbox.flush(lambda event: self.deliver_event(app.bot, event))
             except Exception:
                 LOGGER.exception("Background delivery failed")
@@ -1045,6 +1067,9 @@ class BotHandlers:
         rows = getattr(event.text, "buttons", None)
         markup = self.InlineKeyboardMarkup([[self.InlineKeyboardButton(label, callback_data=f"q|{command}")
                                         for label, command in row] for row in rows]) if rows else None
+        if event.title == "Câu trả lời" and markup is None:                      # it may be the question of an agent that still waits
+            question = await asyncio.to_thread(self.hub.waiting_question, self.allowed_user_id, chat_id)
+            markup = self.question_markup(question) if question and question in event.text else None
         await _send_to_chat(bot, chat_id, delivery.late_note(event) + event.text, markup)
         for path in getattr(event.text, "files", []):
             try:
@@ -1147,11 +1172,13 @@ class BotHandlers:
         self.shown[key] = relay
         try:
             reply = await run_with_status(update.effective_message, work, relay=relay, markup=stop, deliver=deliver)
+            if isinstance(reply, side.Later):
+                await self.deliver(update, reply)
+            await self.send_memory_offer(update)
+        except Exception:                          # what waits in line must go on
+            LOGGER.exception("An answer could not be delivered")
         finally:
-            del self.shown[key]
-        if isinstance(reply, side.Later):
-            await self.deliver(update, reply)
-        await self.send_memory_offer(update)
+            self.shown.pop(key, None)
         await self.line.go()
 
     async def stop_pressed(self, query) -> None:
@@ -1230,9 +1257,21 @@ class BotHandlers:
         if markup is None and buttons:
             markup = self.InlineKeyboardMarkup([[self.InlineKeyboardButton(label, callback_data=f"q|{command}")
                                             for label, command in row] for row in buttons])
-        await _send_text(update.effective_message, reply, markup, quote)
+        unsent = ""
+        try:
+            await _send_text(update.effective_message, reply, markup, quote)
+        except Exception as error:
+            unsent = getattr(error, "unsent", "")
+            if not unsent or not delivery.passing(error):
+                raise
+            LOGGER.warning("Telegram is not reachable, the answer waits: %s", type(error).__name__)
+            self.outbox.pause(error)
         if sent is not None:
             await sent()
+        if unsent:                                                   # the rest of it, once there is a network again
+            files = dict.fromkeys([*attachments_in(reply), *getattr(reply, "files", [])])
+            self.outbox.add([background.Event("Câu trả lời", quick.Reply(unsent, files, buttons or ()), update.effective_chat.id)], kept=True)
+            return
         await _send_attachments(update.effective_message, reply)
         await _send_files(update.effective_message, getattr(reply, "files", []))
         await self.send_spoken(update, reply)
@@ -1260,7 +1299,7 @@ class BotHandlers:
             return
         markup = self.InlineKeyboardMarkup([[self.InlineKeyboardButton("💾 Lưu", callback_data=f"m|{item['id']}|y"),
                                         self.InlineKeyboardButton("Bỏ qua", callback_data=f"m|{item['id']}|n")]])
-        await update.effective_message.reply_text(offer_text(item), reply_markup=markup)
+        await delivery.send(lambda: update.effective_message.reply_text(offer_text(item), reply_markup=markup))
 
     async def button_pressed(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         query = update.callback_query
@@ -1297,12 +1336,19 @@ class BotHandlers:
             await self.line_pressed(query)
             return
         if (query.data or "").startswith("q|"):                   # a button of a quick command: runs that command
-            await query.answer()
+            tapped = (chat.id, getattr(query.message, "message_id", 0))
+            old = delivery.age(query.message) - self.clock > OLD_BUTTON and quick.is_serious(query.data[2:])
+            again = tapped in self.pressed                         # a second tap before the keyboard has gone
+            self.pressed.append(tapped)
+            await query.answer("Nút này đã cũ. Bạn nhắn lại nếu vẫn muốn làm." if old else None)
+            if again:
+                return
             try:
                 await query.edit_message_reply_markup(reply_markup=None)
             except Exception:
                 swallowed()
-            await self.run_quick_update(update, (query.data or "")[2:])
+            if not old:
+                await self.run_quick_update(update, (query.data or "")[2:])
             return
         parsed = decode(query.data or "")
         question = await asyncio.to_thread(self.hub.waiting_question, user.id, chat.id)

@@ -32,7 +32,7 @@ HELP = ("Nhắc việc và hẹn giờ (0 request):\n"
 
 
 def store(path=None) -> ScheduleStore:
-    return ScheduleStore(path or data_dir() / "reminders.json", limit=MAX_ITEMS, catchup=LATE_REMINDER)
+    return ScheduleStore(path or data_dir() / "reminders.json", limit=MAX_ITEMS, catchup=LATE_REMINDER, told=timedelta(hours=20))
 
 
 # --------------------------------------------------------------------------- reading the time
@@ -637,19 +637,21 @@ def due(now: datetime | None = None, where=None, do=None, open_sentence=None) ->
     from .opener import natural_reply
     from .quick import Reply
     now = now or datetime.now()
-    out = []
-    for item in (where or store()).due(now):
+    out, missed = [], []                                    # missed: for more than 12 hours (told, unless the next one is soon)
+    ready = (where or store()).due(now, missed=missed)
+    for item in [*missed, *ready]:
         kind, _, value = item.command.partition("|")
         late = now - getattr(item, "due_at", now)
         if kind == "remind":
             _remember(item, value)
-            note = f"\n(Trễ {int(late.total_seconds() // 60)} phút: lúc đó bot chưa chạy.)" if late > LATE_TIMER else ""
+            note = f"\n(Lời nhắc lúc {item.due_at:%H:%M %d/%m}: lúc đó bot chưa chạy.)" if late > LATE_REMINDER else \
+                f"\n(Trễ {int(late.total_seconds() // 60)} phút: lúc đó bot chưa chạy.)" if late > LATE_TIMER else ""
             out.append((item, Reply(f"⏰ **Nhắc bạn:** {value}{note}", buttons=[
                 [("✅ Xong", "/remind xong"), ("10 phút nữa", f"/remind lai {item.id} 10"),
                  ("1 tiếng nữa", f"/remind lai {item.id} 60")]])))
             continue
         if late > LATE_TIMER:
-            out.append((item, f"⏳ Bỏ qua hẹn giờ «{_label(item.command)}» lúc {item.due_at:%H:%M}: lúc đó bot không chạy "
+            out.append((item, f"⏳ Bỏ qua hẹn giờ «{_label(item.command)}» lúc {item.due_at:{'%H:%M %d/%m' if late > LATE_REMINDER else '%H:%M'}}: lúc đó bot không chạy "
                               "hoặc máy đang ngủ."))
             continue
         try:

@@ -205,3 +205,43 @@ def test_telegram_tick_runs_local_jobs_and_keeps_a_copy_for_vscode(tmp_path):
     ran = asyncio.run(run_due_schedules(Hub(), store, Bot(), 42, now=datetime(2026, 12, 13, 8, 0)))
     assert ran == 1 and Bot.sent[0][0] == 42 and "kết quả 42/42" in Bot.sent[0][1]
     assert Inbox(tmp_path / "schedule_inbox.json").take()[0]["text"] == "kết quả 42/42"
+
+
+# --------------------------------------------------------------------------- missed runs, a damaged file
+def test_a_missed_single_run_is_told_a_missed_daily_one_is_not(tmp_path):
+    store, sent = ScheduleStore(tmp_path / "s.json"), []
+    store.add({"kind": "at", "at": "2026-12-12T17:00:00"}, "/research giá vàng", 5, 0, SAT)
+    store.add("mỗi ngày 17h", "/research tin", 5, 0, SAT)
+    ran = run_due(lambda command, _item: command, now=datetime(2026, 12, 12, 19, 0), store=store,
+                  telegram=lambda chat, text, **_: sent.append(text), users={0})
+    assert ran == 0 and len(sent) == 1 and "/research giá vàng" in sent[0] and "17:00" in sent[0]
+    assert len(inbox_for(store).take()) == 1 and [i.command for i in store.list()] == ["/research tin"]
+
+
+def test_a_damaged_file_is_kept_and_reported_not_overwritten(tmp_path):
+    path = tmp_path / "s.json"
+    path.write_text('[{"id": "abc123", "command": "/research tin"', encoding="utf-8")
+    store = ScheduleStore(path)
+    assert store.list() == [] and path.exists()                                     # looking changes nothing
+    answer = schedule_reply("8h /research tin", store, now=SAT)
+    [kept] = tmp_path.glob("s.hong-*.json")
+    assert kept.name in answer and "abc123" in kept.read_text(encoding="utf-8")
+    assert "Đã lên lịch" in schedule_reply("8h /research tin", store, now=SAT)       # and it goes on
+    assert len(store.list()) == 1 and len(list(tmp_path.glob("s.hong-*.json"))) == 1
+
+
+def test_a_file_that_cannot_be_read_now_is_not_replaced(tmp_path, monkeypatch):
+    from pathlib import Path
+    store = ScheduleStore(tmp_path / "s.json")
+    store.add("mỗi ngày 17h", "/research tin", now=SAT)
+    real = Path.read_text
+
+    def held(self, *args, **kwargs):
+        if self.name == "s.json":
+            raise PermissionError("in use")
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "read_text", held)
+    with pytest.raises(OSError):
+        store.add("mỗi ngày 18h", "/research khác", now=SAT)
+    monkeypatch.setattr(Path, "read_text", real)
+    assert [i.command for i in store.list()] == ["/research tin"]

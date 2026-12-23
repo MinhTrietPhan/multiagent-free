@@ -295,3 +295,32 @@ def test_calling_off_a_reminder_with_its_time_never_makes_a_new_one():
     for text in ("đừng nhắc tôi uống sữa lúc 6h tối", "không cần nhắc tôi lúc 7h", "huỷ nhắc họp lúc 8h tối"):
         said = reminders.natural(text, ctx, now)
         assert "Không thấy" in said and "uống thuốc" in said and left() == ["22:00"]
+
+
+def test_a_reminder_missed_by_a_day_is_still_told(ctx):
+    reminders.remind_command("30 phút nữa nộp hồ sơ", ctx, NOW)
+    reminders.timer_command("30 phút tắt máy", ctx, NOW)
+    done, back = [], NOW + timedelta(days=2)
+    texts = [text for _i, text in reminders.due(back, do=done.append)]
+    assert done == [] and len(texts) == 2
+    [told] = [t for t in texts if "nộp hồ sơ" in t]
+    assert "10:30 15/12" in told and told.buttons                                           # it can be put off like any other
+    assert "tắt máy" in next(t for t in texts if t is not told)
+    assert reminders.due(back + timedelta(minutes=1)) == []
+
+
+def test_missed_repeating_reminders_do_not_pile_up(ctx):
+    store = reminders.store()
+    store.add("ngày 16 hằng tháng 9h", "remind|đóng tiền nhà", 7, 7, NOW)
+    store.add("mỗi 30 phút", "remind|uống nước", 7, 7, NOW)
+    texts = [text for _i, text in reminders.due(datetime(2026, 12, 18, 9, 10))]
+    assert len(texts) == 1 and "đóng tiền nhà" in texts[0]
+    assert len(store.list()) == 2
+
+
+def test_damaged_reminders_are_kept_and_the_user_is_told():
+    from hub.memory.store import data_dir
+    (data_dir() / "reminders.json").write_text("[{", encoding="utf-8")
+    events = background.collect(NOW)
+    assert any("reminders.hong-" in e.text for e in events) and list(data_dir().glob("reminders.hong-*.json"))
+    assert not any("hong" in e.text for e in background.collect(NOW))

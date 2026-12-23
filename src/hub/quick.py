@@ -10,6 +10,7 @@ reminder, not "mở youtube". A reader returns None for a sentence that is not c
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
@@ -171,6 +172,15 @@ def find(text: str) -> tuple[Quick, str] | None:
     name = head[0][1:].split("@", 1)[0].lower()
     command = next((c for c in COMMANDS if c.name == name), None)
     return (command, head[1].strip() if len(head) > 1 else "") if command else None
+
+
+_SERIOUS = re.compile(r"/(?:may (?!huy)|timer\b|close\b|media (?:lock|close)\b|backup dong-y|auto chay|undo yes)")
+
+
+def is_serious(command: str) -> bool:
+    """Tapped by accident on a message of last week, this would shut down the computer, close a window, run a plan…"""
+    from .schedules import fold
+    return bool(_SERIOUS.match(fold(command)))
 
 
 # Sentences for a command that calls a model: they become "/name …" so the interface runs it like a typed command

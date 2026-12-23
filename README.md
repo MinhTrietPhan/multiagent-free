@@ -637,8 +637,10 @@ Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <
   và cho ví dụ; tạo xong thì báo **lần chạy tới**.
 - **Ai chạy lịch:** bot Telegram (`hub-telegram`) hoặc backend của khung chat VS Code, cái nào đang mở. Mở cả hai thì
   một file khoá đảm bảo mỗi lần chỉ chạy một lần. Không cái nào mở thì lịch chờ; lần lỡ chỉ chạy bù trong
-  `HUB_SCHEDULE_CATCHUP_MINUTES` phút (mặc định 30), lịch lặp không dồn lại nhiều lần.
-- **Rớt mạng:** bot thử gửi lại; vẫn không được thì giữ kết quả và lời nhắc, có mạng lại thì gửi theo thứ tự, kèm giờ gốc.
+  `HUB_SCHEDULE_CATCHUP_MINUTES` phút (mặc định 30), lịch lặp không dồn lại nhiều lần. Lịch chạy một lần, hằng tuần hay hằng
+  tháng mà lỡ quá lâu thì hub báo để bạn gửi lại; lời nhắc lỡ thì vẫn được báo, kèm giờ gốc (trừ loại lặp trong ngày như "mỗi 30 phút"). Bot đang khoá thì lịch đợi mở khoá.
+- **File lịch hoặc lời nhắc bị hỏng:** hub giữ bản cũ thành `….hong-<ngày>.json`, báo cho bạn rồi bắt đầu file mới.
+- **Rớt mạng:** bot thử gửi lại; vẫn không được thì giữ câu trả lời, kết quả và lời nhắc (kể cả khi bot khởi động lại), có mạng lại thì gửi theo thứ tự, kèm giờ gốc.
 - **Kết quả gửi về cả hai nơi:** Telegram (qua bot, hoặc Bot API khi lịch chạy trong VS Code; cần
   `HUB_TELEGRAM_BOT_TOKEN` + `HUB_TELEGRAM_ALLOWED_USER_ID`) và VS Code (hiện trong khung chat kèm thông báo, lưu vào lịch
   sử; VS Code đang đóng thì hiện lần mở sau, giữ tối đa 7 ngày).

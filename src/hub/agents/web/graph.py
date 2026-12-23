@@ -88,12 +88,28 @@ Bắt buộc:
   lại trong finish."""
 
 
-def _line(item: dict) -> str:
+_AGO = re.compile(r"\d+\s*(?:giây|phút|giờ|tiếng|ngày|seconds?|secs?|minutes?|mins?|hours?|days?)(?:\s+(?:trước|ago))?\b|\b\d{1,2}:\d\d(?::\d\d)?\b", re.IGNORECASE)
+
+
+def _who(item: dict | None) -> tuple:
+    """What a button is to the user: its name and the row it stands in ("2 phút trước" may become 3 meanwhile)."""
+    return tuple((item or {}).get(key, "") for key in ("role", "name", "group")) + (" ".join(_AGO.sub("", (item or {}).get("near", "")).split()),)
+
+
+def same_element(page: dict, approved: dict) -> dict | None:
+    """The element the user said yes to, also when it has moved; None when it is gone or cannot be told from another."""
+    alike = [i for i in page["items"] if _who(i) == tuple(approved["who"])]
+    return alike[0] if len(alike) == 1 else next((i for i in alike if i["n"] == approved["target"]), None)
+
+
+def _line(item: dict, page: dict | None = None) -> str:
     kind = {"textbox": "ô nhập", "button": "nút", "link": "link", "select": "chọn", "checkbox": "ô tick", "radio": "chọn một",
             "combobox": "ô chọn"}.get(item["role"], item["role"])
     parts = [f"[{item['n']}] {kind} «{item['name']}»"]
     if item["group"]:
         parts.append(f"(câu: {item['group']})")
+    if item.get("near") and page and sum((i["role"], i["name"]) == (item["role"], item["name"]) for i in page["items"]) > 1:
+        parts.append(f"(ở: {item['near'][:80]})")                # several «Xoá»: which one
     if item["value"]:
         parts.append(f"= «{item['value']}»")
     flags = [word for key, word in (("checked", "đã chọn"), ("required", "bắt buộc"), ("disabled", "đang khoá"),
@@ -115,7 +131,7 @@ def build_prompt(web: dict, page: dict) -> str:
     if page["captcha"]:
         lines.append("Trang có CAPTCHA: người dùng sẽ tự xác minh.")
     lines += page["notes"]
-    parts.append("<trang>\n" + "\n".join(lines) + "\n\nPhần tử:\n" + ("\n".join(map(_line, page["items"])) or "(không có)")
+    parts.append("<trang>\n" + "\n".join(lines) + "\n\nPhần tử:\n" + ("\n".join(_line(i, page) for i in page["items"]) or "(không có)")
                  + f"\n\nChữ trên trang:\n{page['text']}\n</trang>")
     parts.append(f"Còn {web['left']} lượt." + (" Đây là lượt cuối: đặt finish với những gì đã có." if web["left"] <= 1 else ""))
     return "\n\n".join(parts)
@@ -241,7 +257,8 @@ class WebNodes:
         said = " ".join([web["task"], *web["answers"]])
         rows = [f"- {label}: {value}" + ("" if policy.from_user(value, said) or label == "Chọn" else "  ⚠ AI tự điền, bạn chưa nói")
                 for label, value in browser.filled(number)]
-        return (f"{ASK_HEAD}: {why}\nTrang: {page['url'][:200]}\n" + ("Nội dung sẽ gửi:\n" + "\n".join(rows) + "\n" if rows else "")
+        near = next((i.get("near", "") for i in page["items"] if i["n"] == number), "")
+        return (f"{ASK_HEAD}: {why}\n" + (f"Ở: {near}\n" if near else "") + f"Trang: {page['url'][:200]}\n" + ("Nội dung sẽ gửi:\n" + "\n".join(rows) + "\n" if rows else "")
                 + "y = đồng ý · n = không, dừng lại · hoặc gõ điều cần sửa")
 
     def work(self, state: WebState) -> dict:
@@ -260,12 +277,11 @@ class WebNodes:
     def steps(self, browser, web: dict) -> dict:
         if approved := web.pop("approved", None):
             page = browser.look()
-            element = next((i for i in page["items"] if i["n"] == approved["target"]), None)
-            same = page["url"] == approved["url"] and (element or {}).get("name", "") == approved["name"]
-            if not same:
+            element = same_element(page, approved) if approved["target"] else None
+            if page["url"] != approved["url"] or approved["target"] and element is None:
                 web["history"].append("- trang đã đổi sau khi người dùng duyệt: CHƯA gửi, xem lại")
             else:
-                line = self.run_action(browser, web, page, approved, approved=True)
+                line = self.run_action(browser, web, page, {**approved, "target": element["n"] if element else 0}, approved=True)
                 web["history"].append(f"- {line} (người dùng đã duyệt)")
                 web["sent"] = [*web["sent"], approved["why"]]
                 web["typed"] = False
@@ -324,7 +340,7 @@ class WebNodes:
                 return self.hand_over(browser, web, why)
             if verdict == policy.ASK:
                 return self.wait_for(web, "approve", self.approval_text(browser, web, page, why, action["target"]),
-                                action={**action, "url": page["url"], "name": (element or {}).get("name", ""), "why": why})
+                                action={**action, "url": page["url"], "who": _who(element), "why": why})
             progress(f"Web Agent: {action['do']} {(element or {}).get('name', '') or action['text']}"[:90])
             try:
                 line = self.run_action(browser, web, page, action)

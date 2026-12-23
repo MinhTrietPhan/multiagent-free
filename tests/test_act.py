@@ -167,3 +167,12 @@ def test_interfaces_without_files_show_paths_and_the_command():
     message = AIMessage("xong", additional_kwargs={"hub_reply": {"files": ["D:/a.png"], "buttons": [[["✅ Đồng ý", "/timer 5 phút tắt máy"]]]}})
     assert act.with_paths(message) == "xong\n\n📎 D:\\a.png\n→ Gõ: /timer 5 phút tắt máy".replace("\\", act.quick.Path("a/b").__str__()[1])
     assert act.with_paths(AIMessage("chào")) == "chào"
+
+
+def test_power_is_never_the_models_own_decision(done):
+    for said in ("tôi đi ngủ đây", "đừng tắt máy nhé, tắt máy có hại ổ cứng không", "tắt máy có hại không", "tắt máy đi\nà thôi"):
+        for command in ("/may tắt", "/may ngủ", "/may tat may"):
+            [result] = act.run([command], said, ctx=CTX)
+            assert not result.ran and result.buttons == [[("✅ Đồng ý", command)]]
+    assert act.problem("/may tắt", "tắt máy đi") == ("", False) and act.problem("/may ngủ", "tắt máy đi")[1]       # that act only
+    assert act.problem("/may huỷ", "thôi đừng tắt máy nữa") == ("", False) and act.problem("/may khoá", "khoá máy lại") == ("", False)

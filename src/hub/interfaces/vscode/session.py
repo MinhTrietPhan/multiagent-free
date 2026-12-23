@@ -381,6 +381,7 @@ class HubSession:
         from ...model_router import TRACKER
         shown = self._shown(reply)
         self.store.save_turn(self.thread(chat_id), asked, shown["text"], agent)
+        self._talked.setdefault(self.thread(chat_id), []).append((asked, shown["text"][:2000]))      # the next turn knows of it
         from ...usage import record_turn
         record_turn(asked, agent, self.interface, source="command")
         emit({"type": "reply", "agent": agent, **shown, "cost": TRACKER.turn_summary(),

@@ -551,22 +551,46 @@ class _FileLock:
             pass
 
 
+class StoreDamaged(ValueError):
+    """The file could not be understood. It was put aside, and the store starts empty from the next call on."""
+
+
 class ScheduleStore:
-    def __init__(self, path: str | Path | None = None, limit: int = MAX_SCHEDULES, catchup: timedelta | None = None):
+    def __init__(self, path: str | Path | None = None, limit: int = MAX_SCHEDULES, catchup: timedelta | None = None,
+                 told: timedelta = timedelta(days=6)):
+        """``told``: a missed run is reported when the next one is at least this far away (or there is none)."""
         self.path = Path(path) if path else data_dir() / "schedules.json"
-        self.limit, self.catchup = limit, catchup
+        self.limit, self.catchup, self.told = limit, catchup, told
         self._lock = threading.Lock()
         self._file_lock = _FileLock(self.path.with_suffix(".lock"))
 
-    def _read(self, now: datetime | None = None) -> list[Schedule]:
+    def _rows(self, change: bool) -> list:
+        """``change``: the file is written next. One that cannot be read must not be replaced by an empty one."""
         if not self.path.is_file():
             return []
-        try:
-            rows = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return []
+        for pause in (0.1, 0.3, None):
+            try:
+                rows = json.loads(self.path.read_text(encoding="utf-8"))
+                if isinstance(rows, list):
+                    return rows
+                break
+            except ValueError:
+                break
+            except OSError:                                # held by a virus scanner or a backup for a moment
+                if pause is None and change:
+                    raise
+                if pause is not None:
+                    time.sleep(pause)
+        if change:
+            aside = self.path.with_name(f"{self.path.stem}.hong-{datetime.now():%Y%m%d-%H%M%S}.json")
+            os.replace(self.path, aside)
+            raise StoreDamaged(f"File {self.path.name} bị hỏng nên lịch và lời nhắc cũ trong đó không còn chạy. "
+                               f"Bản cũ được giữ ở {aside.name}. Bạn đặt lại giúp tôi.")
+        return []
+
+    def _read(self, now: datetime | None = None, change: bool = False) -> list[Schedule]:
         items = []
-        for row in rows if isinstance(rows, list) else []:
+        for row in self._rows(change):
             try:
                 item = Schedule(**row)
             except TypeError:
@@ -613,7 +637,7 @@ class ScheduleStore:
         if first is None:
             raise ValueError("Thời điểm đó đã qua.")
         with self._lock, self._file_lock:
-            items = self._read(now)
+            items = self._read(now, change=True)
             if len(items) >= self.limit:
                 raise ValueError(f"Tối đa {self.limit} lịch; xoá bớt bằng /schedule del <id>.")
             item = Schedule(id=uuid.uuid4().hex[:6], command=command, chat_id=chat_id, user_id=user_id, rule=rule,
@@ -624,20 +648,22 @@ class ScheduleStore:
 
     def remove(self, schedule_id: str) -> bool:
         with self._lock, self._file_lock:
-            items = self._read()
+            items = self._read(change=True)
             kept = [item for item in items if item.id != schedule_id.strip()]
             if len(kept) == len(items):
                 return False
             self._write(kept)
             return True
 
-    def due(self, now: datetime | None = None, users: set[int] | None = None) -> list[Schedule]:
+    def due(self, now: datetime | None = None, users: set[int] | None = None, missed: list | None = None,
+            since: datetime | None = None) -> list[Schedule]:
         """Claim the jobs to run now: each is moved to its next run before it is returned (a run missed by more
-        than the catch-up window is skipped). ``users``: only those creators (others are left alone)."""
+        than the catch-up window is skipped). ``users``: only those creators (others are left alone). ``missed`` collects
+        skipped runs worth telling about; ``since``: nothing was too late then, the time after it does not count."""
         now = now or datetime.now()
         window = self.catchup if self.catchup is not None else timedelta(minutes=catchup_minutes())
         with self._lock, self._file_lock:
-            items = self._read(now)
+            items = self._read(now, change=True)
             ready, kept, changed = [], [], False
             for item in items:
                 at = item.next_at
@@ -645,10 +671,12 @@ class ScheduleStore:
                     kept.append(item)
                     continue
                 changed = True
-                if now - at <= window:
-                    item.due_at = at                        # when it should have run (not stored)
+                item.due_at = at                            # when it should have run (not stored)
+                if min(now, since or now) - at <= window:
                     item.last_run = now.isoformat(timespec="minutes")
                     ready.append(item)
+                elif missed is not None and ((again := next_run(item.rule, at)) is None or again - at >= self.told):
+                    missed.append(item)
                 following = next_run(item.rule, max(now, at))
                 if following is None:                       # one-off done
                     continue
@@ -778,6 +806,11 @@ def inbox_for(store: ScheduleStore) -> Inbox:
     return Inbox(store.path.parent / "schedule_inbox.json")
 
 
+def missed_text(item: Schedule) -> str:
+    return (f"Lịch lúc {item.due_at:%H:%M %d/%m} chưa chạy: lúc đó hub không hoạt động và đã quá {catchup_minutes()} phút. "
+            f"Vẫn cần thì bạn gửi lại: `{item.command}`")
+
+
 def telegram_ready() -> bool:
     return bool(os.getenv("HUB_TELEGRAM_BOT_TOKEN", "").strip() and _allowed_chat())
 
@@ -844,8 +877,17 @@ def run_due(runner, *, now: datetime | None = None, store: ScheduleStore | None 
     and send it to Telegram. ``runner(command, schedule)`` returns the reply text."""
     store = store or ScheduleStore()
     inbox = inbox or inbox_for(store)
-    ran = 0
-    for item in store.due(now, users=users if users is not None else {0, _allowed_chat()}):
+    ran, missed = 0, []
+    try:
+        ready = store.due(now, users=users if users is not None else {0, _allowed_chat()}, missed=missed)
+    except StoreDamaged as exc:
+        inbox.add_text("⚠️ Lịch chạy", str(exc), now)
+        telegram(0, f"⚠️ {exc}")
+        return 0
+    for item in missed:
+        inbox.add(item, missed_text(item), now)
+        telegram(item.chat_id, f"⏰ {item.when} · {item.command}\n\n{missed_text(item)}")
+    for item in ready:
         try:
             reply = runner(item.command, item)
         except Exception as exc:              # one broken job must not stop the others

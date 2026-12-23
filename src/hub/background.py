@@ -28,12 +28,17 @@ class Event:
     text: str                      # str or quick.Reply (files, buttons)
     chat_id: int = 0               # Telegram chat (0 = the allowed user's private chat)
     made: datetime = field(default_factory=datetime.now)
+    why: str = ""                  # what it had to wait for when it comes late ("" = the network)
 
 
 def _reminders(now) -> list[Event]:
     from .reminders import due
-    return [Event("⏰ Nhắc việc" if item.command.startswith("remind|") else "⏳ Hẹn giờ", text, item.chat_id)
-            for item, text in due(now)]
+    from .schedules import StoreDamaged
+    try:
+        return [Event("⏰ Nhắc việc" if item.command.startswith("remind|") else "⏳ Hẹn giờ", text, item.chat_id)
+                for item, text in due(now)]
+    except StoreDamaged as exc:
+        return [Event("⚠️ Nhắc việc", f"⚠️ {exc}")]
 
 
 def _alerts(now) -> list[Event]:

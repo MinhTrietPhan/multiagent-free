@@ -153,3 +153,14 @@ def test_files_the_code_agent_already_made_are_pointed_at(tmp_path, monkeypatch)
     assert "đã có sẵn" in reply and str(made / "index.html") in reply and reply.ok
     assert "Chưa thấy" in save("tạo file ra desktop", [{"role": "assistant", "content": "Chào bạn"}])
     assert "Chưa thấy" in save("lưu file vào downloads", told)            # it is not there: nothing false is said
+
+
+@pytest.mark.parametrize("name, opened", [("don.bat", False), ("chay.py", False), ("x.PS1", False), ("trang.HTML", True), ("ghi.txt", True)])
+def test_only_files_to_look_at_are_opened(desk, monkeypatch, name, opened):
+    from hub import pc
+    seen = []
+    monkeypatch.setattr(pc, "enabled", lambda: True)
+    monkeypatch.setattr(save_file, "_start", seen.append)
+    save_file.save_command(f"desktop {name}", ctx_with("```bat\necho xin chao\n```"))
+    reply = save_file.save_command("mở", ctx_with())
+    assert bool(seen) is opened and (opened or name.casefold() in reply.casefold() and "Desktop" in reply)

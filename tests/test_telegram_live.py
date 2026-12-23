@@ -364,3 +364,45 @@ def test_a_computer_with_a_wrong_clock_still_answers(live):
         assert sum("còn muốn làm" in str(d["text"]) for d in tele.sent()) == 1          # asked (and taken back) once
         assert any(name == "deleteMessage" for name, _ in tele.calls)
     live(scenario)
+
+
+# --------------------------------------------------------------------------- buttons that run a command
+def _button(tele, data, message_id, age=0):
+    return {"callback_query": {"id": "1", "from": {"id": ME, "is_bot": False, "first_name": "t"}, "chat_instance": "1", "data": data,
+                               "message": {**tele._message("nút"), "message_id": message_id, "date": int(time.time()) - age}}}
+
+
+def test_a_command_button_works_once_and_not_days_later(live, monkeypatch):
+    from hub.interfaces.telegram import bot
+    ran = []
+    monkeypatch.setattr(bot.TelegramHub, "run_quick", lambda self, _u, _c, text, *_a: ran.append(text) or "đã chạy lệnh")
+
+    async def scenario(tele):
+        for _ in range(3):                                                   # tapped again before the keyboard has gone
+            await tele.put(_button(tele, "q|/remind lai abc123 10", 900))
+        await tele.wait("đã chạy lệnh")
+        await tele.put(_button(tele, "q|/may tắt", 901, age=3 * 3600))
+        await tele.put(_button(tele, "q|/remind huytatmay", 902, age=3 * 3600))   # nothing can go wrong with this one
+        await tele.put(_button(tele, "q|/may tắt", 903, age=30))
+        await asyncio.sleep(0.5)
+        assert ran == ["/remind lai abc123 10", "/remind huytatmay", "/may tắt"]
+        assert any("cũ" in str(d.get("text")) for n, d in tele.calls if n == "answerCallbackQuery")
+    live(scenario)
+
+
+def test_a_follow_up_knows_what_a_document_or_picture_said(live, monkeypatch):
+    from hub.interfaces.telegram import bot
+    from hub.memory import MemoryStore
+    seen = []
+
+    def chat(state):
+        seen.append([str(m.content) for m in state["messages"]])
+        return {"messages": [AIMessage("vâng", name="chat")]}
+    store = MemoryStore()
+    hub = bot.TelegramHub(build_hub([AgentSpec("chat", "c", chat)], checkpointer=MemorySaver()), store, bot.TelegramSessionStore(store.directory))
+    hub.run_message(ME, ME, "/chat chào bạn nhé")
+    hub.run_exclusive(ME, ME, lambda: "Hợp đồng dài 12 tháng", history=("[tài liệu a.pdf] tóm tắt", "docs"))
+    hub.run_message(ME, ME, "/chat ý thứ hai nghĩa là sao")
+    assert "Hợp đồng dài 12 tháng" in seen[-1] and seen[-1].count("[tài liệu a.pdf] tóm tắt") == 1
+    hub.run_message(ME, ME, "/chat còn gì nữa")
+    assert seen[-1].count("Hợp đồng dài 12 tháng") == 1

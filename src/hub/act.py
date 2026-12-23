@@ -217,8 +217,11 @@ def problem(command: str, said: str, look: bool = False, asked: str | None = Non
         return "người dùng không nhờ đọc thành tiếng: hãy trả lời bằng chữ", False
     if name in {"timer", "remind"} and arg in {"huytatmay"}:
         return "", False
-    if name == "may" and re.match(r"(?:ngu|sleep|tat)", folded) and not _POWER.search(wanted):
-        return "cần bạn bấm xác nhận", True
+    if name == "may" and re.match(r"(?:ngu|sleep|tat|shutdown)", folded):
+        from .reminders import action_of                     # "cho máy ngủ đi" is an order, "tôi đi ngủ đây" is not
+        last = (said if asked is None else asked).strip().splitlines()[-1:]
+        if not last or action_of(last[0]) != ("sleep" if re.match(r"ngu|sleep", folded) else "shutdown"):
+            return "cần bạn bấm xác nhận", True
     if name == "timer" and _POWER.search(folded):
         return "cần bạn bấm xác nhận", True
     if _DELETE.match(arg) and not re.search(r"\b(?:xoa|huy|bo|dep|thoi|go)\b", wanted):

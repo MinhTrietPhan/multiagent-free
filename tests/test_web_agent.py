@@ -111,6 +111,7 @@ def chromium():
 @pytest.fixture
 def site(chromium):
     posts = []
+    rows[:] = [ROW % name for name in ("Đơn A", "Đơn B")]
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def _send(self, body):
@@ -121,7 +122,7 @@ def site(chromium):
 
         def do_GET(self):
             path = self.path.split("?")[0]
-            self._send({"/form": FORM, "/login": LOGIN, "/pay": PAY, "/linkform": LINKS,
+            self._send({"/form": FORM, "/login": LOGIN, "/pay": PAY, "/linkform": LINKS, "/rows": ROWS % "".join(rows), "/cards": CARDS % "".join(rows),
                         "/search": "<title>Kết quả</title><p>Khoá Mầm non: 900.000đ</p>"}.get(path, HOME))
 
         def do_POST(self):
@@ -326,3 +327,60 @@ def test_links_that_only_open_a_page_are_told_apart(site):
     driver.goto(f"{url}/linkform")
     acts = {i["name"]: i["acts"] for i in driver.look()["items"] if i["role"] in {"link", "menuitem"}}
     assert acts == {"Gửi đăng ký": True, "Xoá": True, "Kịch bản": True, "Mục": True, "Trang khác": False, "Phần dưới": False}
+
+
+# ----------------------------------------------------------------------------- the same button in many rows
+rows: list = []
+ROW = """<tr class=x><td>%s</td><td>2 phút trước</td><td><button onclick="this.closest('.x').querySelector('td').innerText += ' ĐÃ XOÁ'">Xoá</button></td></tr>"""
+ROWS = "<title>Đơn</title><table>%s</table>"
+CARDS = """<title>Đơn</title><script>document.addEventListener('DOMContentLoaded', () => document.querySelectorAll('tr').forEach(r => {
+  const d = document.createElement('div'); d.innerHTML = '<div><b>' + r.cells[0].innerText + '</b></div><p><a href="#" onclick="this.closest(\'div\').querySelector(\'b\').innerText += \' ĐÃ XOÁ\'; return false">Xoá</a></p>';
+  document.body.append(d); }) || document.querySelector('table').remove())</script><table>%s</table>"""
+
+
+def _delete(url, where, change=""):
+    """The model wants to delete the row of «Đơn B»; ``change`` runs in the page before the user says yes."""
+    class Second(Model):
+        def invoke(self, prompt):
+            import re
+            step = super().invoke(prompt)
+            if step.actions:
+                step.actions[0].target = int(re.search(r"\[(\d+)\] [^\n]*«Xoá»[^\n]*Đơn B", prompt).group(1))
+            return step
+    model = Second({"actions": [("click", "Xoá")]}, {"finish": "xong"})
+    app, config, out = run(model, f"/web vào {url}{where} xoá đơn B giúp tôi")
+    asked = question(out)
+    driver = drv.current()
+    if change:
+        driver._run(driver._page_eval, f"() => {{ {change} }}", None)
+    texts = []
+    look = drv.Driver.look
+
+    def kept(self, *args, **kwargs):
+        page = look(self, *args, **kwargs)
+        texts.append(page["text"])
+        return page
+    drv.Driver.look = kept
+    try:
+        app.invoke(Command(resume="y"), config)
+    finally:
+        drv.Driver.look = look
+    return asked, texts[-1], model
+
+
+@pytest.mark.parametrize("where", ["/rows", "/cards"])
+def test_the_question_names_the_row_and_that_row_is_meant(site, where):
+    asked, text, _m = _delete(site[0], where)
+    assert "Đơn B" in asked and "Đơn A" not in asked
+    assert "Đơn B ĐÃ XOÁ" in text and "Đơn A ĐÃ XOÁ" not in text
+
+
+def test_a_row_that_moved_is_found_again(site):
+    new = "const t = document.querySelector('tbody'), r = t.rows[0].cloneNode(true); r.cells[0].innerText = 'Đơn MỚI'; t.prepend(r); t.rows[2].cells[1].innerText = '3 phút trước'"
+    _asked, text, _m = _delete(site[0], "/rows", new)
+    assert "Đơn B ĐÃ XOÁ" in text and "Đơn A ĐÃ XOÁ" not in text and "Đơn MỚI ĐÃ XOÁ" not in text
+
+
+def test_another_row_in_the_place_of_the_approved_one_is_not_clicked(site):
+    _asked, text, model = _delete(site[0], "/rows", "document.querySelectorAll('td')[3].innerText = 'Đơn KHÁC'")
+    assert "ĐÃ XOÁ" not in text and "CHƯA" in model.prompts[-1]

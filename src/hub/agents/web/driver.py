@@ -46,6 +46,18 @@ _SNAPSHOT_JS = r"""(max) => {
   const questionOf = el => { const g = el.closest('fieldset,[role=radiogroup],[role=group],[role=listitem]'); if (!g) return '';
     const legend = g.querySelector('legend,[role=heading]');
     return clean(g.getAttribute('aria-label')) || byIds(g.getAttribute('aria-labelledby')) || clean(legend && legend.innerText); };
+  // What a button stands next to ("Đơn A · 12/3" for the third «Xoá»): the row it is in, or the first text around it
+  const nearOf = (el, own) => {
+    const rest = box => { let t = clean(box.innerText);
+      for (const b of box.querySelectorAll('button,a,[role=button],select,option')) { const s = clean(b.innerText); if (s) t = clean(t.replace(s, ' ')); }
+      return t === own ? '' : t; };
+    const row = el.closest('tr,li,[role=row],[role=listitem],article,[role=article]');
+    if (row) return row.textContent.length > 5000 ? '' : rest(row);
+    if (el.closest('form,nav,header,footer')) return '';
+    for (let box = el.parentElement, i = 0; box && box !== document.body && i < 4; box = box.parentElement, i++) {
+      if (box.textContent.length > 2000) return '';
+      const t = rest(box); if (t) return t.length > 400 ? '' : t; }
+    return ''; };
   const secretOf = el => { const t = (el.type || '').toLowerCase(), a = (el.autocomplete || '').toLowerCase();
     const n = [el.name, el.id, el.placeholder, labelOf(el)].join(' ').toLowerCase();
     return t === 'password' || /^cc-|one-time-code|current-password|new-password/.test(a) ||
@@ -67,7 +79,10 @@ _SNAPSHOT_JS = r"""(max) => {
     const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' || ['submit', 'button', 'image', 'reset'].includes(type) ? 'button'
       : choice ? type : tag === 'select' ? 'select' : tag === 'summary' ? 'button' : 'textbox');
     const name = labelOf(el).slice(0, 110);
-    if (role === 'link') { const key = name + '|' + el.href; if (!name || links.has(key)) continue; links.add(key); }
+    // a "link" that opens no page: its click runs a script of the page, like a button
+    const acts = tag !== 'a' || /^(#!?|javascript:.*)?$/i.test((el.getAttribute('href') || '').trim()) || el.hasAttribute('onclick') || el.hasAttribute('data-method');
+    const near = items.length < max && (role === 'button' || role === 'menuitem' || role === 'link' && (acts || el.closest('tr,li'))) ? nearOf(el, name).slice(0, 160) : '';
+    if (role === 'link') { const key = name + '|' + el.href + (acts ? '|' + near : ''); if (!name || links.has(key)) continue; links.add(key); }
     if (items.length >= max) { left++; continue; }
     const form = el.form || el.closest('form');
     const n = items.length + 1; el.setAttribute('data-hub-id', String(n));
@@ -79,9 +94,7 @@ _SNAPSHOT_JS = r"""(max) => {
       options: tag === 'select' ? [...el.options].slice(0, 25).map(o => clean(o.text)) : [],
       group: choice || ['radio', 'checkbox'].includes(role) ? questionOf(el).slice(0, 120) : '',
       submit: !!form && (tag === 'button' ? (el.type || 'submit') === 'submit' : ['submit', 'image'].includes(type)),
-      in_form: !!form, search: searchForm(form), href: tag === 'a' ? el.href : '',
-      // a "link" that opens no page: its click runs a script of the page, like a button
-      acts: tag !== 'a' || /^(#!?|javascript:.*)?$/i.test((el.getAttribute('href') || '').trim()) || el.hasAttribute('onclick') || el.hasAttribute('data-method') });
+      in_form: !!form, search: searchForm(form), href: tag === 'a' ? el.href : '', acts, near });
   }
   const captcha = [...document.querySelectorAll('iframe')].some(f => shown(f) &&
     /recaptcha\/(api2|enterprise)\/(anchor|bframe)(?!.*size=invisible)|hcaptcha\.com|challenges\.cloudflare\.com|arkoselabs|geetest/.test(f.src || '')) ||
