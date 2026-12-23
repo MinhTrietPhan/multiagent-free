@@ -26,6 +26,8 @@ _lock = threading.Lock()
 @dataclass(eq=False)
 class _Shown:
     fn: Callable[[str], None] | None = None
+    draft: Callable[[str], None] | None = None          # the answer so far, see hub.draft
+    drafted: bool = False
     stage: str = ""
     detail: str = ""
 
@@ -71,6 +73,8 @@ def report(stage: str) -> None:
     if here is None or here.fn is None:      # nobody shows progress: keep no state between turns
         return
     here.stage, here.detail = stage, ""
+    if here.drafted:                         # another step begins: what was written was not the answer
+        draft("", here)
     _emit(here)
 
 
@@ -83,15 +87,33 @@ def detail(text: str) -> None:
     _emit(here)
 
 
+def drafting() -> _Shown | None:
+    """The listener of this turn when it shows an answer that is still being written."""
+    here = _mine()
+    return here if here is not None and here.draft is not None else None
+
+
+def draft(text: str, here: _Shown) -> None:
+    """The whole text so far; "" takes it back. Nothing is shown once the turn is over (a stopped request may go on a little)."""
+    with _lock:
+        if here not in _open:
+            return
+    here.drafted = bool(text)
+    try:
+        here.draft(text)
+    except Exception:
+        swallowed()
+
+
 def current() -> str:
     here = _mine()
     return here.text() if here else ""
 
 
 @contextmanager
-def listening(fn: Callable[[str], None] | None):
-    """Install ``fn`` as the progress listener for the duration of one turn."""
-    here = _Shown(fn)
+def listening(fn: Callable[[str], None] | None, draft: Callable[[str], None] | None = None):
+    """Install ``fn`` as the progress listener for the duration of one turn; ``draft`` gets the answer while it is written."""
+    here = _Shown(fn, draft)
     with _lock:
         _open.append(here)
     token = _here.set(here)

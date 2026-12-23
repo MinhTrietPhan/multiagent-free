@@ -12,6 +12,7 @@ import os
 import re
 from urllib.parse import urlparse
 
+from ... import draft
 from ...model_router import get_llm
 from ...progress import report
 from .collectors.fetch import PASTE_TIP, describe_failure, fetch_page, validate_public_url
@@ -89,8 +90,9 @@ def summarize_link(text: str, *, fetcher=None, llm_factory=None, enabled: bool |
     if llm_enabled(enabled):
         report("Tóm tắt trang…")
         try:
-            response = (llm_factory or get_llm)("research").invoke(
-                build_link_prompt(question, domain, published, excerpt))
+            with draft.showing():
+                response = (llm_factory or get_llm)("research").invoke(
+                    build_link_prompt(question, domain, published, excerpt))
             answer = _text(getattr(response, "content", response)).strip()
         except Exception as exc:
             meta += (" · " if meta else "") + f"LLM lỗi ({type(exc).__name__}), dùng trích đoạn"

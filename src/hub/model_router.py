@@ -28,7 +28,7 @@ from .config import MODEL_POOL, fallback_models
 from .llm import get_llm_models
 from .privacy import Redactor, redact_text
 from .providers import has_audio, has_images, provider_of
-from . import cancel, side
+from . import cancel, draft, side
 from .faults import swallowed
 from .progress import detail as progress_detail
 from .usage import (LIMITER, TTLCache, UsageLedger, cache_key, estimate_tokens, llm_cache_ttl, log_egress,
@@ -399,6 +399,19 @@ def _quiet(action, *args, **kwargs):
         return None
 
 
+def _written(model, data, writer, **kwargs):
+    """The answer of a model that is read while it writes (hub.draft); the same message ``invoke`` gives, its text in one piece."""
+    from langchain_core.messages import AIMessage
+    whole, text = None, ""
+    for chunk in model.stream(data, **kwargs):
+        whole = chunk if whole is None else whole + chunk
+        content = chunk.content
+        text += content if isinstance(content, str) else "".join(
+            b if isinstance(b, str) else b.get("text") or "" for b in content if isinstance(b, str) or b.get("type", "text") == "text")
+        writer.feed(text)
+    return AIMessage(content=text, usage_metadata=getattr(whole, "usage_metadata", None), response_metadata=getattr(whole, "response_metadata", None) or {})
+
+
 class ModelRouter:
 
     def __init__(self, models, tracker: UsageTracker | None = None, agent: str | None = None, plain_models=None):
@@ -409,9 +422,9 @@ class ModelRouter:
         self.plain = {m.model: m for m in (plain_models or [])}
 
     @staticmethod
-    def _call(model, data, schema, **kwargs):
+    def _call(model, data, schema, writer=None, **kwargs):
         if schema is None:
-            result = model.invoke(data, **kwargs)
+            result = _written(model, data, writer, **kwargs) if writer and hasattr(model, "stream") else model.invoke(data, **kwargs)
             _check_truncated(model, result, _usage(result))
             return result, _usage(result)
         try:
@@ -443,6 +456,7 @@ class ModelRouter:
                 _quiet(_store("ledger").record, self.agent, "cache", 0, 0, cached=True)
                 return redactor.restore_obj(hit)
 
+        writer = draft.writer(redactor.restore) if structured_schema is None else None
         errors = []
         attempted = False
         empty = None                    # (result,) of a model that answered nothing: the next one is asked, once
@@ -479,7 +493,7 @@ class ModelRouter:
             try:
                 logger.info('Trying model: %s', model_name)
                 try:
-                    result, usage = cancel.waiting(self._call, model, safe_input, structured_schema, **kwargs)
+                    result, usage = cancel.waiting(self._call, model, safe_input, structured_schema, writer, **kwargs)
                 except Exception as error:
                     plain = self.plain.get(model_name)
                     if plain is None or plain is model or not is_thinking_config_error(error):
@@ -487,9 +501,11 @@ class ModelRouter:
                     logger.warning('Model %s rejected the thinking budget, retrying without it: %s', model_name, error)
                     self.models = [plain if m is model else m for m in self.models]     # remember for this process
                     model = plain
-                    result, usage = cancel.waiting(self._call, model, safe_input, structured_schema, **kwargs)
+                    result, usage = cancel.waiting(self._call, model, safe_input, structured_schema, writer, **kwargs)
                 logger.info('Model succeeded: %s', model_name)
             except Exception as error:
+                if writer:
+                    writer.drop()
                 _quiet(_store("ledger").record, self.agent, model_name, 0, 0, ok=False,
                        problem=_quiet(_problem, error) or "không rõ", seconds=time.monotonic() - started)
                 passed_over = provider_of(model_name) and not isinstance(error, OutputTruncated) and model is not self.models[-1]

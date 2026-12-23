@@ -12,6 +12,7 @@ import re
 
 from langchain_core.messages import AIMessage, HumanMessage
 
+from ... import draft
 from ...progress import report as progress
 from . import page as pg
 
@@ -84,7 +85,8 @@ def build_browse_node(llm_factory=None, opener=None):
         if screenshot:
             from ...images import load_image
             content = [{"type": "text", "text": prompt}, load_image(screenshot).block()]
-        response = model.invoke([HumanMessage(content=content)])
+        with draft.showing():
+            response = model.invoke([HumanMessage(content=content)])
         text = getattr(response, "content", response)
         if isinstance(text, list):
             text = "\n".join(b if isinstance(b, str) else str(b.get("text", "")) for b in text if b)

@@ -12,10 +12,10 @@
 <script src="/app.js" defer></script>
 </head>
 <body>
-<aside id="side">
+<aside id="side" aria-label="Dự án và cuộc trò chuyện">
   <div class="brand"><img src="/icon.svg" alt="" width="26" height="26"><b>Agent Hub</b>
-    <button class="icon" id="fold" title="Ẩn cột bên (Ctrl+B)" aria-label="Ẩn cột bên" data-icon="panel"></button></div>
-  <button id="new" title="Ctrl+Shift+O"><span data-icon="pen"></span>Cuộc trò chuyện mới</button>
+    <button class="icon" id="fold" title="Ẩn cột bên (Ctrl+B)" aria-label="Ẩn cột bên" aria-controls="side" data-icon="panel"></button></div>
+  <button id="new" title="Cuộc trò chuyện mới (Ctrl+Shift+O)"><span data-icon="pen"></span>Cuộc trò chuyện mới</button>
   <label class="find"><span data-icon="search"></span><input id="find" type="search" placeholder="Tìm cuộc trò chuyện" aria-label="Tìm cuộc trò chuyện"></label>
   <div class="scroll">
     <section id="projects" aria-label="Dự án"></section>
@@ -26,23 +26,26 @@
     <button class="icon" id="theme" title="Đổi nền sáng / tối" aria-label="Đổi nền sáng hoặc tối"></button>
   </div>
 </aside>
+<div id="scrim"></div>
 <main>
   <header>
-    <button class="icon" id="unfold" title="Hiện cột bên (Ctrl+B)" aria-label="Hiện cột bên" data-icon="panel"></button>
+    <button class="icon" id="unfold" title="Hiện cột bên (Ctrl+B)" aria-label="Hiện cột bên" aria-controls="side" data-icon="panel"></button>
+    <button class="icon" id="new-top" title="Cuộc trò chuyện mới (Ctrl+Shift+O)" aria-label="Cuộc trò chuyện mới" data-icon="pen"></button>
     <h1 id="title"></h1>
-    <span id="offline" hidden>Mất kết nối, đang thử lại…</span>
+    <span id="offline" role="alert" hidden>Mất kết nối, đang thử lại…</span>
   </header>
-  <div id="log" tabindex="-1"><div id="stream" aria-live="polite"></div></div>
+  <div id="log" tabindex="-1"><div id="stream" role="region" aria-label="Nội dung trò chuyện"></div></div>
+  <p id="said" class="sr" role="status"></p>
   <div id="dock">
     <button id="down" class="icon" title="Xuống cuối" aria-label="Xuống cuối" data-icon="down" hidden></button>
-    <div id="line"></div>
+    <div id="line" role="group" aria-label="Tin nhắn chờ tới lượt"></div>
     <form id="composer">
-      <div id="suggest" role="listbox" hidden></div>
+      <div id="suggest" role="listbox" aria-label="Các lệnh" hidden></div>
       <div id="chips"></div>
-      <textarea id="input" rows="1" aria-label="Tin nhắn" placeholder="Nhắn cho Agent Hub"></textarea>
+      <textarea id="input" rows="1" aria-label="Tin nhắn" aria-autocomplete="list" aria-controls="suggest" placeholder="Nhắn cho Agent Hub"></textarea>
       <div class="bar">
         <button type="button" class="icon" id="attach" title="Thêm file hoặc ảnh" aria-label="Thêm file hoặc ảnh" data-icon="plus"></button>
-        <button type="button" id="project" title="Chọn dự án để làm việc"><span data-icon="folder"></span><span id="project-name"></span></button>
+        <button type="button" id="project" title="Chọn dự án để làm việc"><span data-icon="folder"></span><span id="project-name"></span><span class="caret" data-icon="chevron"></span></button>
         <span class="grow"></span>
         <button type="button" class="icon round" id="stop" title="Dừng (Esc)" aria-label="Dừng" data-icon="stop" hidden></button>
         <button class="icon round" id="send" title="Gửi (Enter)" aria-label="Gửi" data-icon="up" disabled></button>
@@ -53,12 +56,12 @@
   </div>
   <div id="drop" hidden><div>Thả file vào đây</div></div>
 </main>
-<dialog id="picker">
-  <div class="p-head"><h2>Chọn dự án</h2><button class="icon" id="p-close" title="Đóng" aria-label="Đóng" data-icon="close"></button></div>
-  <input id="p-find" type="search" placeholder="Tìm, hoặc dán đường dẫn thư mục rồi Enter" aria-label="Tìm dự án">
+<dialog id="picker" aria-labelledby="p-title">
+  <div class="p-head"><h2 id="p-title">Chọn dự án</h2><button class="icon" id="p-close" title="Đóng" aria-label="Đóng" data-icon="close"></button></div>
+  <input id="p-find" type="search" placeholder="Tìm, hoặc dán đường dẫn thư mục rồi Enter" aria-label="Tìm dự án" aria-describedby="p-where">
   <p id="p-where"></p>
   <div id="p-list"></div>
-  <div class="p-foot"><span id="p-error"></span><button id="p-choose" class="primary" hidden>Chọn thư mục này</button></div>
+  <div class="p-foot"><span id="p-error" role="alert"></span><button id="p-choose" class="primary" hidden>Chọn thư mục này</button></div>
 </dialog>
 </body>
 </html>

@@ -13,6 +13,7 @@ import re
 import unicodedata
 from pathlib import Path
 
+from . import draft
 from .model_router import get_llm
 from .privacy import is_secret_name, is_secret_path
 from .progress import report
@@ -179,7 +180,8 @@ def answer_document(name: str, text: str, question: str = "", llm_factory=get_ll
     question = " ".join((question or "").split()) or DEFAULT_QUESTION
     passages = select_passages(text, question)
     report(f"Đọc {Path(name).name} ({len(text):,} ký tự)…")
-    response = llm_factory("docs").invoke(build_doc_prompt(name, question, passages, len(text), len(passages)))
+    with draft.showing():
+        response = llm_factory("docs").invoke(build_doc_prompt(name, question, passages, len(text), len(passages)))
     content = getattr(response, "content", response)
     if isinstance(content, list):
         content = "\n".join(b if isinstance(b, str) else b.get("text", "") for b in content)

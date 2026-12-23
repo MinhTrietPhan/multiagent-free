@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from . import draft
 from .privacy import is_secret_name, is_secret_path
 from .progress import report
 
@@ -218,7 +219,8 @@ def answer_images(images: list[ImageInput], question: str = "", llm_factory=None
     prompt = (f"Người dùng gửi {len(images)} ảnh ({names}) và hỏi: {question}\n"
               "Trả lời tiếng Việt, dựa trên ảnh (không bịa). Nếu ảnh là lỗi/log/code: chỉ ra dòng quan trọng, "
               "nguyên nhân và cách sửa cụ thể. Nếu là sơ đồ: giải thích các thành phần và luồng.")
-    answer = _text((llm_factory or _default_llm)("vision").invoke(_message(prompt, images)))
+    with draft.showing():
+        answer = _text((llm_factory or _default_llm)("vision").invoke(_message(prompt, images)))
     return f"## 🖼 {names}\n\n{answer}\n\n*{PRIVACY_NOTE}*"
 
 

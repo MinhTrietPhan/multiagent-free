@@ -323,7 +323,7 @@ kiểm tra xem game bị lỗi gì
 Lần đầu nhắc tới một thư mục dự án, hub hỏi bạn có cho phép làm việc trong đó không (`y`), rồi nhớ luôn.
 
 **VS Code:** mở thư mục dự án (File → Open Folder), bấm biểu tượng **Agent Hub**, gõ yêu cầu. File đang mở được gửi
-kèm. Code Agent đề xuất sửa thì diff mở trong trình diff của VS Code: bấm **Chấp nhận** hoặc **Từ chối**. Khi agent
+kèm. Code Agent đề xuất sửa thì diff mở trong trình diff của VS Code: bấm **Duyệt và ghi** hoặc **Huỷ**. Khi agent
 đang chạy, gõ vào ô chat để gửi gợi ý, Esc để dừng.
 
 **Telegram:** điền token ở Bước 3, chạy `hub-telegram`, nhắn cho bot như nhắn CLI. Xem [Telegram Bot](#telegram-bot).
@@ -416,6 +416,8 @@ Bấm đúp `Agent Hub.bat` (hoặc gõ `hub web`). Hub mở một cửa sổ ri
 - Bản sửa code hiện từng dòng thêm và xoá, có nút **Duyệt và ghi vào file** và **Huỷ**. Sửa xong có nút **Hoàn tác**.
 - Khi `/code` đang chạy bạn vẫn hỏi chuyện khác được. Việc sửa code tiếp theo nằm ở "Chờ tới lượt" ngay trên ô nhập.
 - Kéo file hoặc dán ảnh vào cửa sổ để gửi kèm. Gõ `/` để xem lệnh, `Esc` để dừng, `Ctrl+Shift+O` để mở cuộc trò chuyện mới.
+- Câu trả lời hiện dần khi model đang viết (cả ở VS Code và Telegram, không tốn thêm request). Tắt: `HUB_STREAM=false`.
+- Trỏ vào câu đã gửi để **Sửa lại** hoặc sao chép. Gặp lỗi thì bấm **Thử lại**. Tải lại trang không mất câu đang gõ và việc đang chờ.
 - Đóng cửa sổ là hub tự tắt (đang làm dở thì làm xong mới tắt). Mở lại là chạy code mới nhất trong thư mục.
 
 Trang chỉ mở được trên chính máy này (`127.0.0.1`), kèm mã riêng cho mỗi lần chạy. Lỗi khi mở nằm ở `~/.agent-hub/logs/web.log`.
@@ -511,7 +513,8 @@ repo-context <project-path>
 ## Telegram Bot
 
 Bot chạy trên chính máy bạn bằng long polling: không cần IP public, webhook hay VPS, nhưng máy phải bật, có mạng và
-đang chạy `hub-telegram`. Lịch sử Telegram dùng thread riêng (không lẫn với CLI) trong cùng `HUB_DATA_DIR`.
+đang chạy `hub-telegram`. Việc chạy lâu có một tin nhắn báo từng bước rồi hiện dần câu trả lời, kèm nút **Dừng** (chỉ dừng
+đúng việc đó; `/stop` dừng tất cả). Gặp lỗi thì có nút **Thử lại**. Lịch sử Telegram dùng thread riêng (không lẫn với CLI) trong cùng `HUB_DATA_DIR`.
 
 **Tạo bot** (một lần):
 
@@ -627,7 +630,7 @@ Bản sửa đang chờ duyệt **không mất** khi bạn hỏi chuyện khác:
 
 ## VS Code
 
-Extension trong `vscode-extension/` đưa hub vào VS Code: khung chat ở thanh bên trái, tự gửi kèm file đang mở và đoạn đang chọn. Khi Code Agent đề xuất sửa file, mỗi file mở trong **trình diff của VS Code** (trái: file trên đĩa, phải: bản đề xuất). Bấm **Chấp nhận** hoặc **Từ chối** trong khung chat hoặc trên thông báo. Chưa có gì được ghi trước khi bạn chấp nhận.
+Extension trong `vscode-extension/` đưa hub vào VS Code: khung chat ở thanh bên trái, tự gửi kèm file đang mở và đoạn đang chọn. Khi Code Agent đề xuất sửa file, mỗi file mở trong **trình diff của VS Code** (trái: file trên đĩa, phải: bản đề xuất). Bấm **Duyệt và ghi** hoặc **Huỷ** trong khung chat hoặc trên thông báo. Chưa có gì được ghi trước khi bạn duyệt.
 
 **Cài đặt:** xem [Bước 5 của phần Cài đặt](#bước-5-cài-extension-vs-code-build-cả-extension-lẫn-webview) (build extension và webview, cài `.vsix`, đặt `agentHub.pythonPath` và `agentHub.hubDir`).
 

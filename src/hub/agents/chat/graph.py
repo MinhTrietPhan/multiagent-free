@@ -28,7 +28,7 @@ from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
 
 from ... import act as hands
-from ... import side
+from ... import draft, side
 from ...model_router import get_llm
 from ...progress import report
 from ...memory import about
@@ -201,6 +201,10 @@ _META = re.compile(r"^\s*(?:Người dùng (?:đang |muốn |hỏi|yêu cầu|nh
                    r"|Theo quy (?:tắc|định)\b|The user\b|I (?:should|need to|will|must)\b|This is a\b)", re.IGNORECASE)
 
 
+# an answer that begins like such a plan is not shown before it is complete
+_PLANS = re.compile(r"\s*(?:Người dùng\b|(?:Đây là (?:một )?)?Câu hỏi (?:kiến thức|chung|về|này|của)\b|Cần trả lời\b|The user\b|\w{0,9}\s?\w{0,5}$)", re.IGNORECASE)
+
+
 def without_thinking(reply: str) -> str:
     """The answer without the plan the model wrote in front of it; unchanged when nothing would be left."""
     if not _ALOUD.match(reply or ""):
@@ -348,9 +352,16 @@ def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, chec
             note = "" if tools else "\n\nĐã hết lượt gọi tool: trả lời người dùng với những gì đang có."
             messages.append(HumanMessage(render_log(log) + note))
         report("Đang trả lời…" if not log else "Đang đọc kết quả tool…")
-        reply = _text(llm_factory("chat").invoke(messages).content).strip()
-        if not reply:                         # an empty answer happens now and then: ask once more before giving up
-            reply = _text(llm_factory("chat").invoke(messages).content).strip()
+
+        def shown(raw: str) -> str:
+            """What the user may read of an answer that is still being written: no plans, nothing that was not done."""
+            text = draft.answer(raw)
+            return "" if _PLANS.match(text) or ctx is not None and not any(i["ok"] for i in done) and hands.claims(text) else text
+
+        def ask() -> str:
+            with draft.showing(shown):
+                return _text(llm_factory("chat").invoke(messages).content).strip()
+        reply = ask() or ask()                # an empty answer happens now and then: ask once more before giving up
         target, task = parse_handoff_block(reply, targets) if targets else ("", "")
         if ctx is not None and targets and not target:      # "/research …" inside a ```do block: that agent's work
             _kind, commands = hands.parse(reply)
@@ -365,7 +376,7 @@ def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, chec
         reply = _HANDOFF.sub("", _STRAY.sub("", reply)).strip()
         if not reply and targets:             # it named an agent there is not: ask for the answer itself
             messages[0] = SystemMessage(system.replace(HANDOFF_RULES.format(agents=render_handoff_agents(targets)), ""))
-            reply = _HANDOFF.sub("", _text(llm_factory("chat").invoke(messages).content)).strip()
+            reply = _HANDOFF.sub("", ask()).strip()
         reply = without_thinking(reply)
         if ctx is not None:
             kind, commands = hands.parse(reply)

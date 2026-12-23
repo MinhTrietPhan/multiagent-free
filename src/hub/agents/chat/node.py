@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
+from ... import draft
 from ...model_router import get_llm
 from ...progress import report
 from ..qa.history import render_history
@@ -95,7 +96,8 @@ def make_chat_node(llm_factory=get_llm):
             messages.append(HumanMessage(history))
         messages.append(HumanMessage(question or "Xin chào"))
         report("Đang trả lời…")
-        answer = _text(llm_factory("chat").invoke(messages).content).strip()
+        with draft.showing():
+            answer = _text(llm_factory("chat").invoke(messages).content).strip()
         return {"messages": [AIMessage(answer or "(Model trả lời rỗng, bạn hỏi lại giúp nhé.)", name="chat")]}
     return chat_node
 

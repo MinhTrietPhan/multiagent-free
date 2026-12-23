@@ -22,6 +22,7 @@ export interface QuestionEvent {
 export type HubEvent =
   | { type: "ready"; version: number }
   | { type: "progress"; text: string }
+  | { type: "draft"; text: string }              // the answer while it is written; "" takes it back
   | QuestionEvent
   | { type: "reply"; agent: string; text: string; cost: string; models: string[]; applied?: boolean }
   | { type: "error"; message: string }

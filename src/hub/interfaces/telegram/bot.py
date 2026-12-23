@@ -7,8 +7,8 @@ not expose an inbound HTTP endpoint. Access is restricted by Telegram user ID.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
-import html
 import re
 import os
 import threading
@@ -44,7 +44,8 @@ from ...faults import swallowed
 from ...review import run_review
 from .buttons import buttons_for, decode, encode, question_token
 from .line import Line, make_processor
-from .status import run_with_status
+from .status import STOPPING, ProgressRelay, run_with_status
+from .text import clean_agent_output, render_telegram_html, split_telegram_text
 from ...usage import privacy_report, record_turn, usage_report
 from ...schedules import ScheduleStore, inbox_for, schedule_reply
 
@@ -54,7 +55,6 @@ if TYPE_CHECKING:                          # optional dependency: imported when 
 
 LOGGER = logging.getLogger("agent_hub.telegram")
 DATA_UPLOADS = {".xlsx", ".xlsm", ".csv", ".tsv"}   # sent to /data instead of document Q&A
-TELEGRAM_MAX_LENGTH = 3900
 
 
 def parse_agent_message(text: str, agent_names: set[str]) -> tuple[str | None, str]:
@@ -69,97 +69,25 @@ def parse_agent_message(text: str, agent_names: set[str]) -> tuple[str | None, s
     return None, value
 
 
-def split_telegram_text(text: str, limit: int = TELEGRAM_MAX_LENGTH) -> list[str]:
-    """Split long responses into Telegram-safe messages without dropping text."""
-    value = str(text or "").strip()
-    if not value:
-        return ["Agent Hub không trả về nội dung."]
-    chunks: list[str] = []
-    while len(value) > limit:
-        cut = value.rfind("\n", 0, limit)
-        if cut < limit // 2:
-            cut = value.rfind(" ", 0, limit)
-        if cut < limit // 2:
-            cut = limit
-        chunks.append(value[:cut].rstrip())
-        value = value[cut:].lstrip()
-    if value:
-        chunks.append(value)
-    return chunks
+class Failed(str):
+    """An error shown as the reply: the bot offers to try again. ``again``: the message to run for that, when the work
+    itself cannot run twice (the audio of a voice message is gone by then)."""
+
+    again: str
+
+    def __new__(cls, text: str, again: str = ""):
+        self = super().__new__(cls, text)
+        self.again = again
+        return self
 
 
-def clean_agent_output(text: str) -> str:
-    """Remove leaked internal file-request control payloads, not ordinary JSON answers."""
-    value = str(text or "").strip()
-    if re.fullmatch(r'\{\s*"need_file"\s*:\s*"[^"\n]+"\s*\}', value):
-        return "Agent Hub cần đọc thêm file nhưng không hoàn tất được yêu cầu đọc file. Hãy thử hỏi lại hoặc chỉ rõ đường dẫn file."
-    value = re.sub(r'(?m)^\s*\{\s*"need_file"\s*:\s*"[^"\n]+"\s*\}\s*$', '', value)
-    return value.strip() or "Agent Hub không trả về nội dung."
+def _failed(exc: Exception) -> Failed:
+    return Failed(f"Agent Hub gặp lỗi: {type(exc).__name__}: {exc}")
 
 
-def _inline_markdown_to_html(text: str) -> str:
-    """Convert a safe subset of Markdown to Telegram HTML."""
-    escaped = html.escape(text, quote=False)
-    escaped = re.sub(r'`([^`]+)`', r'<code>\1</code>', escaped)
-    escaped = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', escaped)
-    escaped = re.sub(r'(?<!\*)\*([^*\n]+)\*(?!\*)', r'<i>\1</i>', escaped)
-    escaped = re.sub(r'\[(.{1,200}?)\]\((https?://[^\s)]+)\)', r'<a href="\2">\1</a>', escaped)
-    return escaped
-
-
-def render_telegram_html(text: str) -> str:
-    """Render headings, lists, tables and fenced code as Telegram-supported HTML."""
-    value = clean_agent_output(text).replace("\r\n", "\n")
-    lines = value.split("\n")
-    rendered: list[str] = []
-    i = 0
-    in_list = False
-    while i < len(lines):
-        raw = lines[i]
-        stripped = raw.strip()
-        if not stripped:
-            if in_list:
-                in_list = False
-            rendered.append("")
-            i += 1
-            continue
-        if stripped.startswith("```"):
-            code: list[str] = []
-            i += 1
-            while i < len(lines) and not lines[i].strip().startswith("```"):
-                code.append(lines[i])
-                i += 1
-            rendered.append("<pre><code>" + html.escape("\n".join(code), quote=False) + "</code></pre>")
-            i += 1 if i < len(lines) else 0
-            continue
-        if stripped.startswith("|") and "|" in stripped:
-            rows: list[list[str]] = []
-            while i < len(lines) and lines[i].strip().startswith("|"):
-                cells = [c.strip() for c in lines[i].strip().strip("|").split("|")]
-                if not all(re.fullmatch(r":?-{3,}:?", c or "-") for c in cells):
-                    rows.append(cells)
-                i += 1
-            if rows:
-                for row_index, cells in enumerate(rows):
-                    label = " · ".join(c for c in cells if c)
-                    tag = "<b>" + _inline_markdown_to_html(label) + "</b>" if row_index == 0 else _inline_markdown_to_html(label)
-                    rendered.append("• " + tag)
-            continue
-        heading = re.match(r"^#{1,6}\s+(.*)$", stripped)
-        if heading:
-            rendered.append("<b>" + _inline_markdown_to_html(heading.group(1)) + "</b>")
-            i += 1
-            continue
-        bullet = re.match(r"^(?:[-*•])\s+(.*)$", stripped)
-        numbered = re.match(r"^(\d+)[.)]\s+(.*)$", stripped)
-        if bullet:
-            rendered.append("• " + _inline_markdown_to_html(bullet.group(1)))
-        elif numbered:
-            rendered.append(html.escape(numbered.group(1) + ". ") + _inline_markdown_to_html(numbered.group(2)))
-        else:
-            rendered.append(_inline_markdown_to_html(raw))
-        i += 1
-    return "\n".join(rendered).strip()
+def _heard(on_progress):
+    """Steps go to the status message of this request, and so does the answer while it is written."""
+    return listening(on_progress, getattr(on_progress, "draft", None))
 
 
 class TelegramSessionStore:
@@ -237,7 +165,7 @@ class TelegramHub:
 
     @contextmanager
     def _alone(self, label: str, on_progress=None, thread: str = ""):
-        with self._invoke_lock, listening(on_progress), cancel.turn(label) as turn:
+        with self._invoke_lock, _heard(on_progress), cancel.turn(label) as turn:
             self._main, self._main_thread = turn, thread
             try:
                 yield turn
@@ -324,7 +252,7 @@ class TelegramHub:
                 return cancel.stopped_text()
             except Exception as exc:
                 LOGGER.exception("Agent Hub Telegram command failed")
-                return f"Agent Hub gặp lỗi: {type(exc).__name__}: {exc}"
+                return _failed(exc)
             if isinstance(reply, guard.Ask):         # nothing was done yet
                 return reply
             if history:
@@ -335,7 +263,7 @@ class TelegramHub:
 
     @contextmanager
     def _beside_turn(self, label: str, on_progress=None):
-        with listening(on_progress), cancel.turn(label) as turn:
+        with _heard(on_progress), cancel.turn(label) as turn:
             yield turn
 
     def quick_context(self, user_id: int, chat_id: int, interface: str = "telegram") -> quick.Context:
@@ -538,7 +466,7 @@ class TelegramHub:
                 return cancel.stopped_text()
             except Exception as exc:
                 LOGGER.exception("Agent Hub Telegram turn failed")
-                return f"Agent Hub gặp lỗi: {type(exc).__name__}: {exc}"
+                return _failed(exc)
 
     def _answer_beside(self, user_id: int, chat_id: int, text: str, running: cancel.Turn, on_progress, new_turn: bool) -> str:
         """Answer while ``running`` goes on, in a throw-away graph thread that starts from the saved conversation."""
@@ -586,7 +514,7 @@ class TelegramHub:
                 return cancel.stopped_text()
             except Exception as exc:
                 LOGGER.exception("Agent Hub Telegram turn beside another failed")
-                return f"Agent Hub gặp lỗi: {type(exc).__name__}: {exc}"
+                return _failed(exc)
             finally:
                 delete_thread(getattr(self.app, "checkpointer", None), own["configurable"]["thread_id"])
 
@@ -649,6 +577,8 @@ class TelegramHub:
             return reply
         note = f"\n\n_{voice.PRIVACY_NOTE}_" if engine == "gemini" else ""
         shown = f"🎤 «{text}»\n\n{reply}{note}"
+        if isinstance(reply, Failed):
+            return Failed(shown, again=text)
         return reply.with_text(shown) if isinstance(reply, quick.Reply) else shown
 
 
@@ -813,7 +743,9 @@ def is_stop_word(text: str, chat_id: int = 0, user_id: int = 0) -> bool:
 
 
 def is_hint_update(update) -> bool:
-    """Messages about the running turn, which must not wait behind it: /hint, /stop, /lock, a bare "dừng"."""
+    """Messages about the running turn, which must not wait behind it: /hint, /stop, /lock, a bare "dừng", «Dừng»."""
+    if (getattr(getattr(update, "callback_query", None), "data", None) or "").startswith("s|"):       # the button «Dừng»
+        return True
     message = getattr(update, "effective_message", None)
     text = (getattr(message, "text", None) or "").lstrip()
     return text.casefold().startswith(("/hint", "/stop", "/lock")) or guard.is_lock_word(text) \
@@ -837,6 +769,9 @@ class BotHandlers:
         self.pad = guard.Pad()
         self.latest_message: dict[int, int] = {}                       # chat → the user's newest message
         self.line = Line(hub.ready)
+        self._ids = itertools.count(1)
+        self.shown: dict[str, ProgressRelay] = {}                      # requests with a status message now, for «Dừng»
+        self.retries: dict[str, tuple] = {}                            # what failed: (work, thread, waiting question)
         hub.queued = lambda: [job.label for job in self.line.jobs]
 
     async def authorized(self, update: Update, pin: str = "") -> bool:
@@ -887,9 +822,12 @@ class BotHandlers:
             return
         await _send_text(
             update.effective_message,
-            "Agent Hub đã kết nối. Gửi câu hỏi bình thường để Supervisor định tuyến.\n"
-            "Gửi một link để tóm tắt, gửi file PDF/DOCX/TXT hoặc ảnh (caption là câu hỏi) để hỏi.\n"
+            "**Agent Hub đã sẵn sàng.** Cứ nhắn việc bạn cần, tôi tự chọn cách làm. Ví dụ:\n"
+            "- sửa lỗi ở trang đăng nhập\n- giá vàng hôm nay\n- 30 phút nữa nhắc tôi gọi cho mẹ\n\n"
+            "Gửi link, PDF, Word, Excel, ảnh hay tin nhắn thoại cũng được, câu hỏi viết ở chú thích.\n"
             "Gõ / để xem các lệnh hay dùng, /help để xem hướng dẫn.",
+            self.InlineKeyboardMarkup([[self.InlineKeyboardButton(label, callback_data=f"q|{command}") for label, command in row] for row in (
+                (("Chọn dự án", "/project"), ("Cuộc trò chuyện cũ", "/sessions")), (("Máy tính thế nào", "/status"), ("Chụp màn hình", "/screen")))]),
         )
 
     async def help_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -898,7 +836,7 @@ class BotHandlers:
         if not menu.wants_all(" ".join(context.args or [])):
             await _send_text(update.effective_message, menu.short_help())
             return
-        lines = ["Agent Hub Telegram", "Gửi câu hỏi bình thường để Supervisor tự chọn agent.", ""]
+        lines = ["Agent Hub Telegram", "Cứ nhắn bình thường, tôi tự chọn cách làm. Muốn chỉ định thì gõ:", ""]
         lines.extend(f"/{name} <nội dung>" for name in self.agent_names)
         lines.extend(["/agents — danh sách agent", "/usage [routes] — lượng dùng LLM hôm nay · định tuyến 7 ngày",
                       "/privacy — dữ liệu đã gửi lên LLM",
@@ -927,7 +865,7 @@ class BotHandlers:
                       "/review pr <số> [gửi] — review PR GitHub; gửi = đăng góp ý lên PR",
                       "/undo · /undo list · /undo yes <id> — hoàn tác lần sửa code",
                       "/doctor [ping] — kiểm tra cài đặt (không in giá trị key)",
-                      "/reset — tạo thread mới", "/help — trợ giúp", "", "Việc hằng ngày:", *quick.help_lines()])
+                      "/reset — bắt đầu cuộc trò chuyện mới", "/help — trợ giúp", "", "Việc hằng ngày:", *quick.help_lines()])
         await _send_text(update.effective_message, "\n".join(lines))
 
     async def agents_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1104,23 +1042,81 @@ class BotHandlers:
     async def answer_with_status(self, update: Update, work) -> None:
         """Show a live "⏳ <bước> · Ns" status while ``work(on_progress)`` runs, then send the answer.
         When the answer is an agent question (approve patch, choose project...), buttons are attached."""
-        before = update.effective_message.message_id
-        reply = await run_with_status(update.effective_message, work)
-        await self.deliver(update, reply, quote=self.latest_message.get(update.effective_chat.id, before) != before and update.callback_query is None)
+        before, key, relay = update.effective_message.message_id, str(next(self._ids)), ProgressRelay()
+        stop = self.InlineKeyboardMarkup([[self.InlineKeyboardButton("⏹ Dừng", callback_data=f"s|{key}")]])
+
+        async def deliver(reply: str, clear) -> None:
+            if isinstance(reply, side.Later):          # it goes in line below, which may take long
+                return
+            quote = self.latest_message.get(update.effective_chat.id, before) != before and update.callback_query is None
+            markup = await self.retry_markup(update, reply, work) if isinstance(reply, Failed) else None
+            await self.deliver(update, reply, quote, markup, clear)
+        self.shown[key] = relay
+        try:
+            reply = await run_with_status(update.effective_message, work, relay=relay, markup=stop, deliver=deliver)
+        finally:
+            del self.shown[key]
+        if isinstance(reply, side.Later):
+            await self.deliver(update, reply)
         await self.send_memory_offer(update)
         await self.line.go()
 
-    async def deliver(self, update: Update, reply: str, quote: bool = False) -> None:
+    async def stop_pressed(self, query) -> None:
+        """«Dừng» under a status message: that request only (/stop is for everything)."""
+        relay = self.shown.get((query.data or "")[2:])
+        if relay is not None:
+            relay.stop()
+        await query.answer(None if relay else "Việc này đã xong.")
+        try:
+            await (query.edit_message_text(STOPPING) if relay else query.edit_message_reply_markup(reply_markup=None))
+        except Exception:
+            LOGGER.debug("Could not update the status message", exc_info=True)
+
+    async def _standing(self, user_id: int, chat_id: int) -> tuple[str, str]:
+        """The conversation and the question that waits in it."""
+        question = await asyncio.to_thread(self.hub.waiting_question, user_id, chat_id)
+        return self.hub.sessions.get_thread(self.hub._chat_key(user_id, chat_id)), question or ""
+
+    async def retry_markup(self, update: Update, reply: Failed, work):
+        user, chat = update.effective_user, update.effective_chat
+        if reply.again:
+            def work(progress):
+                return self.hub.run_message(user.id, chat.id, reply.again, on_progress=progress)
+        try:
+            standing = await self._standing(user.id, chat.id)
+        except Exception:
+            LOGGER.exception("Could not offer to try again")
+            return None
+        key = str(next(self._ids))
+        self.retries[key] = (work, *standing)
+        for old in list(self.retries)[:-20]:
+            del self.retries[old]
+        return self.InlineKeyboardMarkup([[self.InlineKeyboardButton("↻ Thử lại", callback_data=f"r|{key}")]])
+
+    async def retry_pressed(self, update: Update) -> None:
+        """The same request again, only where it failed: a repeated "y" must never answer another question."""
+        query, user, chat = update.callback_query, update.effective_user, update.effective_chat
+        work, *standing = self.retries.pop((query.data or "")[2:], (None,))
+        fresh = work is not None and tuple(standing) == await self._standing(user.id, chat.id)
+        await query.answer(None if fresh else "Nút này đã cũ. Bạn gửi lại yêu cầu nhé.")
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except Exception:
+            swallowed()
+        if fresh:
+            await self.answer_with_status(update, work)
+
+    async def deliver(self, update: Update, reply: str, quote: bool = False, markup=None, sent=None) -> None:
         if isinstance(reply, side.Later):
             user, chat, request = update.effective_user, update.effective_chat, str(reply)
             await self.put_in_line(update, reply.label, lambda: self.answer_with_status(
                 update, lambda progress: self.hub.run_message(user.id, chat.id, request, on_progress=progress, queued=True)))
             return
-        markup = await self.waiting_markup(update, reply)
+        markup = markup or await self.waiting_markup(update, reply)
         if self.line.jobs and not isinstance(reply, guard.Ask) and await asyncio.to_thread(self.hub.waiting_question, update.effective_user.id, update.effective_chat.id):      # it stands still until then
             text = f"{reply}\n\n⏭ Bạn trả lời xong tôi làm tiếp: «{self.line.jobs[0].label}»"
             reply = reply.with_text(text) if isinstance(reply, quick.Reply) else text
-        await self.send_reply(update, reply, markup, quote)
+        await self.send_reply(update, reply, markup, quote, sent)
 
     async def waiting_markup(self, update: Update, reply: str):
         """Buttons of the agent's question when the reply shows it."""
@@ -1132,8 +1128,8 @@ class BotHandlers:
             LOGGER.exception("Could not build answer buttons")
             return None
 
-    async def send_reply(self, update: Update, reply: str, markup=None, quote: bool = False) -> None:
-        """Text, then screenshots/charts named in it and the files of a quick Reply."""
+    async def send_reply(self, update: Update, reply: str, markup=None, quote: bool = False, sent=None) -> None:
+        """Text, then screenshots/charts named in it and the files of a quick Reply. ``sent``: called once the text is there."""
         if isinstance(reply, guard.Ask):
             await self.ask_pin(update, reply)
             return
@@ -1142,6 +1138,8 @@ class BotHandlers:
             markup = self.InlineKeyboardMarkup([[self.InlineKeyboardButton(label, callback_data=f"q|{command}")
                                             for label, command in row] for row in buttons])
         await _send_text(update.effective_message, reply, markup, quote)
+        if sent is not None:
+            await sent()
         await _send_attachments(update.effective_message, reply)
         await _send_files(update.effective_message, getattr(reply, "files", []))
         await self.send_spoken(update, reply)
@@ -1192,6 +1190,12 @@ class BotHandlers:
             except Exception:
                 swallowed()
                 await query.message.reply_text(text)
+            return
+        if (query.data or "").startswith("s|"):
+            await self.stop_pressed(query)
+            return
+        if (query.data or "").startswith("r|"):
+            await self.retry_pressed(update)
             return
         if (query.data or "").startswith("w|"):                   # a queued request: drop it, or hand it to the running agent
             await self.line_pressed(query)

@@ -10,6 +10,7 @@ import os
 import re
 from pathlib import Path
 
+from . import draft
 from .agents.code.security import PathDenied, check_read, in_workspace
 from .agents.code.tools import _git
 from .model_router import get_llm
@@ -207,7 +208,8 @@ def run_review(arg: str = "", active: str | Path | None = None, llm_factory=get_
         return f"Không có thay đổi nào chưa commit để review trong {root}.{note}"
     report(f"Review {len(files)} file…")
     try:
-        response = llm_factory("review").invoke(build_review_prompt(diff, _skill_text()))
+        with draft.showing():
+            response = llm_factory("review").invoke(build_review_prompt(diff, _skill_text()))
     except Exception as exc:
         return f"Review thất bại: {type(exc).__name__}: {exc}"
     content = getattr(response, "content", response)

@@ -25,11 +25,12 @@ import re
 import socket
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_core.runnables import RunnableLambda
 
 from .faults import swallowed
@@ -151,14 +152,16 @@ def to_openai(messages: list[BaseMessage]) -> list[dict]:
 
 
 # --------------------------------------------------------------------------- HTTP
-def _post(url: str, payload: dict, key: str, timeout: int) -> dict:
+@contextmanager
+def _posted(url: str, payload: dict, key: str, timeout: int):
+    """The open answer of a POST. Errors, also while it is read, come with the words the gateway knows."""
     headers = {"Content-Type": "application/json", "User-Agent": "agent-hub"}
     if key:
         headers["Authorization"] = f"Bearer {key}"
     request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read().decode("utf-8"))
+            yield response
     except urllib.error.HTTPError as error:
         body = error.read().decode("utf-8", "replace")[:600]
         retry = error.headers.get("retry-after") if error.headers else None
@@ -173,6 +176,29 @@ def _post(url: str, payload: dict, key: str, timeout: int) -> dict:
     except urllib.error.URLError as error:
         # nothing listening (Ollama not started) / DNS / offline: let the gateway move on to the next model
         raise RuntimeError(f"503 service unavailable: không kết nối được {url} ({error.reason})") from None
+
+
+def _post(url: str, payload: dict, key: str, timeout: int) -> dict:
+    with _posted(url, payload, key, timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _pieces(url: str, payload: dict, key: str, timeout: int):
+    """The parts of a streamed answer (server-sent events, "data: {...}" lines)."""
+    with _posted(url, payload, key, timeout) as response:
+        for line in response:
+            data = line.decode("utf-8", "replace").strip()
+            if data.startswith("data:") and data != "data: [DONE]":
+                yield json.loads(data[5:])
+
+
+def _spoken(text: str) -> str:
+    """An unfinished answer without the thinking some models write in front of it."""
+    text = _THINK.sub("", text)
+    begun = text.rfind("<")
+    if begun >= 0 and "<think>".startswith(text[begun:begun + 7].lower()):
+        text = text[:begun]
+    return text.lstrip()
 
 
 class OpenAICompatChat(BaseChatModel):
@@ -196,24 +222,32 @@ class OpenAICompatChat(BaseChatModel):
         return cls(model=name, api_model=name.split(":", 1)[1], provider=provider, temperature=temperature,
                    max_output_tokens=max_output_tokens, accepts_images=name in vision_models())
 
-    def _request(self, messages: list[BaseMessage], json_mode: bool = False, stop=None) -> dict:
+    def _payload(self, messages: list[BaseMessage], stop=None) -> dict[str, Any]:
+        if missing_key(self.model):
+            raise RuntimeError(f"{self.model}: thiếu {registry()[self.provider][2]} trong .env")
         payload: dict[str, Any] = {"model": self.api_model, "messages": to_openai(messages),
                                    "temperature": self.temperature}
         if self.max_output_tokens:
             payload["max_tokens"] = self.max_output_tokens
         if stop:
             payload["stop"] = stop
+        return payload
+
+    @property
+    def _url(self) -> str:
+        return f"{base_url(self.provider).rstrip('/')}/chat/completions"
+
+    def _request(self, messages: list[BaseMessage], json_mode: bool = False, stop=None) -> dict:
+        payload = self._payload(messages, stop)
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
         key = api_key(self.provider)
-        if missing_key(self.model):
-            raise RuntimeError(f"{self.model}: thiếu {registry()[self.provider][2]} trong .env")
         try:
-            return _post(f"{base_url(self.provider).rstrip('/')}/chat/completions", payload, key, self.timeout)
+            return _post(self._url, payload, key, self.timeout)
         except RuntimeError as error:
             if json_mode and str(error).startswith("400"):
                 payload.pop("response_format")      # a model without JSON mode: ask in words only
-                return _post(f"{base_url(self.provider).rstrip('/')}/chat/completions", payload, key, self.timeout)
+                return _post(self._url, payload, key, self.timeout)
             raise
 
     def _message(self, data: dict) -> AIMessage:
@@ -233,6 +267,28 @@ class OpenAICompatChat(BaseChatModel):
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
         return ChatResult(generations=[ChatGeneration(message=self._message(self._request(messages, stop=stop)))])
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        payload = {**self._payload(messages, stop), "stream": True, "stream_options": {"include_usage": True}}
+        written, given, last = "", "", {}
+        try:
+            for piece in _pieces(self._url, payload, api_key(self.provider), self.timeout):
+                if piece.get("error") and not piece.get("choices"):
+                    raise RuntimeError(f"{self.model}: {json.dumps(piece['error'], ensure_ascii=False)[:400]}")
+                last["usage"] = piece.get("usage") or last.get("usage")
+                choice = (piece.get("choices") or [{}])[0]
+                last["finish"] = choice.get("finish_reason") or last.get("finish")
+                written += str((choice.get("delta") or {}).get("content") or "")
+                if len(shown := _spoken(written)) > len(given):
+                    yield ChatGenerationChunk(message=AIMessageChunk(content=shown[len(given):]))
+                    given = shown
+        except RuntimeError as error:
+            if given or not str(error).startswith("400"):
+                raise
+            whole = self._message(self._request(messages, stop=stop))           # a server that cannot stream
+        else:
+            whole = self._message({"choices": [{"message": {"content": ""}, "finish_reason": last.get("finish")}], "usage": last.get("usage")})
+        yield ChatGenerationChunk(message=AIMessageChunk(content=whole.content, usage_metadata=whole.usage_metadata, response_metadata=whole.response_metadata))
 
     def with_structured_output(self, schema, *, include_raw: bool = False, **kwargs):
         """JSON mode + the schema in the prompt, validated with pydantic (no tool calling needed)."""

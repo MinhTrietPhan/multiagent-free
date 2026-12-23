@@ -94,6 +94,15 @@ def live(monkeypatch, tmp_path):
         return {"messages": [AIMessage(f"xong: {asked}", name="code")]}
 
     def chat(state):
+        asked = str(state["messages"][-1].content)
+        if "hỏng" in asked and not tele.free.is_set():
+            raise RuntimeError("mạng rớt")
+        if "viết dài" in asked:
+            progress.report("Đang trả lời")
+            written = "Có **hai** cách:\n```python\nx = 1"
+            progress.draft(written, progress.drafting())
+            while not tele.free.wait(0.03):
+                cancel.check()
         return {"messages": [AIMessage(f"trả lời: {state['messages'][-1].content}", name="chat")]}
     monkeypatch.setenv("HUB_TELEGRAM_BOT_TOKEN", "1:test")
     monkeypatch.setenv("HUB_TELEGRAM_ALLOWED_USER_ID", str(ME))
@@ -105,7 +114,7 @@ def live(monkeypatch, tmp_path):
     monkeypatch.setattr(bot, "build_hub", lambda: build_hub([AgentSpec("chat", "c", chat), AgentSpec("code", "c", code)], checkpointer=MemorySaver()))
     monkeypatch.setattr(guard, "hint", lambda: "")
     monkeypatch.setattr(status, "EDIT_INTERVAL", 0.05)
-    monkeypatch.setattr(status.run_with_status, "__kwdefaults__", {"relay": None, "interval": 0.05})
+    monkeypatch.setattr(status, "SHOW_AFTER", 0.05)
 
     def play(scenario):
         def run_polling(app, **_):
@@ -207,4 +216,72 @@ def test_stop_and_reset(live):
         await tele.wait("⏹ Đã dừng")
         await tele.say("/reset")
         await tele.wait("Đã bắt đầu hội thoại mới")
+    live(scenario)
+
+
+def test_the_answer_shows_while_it_is_written_and_stays_until_the_reply_is_there(live):
+    async def scenario(tele):
+        await tele.say("viết dài")
+        shown = await tele.wait("Có <b>hai</b> cách:")
+        assert 'class="language-python">x = 1</code></pre> ▍' in shown["text"] and list(tele.buttons(shown)) == ["⏹ Dừng"]
+        tele.free.set()
+        await tele.wait("trả lời: viết dài")
+        await asyncio.sleep(0.2)
+        names = [name for name, data in tele.calls if name != "sendChatAction"]
+        assert names[-1] == "deleteMessage" and names[-2] == "sendMessage"
+    live(scenario)
+
+
+def test_the_stop_button_stops_its_own_work_only(live):
+    async def scenario(tele):
+        await tele.say("/code thêm nút xoá")
+        first = tele.buttons(await tele.wait("⏳ Chạy test"))["⏹ Dừng"]
+        await tele.say("viết dài")
+        second = tele.buttons(await tele.wait("Có <b>hai</b> cách:"))["⏹ Dừng"]
+        await tele.press(second)
+        await tele.wait("⏹ Đang dừng…")
+        await tele.wait("⏹ Đã dừng")
+        assert cancel.running() and first != second
+        tele.free.set()
+        await tele.wait("xong: thêm nút xoá")
+        await tele.press(first)                                  # an old button does nothing
+        await asyncio.sleep(0.2)
+        assert "Việc này đã xong." in [d.get("text") for n, d in tele.calls if n == "answerCallbackQuery"]
+    live(scenario)
+
+
+def test_a_failed_request_can_be_tried_again_once(live):
+    async def scenario(tele):
+        await tele.say("câu này hỏng")
+        failed = await tele.wait("mạng rớt")
+        again = tele.buttons(failed)["↻ Thử lại"]
+        tele.free.set()
+        await tele.press(again)
+        await tele.wait("trả lời: câu này hỏng")
+        await tele.press(again)
+        await asyncio.sleep(0.3)
+        assert sum("trả lời: câu này hỏng" in str(d["text"]) for d in tele.sent()) == 1
+    live(scenario)
+
+
+def test_trying_again_never_answers_another_question(live):
+    """The failed message may have been a "y": with another question on the screen it would approve that one."""
+    async def scenario(tele):
+        await tele.say("câu này hỏng")
+        again = tele.buttons(await tele.wait("mạng rớt"))["↻ Thử lại"]
+        tele.free.set()
+        await tele.say("/code sửa rồi hỏi tôi")
+        await tele.wait("Áp dụng patch?")
+        await tele.press(again)
+        await asyncio.sleep(0.3)
+        assert not any("trả lời: câu này hỏng" in str(d["text"]) for d in tele.sent())
+        assert any("Nút này đã cũ" in str(d.get("text")) for n, d in tele.calls if n == "answerCallbackQuery")
+    live(scenario)
+
+
+def test_start_says_what_to_do_in_plain_words(live):
+    async def scenario(tele):
+        await tele.say("/start")
+        hello = await tele.wait("đã sẵn sàng")
+        assert "Supervisor" not in hello["text"] and "/project" in str(tele.buttons(hello))
     live(scenario)

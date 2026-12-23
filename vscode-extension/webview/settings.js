@@ -76,7 +76,7 @@ function h(tag, attrs = {}, ...children) {
 }
 
 function toast(text, kind = "ok") {
-  const el = h("div", { class: `toast ${kind}` }, text);
+  const el = h("div", { class: `toast ${kind}`, role: kind === "err" ? "alert" : "status" }, text);
   document.body.appendChild(el);
   setTimeout(() => el.remove(), kind === "err" ? 6000 : 2500);
 }
@@ -100,6 +100,8 @@ async function busy(btn, fn) {
 }
 
 function row(label, help, control, extra) {
+  const field = control?.matches?.("input, select, textarea") ? control : control?.querySelector?.("input, select, textarea");
+  if (field && typeof label === "string" && !field.getAttribute("aria-label")) field.setAttribute("aria-label", label);
   return h("div", { class: "row" },
     h("div", { class: "label" }, h("div", { class: "name" }, label), help ? h("div", { class: "help" }, help) : null),
     h("div", { class: "control" }, control, extra || null));
@@ -132,12 +134,14 @@ function select(section) {
 
 function render() {
   if (!data) return;
-  const nav = h("nav", {}, h("div", { class: "brand" }, "Agent Hub", h("span", { class: "ver" }, `v${data.overview.version}`)),
-    ...SECTIONS.map(([id, label]) => h("a", { class: id === current ? "active" : "", onclick: () => select(id) }, label)));
+  const nav = h("nav", { "aria-label": "Mục cài đặt" }, h("div", { class: "brand" }, "Agent Hub", h("span", { class: "ver" }, `v${data.overview.version}`)),
+    ...SECTIONS.map(([id, label]) => h("button", { class: id === current ? "active" : "", "aria-current": id === current ? "page" : null, onclick: () => select(id) }, label)));
   const body = h("main", {});
   const builders = { overview, code: codeSection, mcp: mcpSection, reports, workspace: workspaceSection };
   (builders[current] || envSection)(body, current);
+  const moved = nav.contains(document.activeElement) || app.querySelector("nav")?.contains(document.activeElement);
   app.replaceChildren(nav, body);
+  if (moved) nav.querySelector(".active")?.focus();
 }
 
 // ---------------------------------------------------------------- telegram in the background

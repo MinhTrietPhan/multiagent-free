@@ -539,7 +539,7 @@ class FakeStatus:
     def __init__(self, log):
         self.log = log
 
-    async def edit_text(self, text):
+    async def edit_text(self, text, **kwargs):
         self.log.append(("edit", text))
 
     async def delete(self):
@@ -561,10 +561,13 @@ class FakeMessage:
         return FakeStatus(self.log)
 
 
-def test_run_with_status_edits_then_deletes_the_status_message():
+def test_run_with_status_edits_then_deletes_the_status_message(monkeypatch):
+    from hub.interfaces.telegram import status
+    monkeypatch.setattr(status, "SHOW_AFTER", 0.05)
     message = FakeMessage()
 
     def work(on_progress):
+        time.sleep(0.3)
         on_progress("Đọc trang 1/4")
         time.sleep(0.3)
         return "câu trả lời"
@@ -572,16 +575,24 @@ def test_run_with_status_edits_then_deletes_the_status_message():
     relay = ProgressRelay(min_interval=0.05, refresh=60)
     assert asyncio.run(run_with_status(message, work, relay=relay, interval=0.05)) == "câu trả lời"
     kinds = [kind for kind, _ in message.log]
-    assert message.log[0] == ("status", "⏳ Đang xử lý… · 0s")
+    assert kinds[:2] == ["action", "status"] and message.log[1][1] == "⏳ Đang xử lý… · 0s"          # "typing…" at once
     assert ("action", "typing") in message.log
     assert any(kind == "edit" and "Đọc trang 1/4" in text for kind, text in message.log)
     assert kinds[-1] == "delete"
 
 
-def test_run_with_status_cleans_up_when_the_work_fails():
+def test_work_that_is_done_at_once_gets_no_status_message():
+    message = FakeMessage()
+    assert asyncio.run(run_with_status(message, lambda _p: "xong")) == "xong" and message.log == []
+
+
+def test_run_with_status_cleans_up_when_the_work_fails(monkeypatch):
+    from hub.interfaces.telegram import status
+    monkeypatch.setattr(status, "SHOW_AFTER", 0.05)
     message = FakeMessage()
 
     def work(on_progress):
+        time.sleep(0.4)
         raise ValueError("boom")
 
     with pytest.raises(ValueError):

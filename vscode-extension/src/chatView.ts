@@ -81,7 +81,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
       return;                                              // backend restarting: try again on the next tick
     }
     for (const item of items) {
-      this.post({ type: "reply", agent: "⏰ lịch", text: `**${item.title}**\n\n${item.text}`, cost: "", models: [] });
+      this.post({ type: "reply", agent: "schedule", text: `**${item.title}**\n\n${item.text}`, cost: "", models: [] });
       void vscode.window.showInformationMessage(`Agent Hub: ${item.title} — ${item.text.replace(/[*`_]/g, "").split("\n")[0].slice(0, 120)}`, "Xem")
         .then((choice) => { if (choice) void vscode.commands.executeCommand(`${ChatView.id}.focus`); });
     }
@@ -237,7 +237,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 
   private onEvent(event: HubEvent): void {
     if (event.type === "question") return this.onQuestion(event);
-    if (event.type === "progress" || event.type === "reply" || event.type === "error" || event.type === "dismissed"
+    if (event.type === "progress" || event.type === "draft" || event.type === "reply" || event.type === "error" || event.type === "dismissed"
       || event.type === "memory_offer") this.post(event);
   }
 
@@ -249,9 +249,9 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
     void this.diff.show(question.changes, question.root);
     const n = question.changes.length;
     const what = question.new_project ? `tạo dự án mới (${n} file) tại ${question.root}` : `sửa ${n} file`;
-    void vscode.window.showInformationMessage(`Agent Hub đề xuất ${what}. Xem diff rồi chọn:`, "Chấp nhận", "Từ chối")
+    void vscode.window.showInformationMessage(`Agent Hub đề xuất ${what}. Xem diff rồi chọn:`, "Duyệt và ghi", "Huỷ")
       .then((choice) => {
-        if (choice && this.question === question) void this.answer(choice === "Chấp nhận" ? "y" : "n");
+        if (choice && this.question === question) void this.answer(choice === "Duyệt và ghi" ? "y" : "n");
       });
   }
 
@@ -395,18 +395,20 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${css}"></head>
 <body>
-  <div id="log"></div>
+  <main id="log" aria-label="Cuộc trò chuyện"></main>
+  <div id="said" class="unseen" role="status"></div>
   <div id="composer">
-    <div id="suggest" hidden></div>
+    <button id="down" title="Xuống cuối" aria-label="Xuống cuối" data-icon="down" hidden></button>
+    <div id="suggest" role="listbox" aria-label="Gợi ý lệnh và file" hidden></div>
     <div id="chips"></div>
-    <textarea id="input" rows="1" placeholder="Hỏi, hoặc /code để sửa code…"></textarea>
+    <textarea id="input" rows="1" aria-label="Tin nhắn cho Agent Hub" aria-controls="suggest" aria-autocomplete="list" placeholder="Hỏi, hoặc /code để sửa code…"></textarea>
     <div class="toolbar">
-      <button class="icon" id="attach" title="Đính kèm file (code, PDF, DOCX, ảnh)">📎</button>
-      <button class="icon" id="mention" title="Chọn file trong workspace">@</button>
-      <button class="icon" id="slash" title="Lệnh và agent">/</button>
+      <button class="icon" id="attach" title="Đính kèm file (code, PDF, DOCX, ảnh)" aria-label="Đính kèm file" data-icon="attach"></button>
+      <button class="icon" id="mention" title="Chọn file trong workspace" aria-label="Chọn file trong workspace">@</button>
+      <button class="icon" id="slash" title="Lệnh và agent" aria-label="Lệnh và agent">/</button>
       <span class="spacer"></span>
       <span class="tip" id="tip">Enter gửi · Shift+Enter xuống dòng</span>
-      <button id="send" class="empty" title="Gửi (Enter)">↑</button>
+      <button id="send" class="empty" title="Gửi (Enter)" aria-label="Gửi (Enter)" data-icon="up"></button>
     </div>
   </div>
   <script nonce="${nonce}" src="${js}"></script>
@@ -420,12 +422,12 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 
 function approvalLabel(question: QuestionEvent, text: string): string {
   const t = text.trim().toLowerCase();
-  if (question.kind === "command") return /^(y|yes|có|ok)$/.test(t) ? "▶ Cho phép chạy lệnh" : "Bỏ qua lệnh";
-  if (question.kind === "tool") return /^(y|yes|có|ok)$/.test(t) ? "▶ Cho phép dùng tool" : t === "a" ? "✓ Luôn cho phép tool này" : "Bỏ qua tool";
+  if (question.kind === "command") return /^(y|yes|có|ok)$/.test(t) ? "Cho phép chạy lệnh" : "Bỏ qua lệnh";
+  if (question.kind === "tool") return /^(y|yes|có|ok)$/.test(t) ? "Cho phép dùng tool" : t === "a" ? "Luôn cho phép tool này" : "Bỏ qua tool";
   if (question.kind !== "approval") return text;
-  if (/^(y|yes|có|ok)$/.test(t)) return "✓ Chấp nhận";
+  if (/^(y|yes|có|ok)$/.test(t)) return "Đã duyệt bản sửa";
   if (/^diff/.test(t)) return text;
-  return "✕ Từ chối";
+  return "Đã huỷ bản sửa";
 }
 
 function debounce(fn: () => void, ms: number): () => void {

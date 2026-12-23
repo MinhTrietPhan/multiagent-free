@@ -10,6 +10,7 @@ import os
 import re
 from pathlib import Path
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from ... import draft
 from ...faults import swallowed
 from ...model_router import get_llm
 from ...progress import report as progress
@@ -191,7 +192,8 @@ def qa_node(state) -> dict:
     reads = 0
 
     while True:
-        response = llm.invoke(messages)
+        with draft.showing():
+            response = llm.invoke(messages)
         answer = _content_to_text(response.content)
         need = _parse_need_file(answer)
         if need is None:
@@ -199,7 +201,8 @@ def qa_node(state) -> dict:
         if reads >= MAX_EXTRA_READS:
             messages.append(AIMessage(content=answer))
             messages.append(HumanMessage(content="Đã hết lượt đọc thêm code. Hãy trả lời ngay với thông tin hiện có, KHÔNG trả JSON."))
-            response = llm.invoke(messages)
+            with draft.showing():
+                response = llm.invoke(messages)
             answer = _content_to_text(response.content)
             break
 

@@ -264,6 +264,27 @@ def test_every_file_of_the_page_is_there_and_nothing_comes_from_elsewhere(server
         assert f'id="{name}"' in page, name
 
 
+def _contrast(one: str, two: str) -> float:
+    def light(colour):
+        parts = [int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        return sum(w * (c / 12.92 if c <= .03928 else ((c + .055) / 1.055) ** 2.4) for w, c in zip((.2126, .7152, .0722), parts))
+    a, b = sorted((light(one), light(two)), reverse=True)
+    return (a + .05) / (b + .05)
+
+
+@pytest.mark.parametrize("theme", [":root {", ':root[data-theme="dark"] {'])
+def test_every_text_colour_can_be_read_on_what_is_behind_it(theme):
+    """WCAG AA, in both themes: 4.5 for text, 3 for the border of a box to write in."""
+    import re
+    css = (STATIC / "app.css").read_text(encoding="utf-8")
+    at = dict(re.findall(r"--([\w-]+): (#[0-9a-f]{6})", css[css.index(theme):].split("}")[0]))
+    behind = {"ink": "page side raised soft accent-soft add del code bad-soft", "dim": "page side raised soft accent-soft", "faint": "page side raised soft code add del",
+              "accent": "page side raised soft accent-soft", "wait": "page side accent-soft", "bad": "raised", "accent-ink": "accent", "add-ink": "add raised", "del-ink": "del raised",
+              **dict.fromkeys(("key", "str", "num", "com", "fn"), "code add del")}
+    low = [(text, back, round(_contrast(at[text], at[back]), 2)) for text, backs in behind.items() for back in backs.split() if _contrast(at[text], at[back]) < 4.5]
+    assert not low and _contrast(at["edge"], at["page"]) >= 3
+
+
 # --------------------------------------------------------------------------- opening the window
 def test_a_new_start_runs_new_code_unless_an_agent_still_works(monkeypatch, capsys):
     place, _log = launch._paths()

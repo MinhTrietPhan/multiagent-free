@@ -18,6 +18,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
+from .... import draft
 from ....model_router import get_llm
 from ..processors.deduplicate import independent_source_count, independent_domains, same_story
 from ..state import Article
@@ -396,7 +397,8 @@ class ArticleSummarizer:
                                   input_chars=input_chars, deep=deep, intent=intent,
                                   notes=notes, missing=missing, asked=asked, about=about)
             llm = self.llm_factory("research")
-            response = llm.invoke(prompt)
+            with draft.showing(draft.field("answer")):
+                response = llm.invoke(prompt)
             self.used_llm = True
             data = _payload(_text(getattr(response, "content", response)))
         except Exception as exc:

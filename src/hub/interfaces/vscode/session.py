@@ -2,6 +2,7 @@
 
 Events (``emit(dict)``):
   {"type": "progress", "text": ...}
+  {"type": "draft", "text": ...}      the answer so far while the model writes it; "" takes it back, the reply takes its place
   {"type": "question", "kind": approval|agent_question|menu|choice|text, "text": ..., "options": [...],
    "changes": [{path, action, new_text, newline, orig_hash, added, removed}, ...], "root": ...}
   {"type": "reply", "agent": ..., "text": ..., "cost": ..., "models": [...], "applied": bool}
@@ -98,6 +99,11 @@ def collect_changes(app, config: dict, wanted: tuple = CHANGE_FIELDS) -> tuple[l
             return changes, values.get("project_root")
         stack.extend(t.state for t in getattr(current, "tasks", None) or () if getattr(t, "state", None) is not None)
     return [], None
+
+
+def _heard(emit: Emit):
+    """The steps of a turn, and its answer while it is written, as events."""
+    return progress.listening(lambda t: emit({"type": "progress", "text": t}), lambda t: emit({"type": "draft", "text": t}))
 
 
 def with_files(reply: str) -> str:
@@ -206,7 +212,7 @@ class HubSession:
         names = [f.name for f in files]
         asked = (body or "") + (f" [đính kèm: {', '.join(names)}]" if names else "")
         try:
-            with progress.listening(lambda t: emit({"type": "progress", "text": t})), cancel.turn(asked):
+            with _heard(emit), cancel.turn(asked):
                 body, direct = self._with_attachments(body, forced, files)
         except cancel.Stopped:
             return emit({"type": "error", "message": cancel.stopped_text()})
@@ -283,7 +289,7 @@ class HubSession:
                 self._command(chat_id, name, arg.strip(), root, emit)
             return True
         own = {"configurable": {"thread_id": f"{thread}:beside:{uuid.uuid4().hex}"}}
-        with progress.listening(lambda t: emit({"type": "progress", "text": t})), cancel.turn(text), act.acting(ctx), side.beside(running):
+        with _heard(emit), cancel.turn(text), act.acting(ctx), side.beside(running):
             TRACKER.begin_turn()
             try:
                 if forced is None:
@@ -412,7 +418,7 @@ class HubSession:
         if command.uses_llm(arg):
             TRACKER.begin_turn()
         try:
-            with progress.listening(lambda t: emit({"type": "progress", "text": t})), cancel.turn(text):
+            with _heard(emit), cancel.turn(text):
                 reply = command.run(arg, ctx)
         except cancel.Stopped:
             return emit({"type": "error", "message": cancel.stopped_text()})
@@ -439,7 +445,7 @@ class HubSession:
         if name in USES_LLM:
             TRACKER.begin_turn()
         try:
-            with progress.listening(lambda t: emit({"type": "progress", "text": t})), cancel.turn(f"/{name} {arg}"):
+            with _heard(emit), cancel.turn(f"/{name} {arg}"):
                 reply = run_command(name, arg, project, self.store, thread)
         except cancel.Stopped:
             return emit({"type": "error", "message": cancel.stopped_text()})
@@ -455,7 +461,7 @@ class HubSession:
         if isinstance(payload, Command) and self._is_yes_to_approval(config, payload.resume):
             self._approved.add(thread)
         try:
-            with progress.listening(lambda t: emit({"type": "progress", "text": t})), \
+            with _heard(emit), \
                     cancel.turn(self._asked.get(thread, ("", None))[0]), act.acting(self._quick_context(chat_id, None)):
                 result = self.app.invoke(payload, config)
         except cancel.Stopped:

@@ -22,6 +22,14 @@ const ICONS = {
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a5.5 5.5 0 0 1 0 11h-3"/>',
   file: '<path d="M7 4h7l4 4v11a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M14 4v4h4"/>',
+  chevron: '<path d="m7 10 5 5 5-5"/>',
+  retry: '<path d="M19 12a7 7 0 1 1-2-4.9"/><path d="M19.5 4v4h-4"/>',
+  music: '<path d="M9 17.5V6l10-2v11.5"/><circle cx="6.8" cy="17.5" r="2.2"/><circle cx="16.8" cy="15.5" r="2.2"/>',
+  bell: '<path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1H5z"/><path d="M10.5 20h3"/>',
+  screen: '<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M9 20h6M12 16v4"/>',
+  bug: '<path d="M8 11.5a4 4 0 0 1 8 0V15a4 4 0 0 1-8 0z"/><path d="M9.5 8 8 5.5M14.5 8 16 5.5M4.5 9.5 8 11M4.5 13.5H8M5 18l3-1.5M19.5 9.5 16 11M19.5 13.5H16M19 18l-3-1.5"/>',
+  play: '<path d="M8 5.5v13l10.5-6.5z"/>',
+  book: '<path d="M5 5.5A1.5 1.5 0 0 1 6.5 4H18v13H6.5A1.5 1.5 0 0 0 5 18.5z"/><path d="M5 18.5A1.5 1.5 0 0 0 6.5 20H18v-3"/>',
   back: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
 };
 const icon = (name) => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`;

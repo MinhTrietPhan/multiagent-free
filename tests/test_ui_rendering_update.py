@@ -19,7 +19,7 @@ def test_telegram_markdown_renders_html_and_table_as_mobile_rows():
     assert "<code>code</code>" in out
     assert "Agent · Model" in out
     assert "QA · Gemini" in out
-    assert "<pre><code>x = 1</code></pre>" in out
+    assert '<pre><code class="language-python">x = 1</code></pre>' in out
 
 
 def test_telegram_output_filters_internal_need_file_payload():

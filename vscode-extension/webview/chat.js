@@ -21,26 +21,46 @@ const state = {
   selected: 0,
   mode: null,           // "command" | "file"
   cancelling: false,
+  last: null,           // the last message sent, for "Thử lại"
 };
 
 // ------------------------------------------------------------------ markdown
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true, typographer: false });
 md.validateLink = (url) => /^(https?:|mailto:)/i.test(url);
 const esc = (text) => String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const ICONS = {
+  attach: '<path d="m19 11.5-7.2 7.2a4.4 4.4 0 0 1-6.2-6.2l7.4-7.4a2.9 2.9 0 0 1 4.1 4.1l-7.3 7.3a1.4 1.4 0 0 1-2-2l6.6-6.6"/>',
+  file: '<path d="M7 4h7l4 4v11a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M14 4v4h4"/>',
+  copy: '<rect x="9" y="9" width="10" height="10" rx="2"/><path d="M15 9V6.5A1.5 1.5 0 0 0 13.5 5h-7A1.5 1.5 0 0 0 5 6.5v7A1.5 1.5 0 0 0 6.5 15H9"/>',
+  insert: '<path d="M5 5v14M10 12h10M15.5 7.5 20 12l-4.5 4.5"/>',
+  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a5.5 5.5 0 0 1 0 11h-3"/>',
+  retry: '<path d="M19 12a7 7 0 1 1-2-4.9"/><path d="M19.5 4v4h-4"/>',
+  pen: '<path d="M12 20h8"/><path d="M15.5 4.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4z"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
+  stop: '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/>',
+  play: '<path d="M8 5.5v13l10.5-6.5z"/>',
+  book: '<path d="M5 5.5A1.5 1.5 0 0 1 6.5 4H18v13H6.5A1.5 1.5 0 0 0 5 18.5z"/><path d="M5 18.5A1.5 1.5 0 0 0 6.5 20H18v-3"/>',
+  search: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/>',
+};
+const icon = (name) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
 const FILE_RE = /^[\w.\/-]*[\w-]\.[A-Za-z0-9]{1,8}(:\d+(-\d+)?)?$/;
 
+const fileLink = (path) => `<code class="file-link" role="link" tabindex="0" data-path="${esc(path)}" title="Mở file">${esc(path)}</code>`;
 md.renderer.rules.fence = (tokens, idx) => {
   const token = tokens[idx];
   const lang = (token.info || "").trim().split(/\s+/)[0];
   return `<div class="code"><div class="code-bar"><span>${esc(lang || "code")}</span><span class="code-actions">` +
-    `<button class="icon" data-act="copy" title="Sao chép">⧉</button>` +
-    `<button class="icon" data-act="insert" title="Chèn vào editor tại con trỏ">⤵</button></span></div>` +
+    `<button class="icon" data-act="copy" title="Sao chép" aria-label="Sao chép đoạn code">${icon("copy")}</button>` +
+    `<button class="icon" data-act="insert" title="Chèn vào editor tại con trỏ" aria-label="Chèn vào editor tại con trỏ">${icon("insert")}</button></span></div>` +
     `<pre><code>${esc(token.content.replace(/\n$/, ""))}</code></pre></div>`;
 };
 md.renderer.rules.code_inline = (tokens, idx) => {
   const text = tokens[idx].content;
   if (FILE_RE.test(text) && text.includes(".") && !/^\d/.test(text)) {
-    return `<code class="file-link" data-path="${esc(text)}" title="Mở file">${esc(text)}</code>`;
+    return fileLink(text);
   }
   return `<code>${esc(text)}</code>`;
 };
@@ -64,39 +84,78 @@ function clearEmpty() {
   if (empty) empty.remove();
 }
 
+const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
 function scrollDown() {
   log.scrollTop = log.scrollHeight;
 }
+/** The end of the chat, but never past the beginning of something longer than the panel: it is read from its top. */
+function toStart(node) {
+  if (node.offsetHeight < log.clientHeight - 50) return scrollDown();
+  log.scrollTop += node.getBoundingClientRect().top - log.getBoundingClientRect().top - 10;
+}
+const showDown = () => { $("down").hidden = atEnd(); };
+log.addEventListener("scroll", showDown);
+new MutationObserver(showDown).observe(log, { childList: true, subtree: true });          // something new came while reading above
+$("down").addEventListener("click", () => log.scrollTo({ top: log.scrollHeight, behavior: "smooth" }));
 
-function add(cls, html) {
+/** For screen readers: one short sentence about what happened. */
+const tell = (text) => { $("said").textContent = String(text || "").replace(/[*`#>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 240); };
+
+/** `follow`: scroll to it (default: only when the user has not scrolled up to read). */
+function add(cls, html, follow = atEnd()) {
   clearEmpty();
   const div = document.createElement("div");
   div.className = "msg " + cls;
   div.innerHTML = html;
   log.appendChild(div);
-  scrollDown();
+  if (follow) toStart(div);
   return div;
 }
 
+const AGENTS = { code: "Code", chat: "Trò chuyện", research: "Tra cứu", qa: "Đọc code", run: "Chạy lệnh", git: "Git", search: "Tìm trong code", data: "Dữ liệu", browse: "Xem trang",
+  web: "Làm việc trên web", pc: "Ứng dụng", context: "Tổng hợp dự án", vision: "Đọc ảnh", docs: "Đọc tài liệu", schedule: "Lịch", review: "Xem lại code" };
 function agentHeader(agent, models) {
   const model = models && models.length ? `<span class="model">· ${esc(models.join(" → "))}</span>` : "";
-  return `<div class="head"><span class="dot"></span><span class="agent">${esc(agent || "hub")}</span>${model}</div>`;
+  return `<div class="head"><span class="dot"></span><span class="agent">${esc(AGENTS[agent] || "Agent Hub")}</span>${model}</div>`;
 }
 
 function userMessage(text, extras) {
-  const files = (extras.attachments || []).map((a) => `<span class="chip small">📎 ${esc(a)}</span>`).join("");
-  const ctx = extras.file ? `<span class="chip small ghost">📄 ${esc(extras.file)}${extras.lines ? ":" + esc(extras.lines) : ""}</span>` : "";
-  add("user", `<div class="bubble">${text ? md.render(text) : ""}${files || ctx ? `<div class="chips-row">${files}${ctx}</div>` : ""}</div>`);
+  const files = (extras.attachments || []).map((a) => `<span class="chip small">${icon("attach")}${esc(a)}</span>`).join("");
+  const ctx = extras.file ? `<span class="chip small ghost">${icon("file")}${esc(extras.file)}${extras.lines ? ":" + esc(extras.lines) : ""}</span>` : "";
+  add("user", `<div class="bubble">${text ? md.render(text) : ""}${files || ctx ? `<div class="chips-row">${files}${ctx}</div>` : ""}</div>` +
+    (text ? `<div class="foot"><span class="actions"><button class="quiet" data-act="again" title="Đưa câu này xuống ô nhập để sửa rồi gửi lại">${icon("pen")}Sửa lại</button></span></div>` : ""), true)
+    .dataset.raw = text || "";
 }
 
-function replyMessage(m) {
+/** The answer while it is written; the reply takes its place. */
+function showDraft(text) {
+  if (!text) {
+    log.querySelector(".draft")?.remove();
+    if (state.working) state.working.el.hidden = false;
+    return;
+  }
+  const follow = atEnd();
+  let node = log.querySelector(".draft");
+  if (!node) {
+    node = add("reply draft", `<div class="head"><span class="dot"></span><span class="agent">Đang trả lời</span></div><div class="body"></div>`, false);
+    if (state.working && state.working.count <= 2) state.working.el.hidden = true;
+  }
+  node.querySelector(".body").innerHTML = md.render(text);
+  if (follow) toStart(node);
+}
+
+/** Where the text being written stands on the screen, before it is taken away: the reply goes to the same place. */
+const draftTop = () => log.querySelector(".draft .body")?.getBoundingClientRect().top;
+
+function replyMessage(m, was) {
   const [body, footer] = splitFooter(m.text);
   const details = footer ? `<details class="more"><summary>Chi tiết</summary>${md.render(footer)}</details>` : "";
-  const undo = m.applied ? `<button class="link" data-act="undo">↶ Hoàn tác lần sửa này</button>` : "";
+  const undo = m.applied ? `<button class="quiet" data-act="undo">${icon("undo")}Hoàn tác lần sửa này</button>` : "";
   const cost = m.cost ? `<span class="cost">${esc(m.cost)}</span>` : "";
-  add("reply", agentHeader(m.agent, m.models) + `<div class="body">${md.render(body)}</div>${details}` +
-    `<div class="foot">${cost}<span class="actions">${undo}<button class="icon" data-act="copy-reply" title="Sao chép câu trả lời">⧉</button></span></div>`)
-    .dataset.raw = m.text;
+  const node = add("reply", agentHeader(m.agent, m.models) + `<div class="body">${md.render(body)}</div>${details}` +
+    `<div class="foot">${undo}<button class="quiet" data-act="copy-reply" title="Sao chép câu trả lời">${icon("copy")}Sao chép</button>${cost}</div>`, was === undefined ? undefined : false);
+  node.dataset.raw = m.text;
+  if (was !== undefined) log.scrollTop += node.querySelector(".body").getBoundingClientRect().top - was;
 }
 
 // Progress: every stage the agent reports becomes a step on a small timeline (done steps keep their duration).
@@ -108,7 +167,7 @@ const secs = (ms) => {
 
 function startWorking(text) {
   if (!state.working) {
-    const el = add("steps", `<div class="steps-summary" hidden></div><ol class="steps-list"></ol>`);
+    const el = add("steps", `<button class="steps-summary" aria-expanded="false" hidden></button><ol class="steps-list"></ol>`, true);
     const started = Date.now();
     const timer = setInterval(() => {
       const live = el.querySelector("li.live .t");
@@ -117,9 +176,10 @@ function startWorking(text) {
     state.working = { el, timer, started, stepStarted: started, count: 0 };
     addStep(text || "Đang xử lý…");
   } else if (text) {
+    const follow = atEnd();
     addStep(text);
+    if (follow) scrollDown();
   }
-  scrollDown();
 }
 
 function addStep(text) {
@@ -152,6 +212,8 @@ function stopWorking(stopped = state.cancelling) {
   const w = state.working;
   clearInterval(w.timer);
   state.working = null;
+  log.querySelector(".draft")?.remove();
+  w.el.hidden = false;
   const live = w.el.querySelector("li.live");
   if (live) {
     live.classList.replace("live", stopped ? "stopped" : "done");
@@ -160,7 +222,7 @@ function stopWorking(stopped = state.cancelling) {
   }
   const total = Date.now() - w.started;
   const steps = w.el.querySelectorAll("li").length;
-  if (steps <= 1 && total < 1500 && !stopped) {                       // instant answer: no timeline needed
+  if (steps <= 2 && !stopped) {                                       // nothing to look back at
     w.el.remove();
     return;
   }
@@ -168,7 +230,7 @@ function stopWorking(stopped = state.cancelling) {
   summary.textContent = `${stopped ? "Đã dừng · " : ""}${steps} bước · ${secs(total)}`;
   summary.hidden = false;
   w.el.classList.add("collapsed");
-  summary.addEventListener("click", () => w.el.classList.toggle("open"));
+  summary.addEventListener("click", () => summary.setAttribute("aria-expanded", String(w.el.classList.toggle("open"))));
 }
 
 function disableQuestions() {
@@ -191,7 +253,8 @@ function answer(text) {
 
 /** The agent's suggestion of something to remember: nothing is saved until "Lưu" is clicked. */
 function memoryOffer(m) {
-  const div = add("memory-offer", `<div class="q-title">💡 Nên nhớ điều này?</div>` +
+  const follow = atEnd();
+  const div = add("memory-offer", `<div class="q-title">Nhớ điều này cho lần sau?</div>` +
     `<div class="memory-text">«${esc(m.text)}»</div><div class="hint">Lưu vào ${esc(m.where)}</div>`);
   div.dataset.id = m.id;
   const row = document.createElement("div");
@@ -200,9 +263,10 @@ function memoryOffer(m) {
     row.querySelectorAll("button").forEach((b) => (b.disabled = true));
     vscode.postMessage({ type: "memory", id: m.id, accept });
   };
-  row.appendChild(button("💾 Lưu", () => decide(true), "primary"));
+  row.appendChild(button("Lưu", () => decide(true), "primary"));
   row.appendChild(button("Bỏ qua", () => decide(false)));
   div.appendChild(row);
+  if (follow) scrollDown();
 }
 
 /** "• server · tool\n  {args}" lines of an MCP tool question → markdown list with the arguments as code. */
@@ -216,48 +280,49 @@ function toolCalls(text) {
 }
 
 function questionMessage(q) {
+  const follow = atEnd();
   disableQuestions();
   let html;
   if (q.kind === "approval" && q.changes && q.changes.length) {
     const files = q.changes.map((c) =>
-      `<li><code class="file-link" data-path="${esc(c.path)}">${esc(c.path)}</code> ` +
+      `<li>${fileLink(c.path)} ` +
       (c.action === "create" ? `<span class="tag new">mới</span>` : `<span class="add">+${c.added}</span> <span class="del">−${c.removed}</span>`) + `</li>`).join("");
     const title = q.new_project
-      ? `Code Agent đề xuất tạo dự án mới (${q.changes.length} file)<div class="q-path">📁 ${esc(q.root || "")}</div>`
+      ? `Code Agent đề xuất tạo dự án mới (${q.changes.length} file)<div class="q-path">${esc(q.root || "")}</div>`
       : `Code Agent đề xuất sửa ${q.changes.length} file`;
     html = `<div class="q-title">${title}</div><ul class="files">${files}</ul>` +
       `<details class="more"><summary>Kế hoạch và diff dạng chữ</summary>${md.render(q.text)}</details>`;
   } else if (q.kind === "command") {
-    html = `<div class="q-title">⚙️ Agent muốn chạy lệnh</div>${md.render(q.text.replace(/^⚙️ Agent muốn chạy lệnh[^\n]*\n?/, ""))}`;
+    html = `<div class="q-title">Agent muốn chạy lệnh</div>${md.render(q.text.replace(/^⚙️ Agent muốn chạy lệnh[^\n]*\n?/, ""))}`;
   } else if (q.kind === "tool") {
-    html = `<div class="q-title">🔌 Agent muốn dùng tool MCP</div>${md.render(toolCalls(q.text))}`;
+    html = `<div class="q-title">Agent muốn dùng tool MCP</div>${md.render(toolCalls(q.text))}`;
   } else if (q.kind === "agent_question") {
     html = `<div class="q-title">Code Agent hỏi bạn</div>${md.render(q.text.replace(/^CODE AGENT hỏi bạn[^\n]*\n?/, ""))}`;
   } else if (q.kind === "folder") {
     const body = q.text.replace(/^🔐 Cho phép Agent Hub làm việc trong thư mục/, "Cho phép Agent Hub làm việc trong thư mục")
       .replace(/\n\s*y = cho phép[^\n]*$/, "");                                   // the buttons say it
-    html = `<div class="q-title">🔐 Cho phép thư mục mới</div>${md.render(body)}`;
+    html = `<div class="q-title">Cho phép làm việc trong thư mục mới?</div>${md.render(body)}`;
   } else if (q.kind === "plan") {
-    html = `<div class="q-title">📋 Kế hoạch của Code Agent</div>${md.render(q.text.replace(/^📋 KẾ HOẠCH[^\n]*\n?/, ""))}`;
+    html = `<div class="q-title">Kế hoạch của Code Agent</div>${md.render(q.text.replace(/^📋 KẾ HOẠCH[^\n]*\n?/, ""))}`;
   } else {
     html = md.render(q.text);
   }
-  const div = add("question", html);
+  const div = add("question", html, false);
   const row = document.createElement("div");
   row.className = "q-actions";
   if (q.kind === "approval") {
     if (q.changes && q.changes.length) row.appendChild(button("Xem diff", () => vscode.postMessage({ type: "showDiff" })));
-    row.appendChild(button("✓ Chấp nhận", () => answer("y"), "primary"));
-    row.appendChild(button("✕ Từ chối", () => answer("n")));
+    row.appendChild(button("Duyệt và ghi", () => answer("y"), "primary"));
+    row.appendChild(button("Huỷ", () => answer("n")));
   } else if (q.kind === "command") {
-    row.appendChild(button("▶ Cho phép", () => answer("y"), "primary"));
+    row.appendChild(button("Cho phép", () => answer("y"), "primary"));
     row.appendChild(button("Bỏ qua", () => answer("n")));
   } else if (q.kind === "folder") {
-    row.appendChild(button("✓ Cho phép", () => answer("y"), "primary"));
-    row.appendChild(button("✕ Không", () => answer("n")));
+    row.appendChild(button("Cho phép", () => answer("y"), "primary"));
+    row.appendChild(button("Không", () => answer("n")));
   } else if (q.kind === "tool") {
-    row.appendChild(button("▶ Cho phép", () => answer("y"), "primary"));
-    row.appendChild(button("✓ Luôn cho phép", () => answer("a")));
+    row.appendChild(button("Cho phép", () => answer("y"), "primary"));
+    row.appendChild(button("Luôn cho phép", () => answer("a")));
     row.appendChild(button("Bỏ qua", () => answer("n")));
   } else if (q.kind === "choice") {
     (q.options || []).forEach((o) => row.appendChild(button(`${o.answer}. ${o.label.split(" — ")[0]}`, () => answer(o.answer))));
@@ -267,37 +332,36 @@ function questionMessage(q) {
   } else if (q.kind === "agent_question") {
     row.appendChild(button("Dừng (giữ phần đã làm)", () => answer("dừng")));
   } else if (q.kind === "web") {
-    row.appendChild(button("✓ Đồng ý", () => answer("y"), "primary"));
-    row.appendChild(button("✕ Không", () => answer("n")));
+    row.appendChild(button("Đồng ý", () => answer("y"), "primary"));
+    row.appendChild(button("Không", () => answer("n")));
   } else if (q.kind === "web_hand") {
-    row.appendChild(button("🖥 Mở cửa sổ", () => answer("mở")));
-    row.appendChild(button("✓ Xong", () => answer("xong"), "primary"));
+    row.appendChild(button("Mở cửa sổ", () => answer("mở")));
+    row.appendChild(button("Xong", () => answer("xong"), "primary"));
     row.appendChild(button("Dừng", () => answer("dừng")));
   } else if (q.kind === "web_ask") {
     row.appendChild(button("Dừng", () => answer("dừng")));
   } else if (q.kind === "plan") {
-    row.appendChild(button("▶ Làm theo kế hoạch", () => answer("y"), "primary"));
-    row.appendChild(button("✕ Huỷ", () => answer("n")));
+    row.appendChild(button("Làm theo kế hoạch", () => answer("y"), "primary"));
+    row.appendChild(button("Huỷ", () => answer("n")));
   }
   if (row.children.length) div.appendChild(row);
   const hint = document.createElement("div");
   hint.className = "hint";
   hint.textContent = "Hoặc gõ câu trả lời bên dưới.";
   div.appendChild(hint);
-  scrollDown();
+  if (follow) toStart(div);
 }
 
 function welcome() {
   log.innerHTML = `<div class="welcome">
-    <div class="w-mark">◆</div>
-    <div class="w-title">Agent Hub</div>
-    <div class="w-sub">Hỏi về code, tìm trong dự án, research, hoặc <code>/code</code> để sửa file. Gõ <code>/</code> để xem lệnh, <code>@</code> để đính kèm file.</div>
+    <h2 class="w-title">Hôm nay bạn muốn làm gì?</h2>
+    <div class="w-sub">Hỏi về code, tra cứu, hoặc nhờ sửa file (bạn duyệt trước khi ghi). Gõ <code>/</code> để xem lệnh, <code>@</code> để đính kèm file.</div>
     <div class="w-examples">
-      <button data-fill="Giải thích file đang mở làm gì"><span class="ex-icon">?</span>Giải thích file đang mở</button>
-      <button data-fill="/code "><span class="ex-icon">✎</span>Sửa hoặc thêm tính năng</button>
-      <button data-fill="/review"><span class="ex-icon">✓</span>Review thay đổi chưa commit</button>
-      <button data-fill="/run test"><span class="ex-icon">▶</span>Chạy test của dự án</button>
-      <button data-fill="/research "><span class="ex-icon">⌕</span>Research một chủ đề</button>
+      <button data-fill="Giải thích file đang mở làm gì">${icon("book")}Giải thích file đang mở</button>
+      <button data-fill="/code ">${icon("pen")}Sửa hoặc thêm tính năng</button>
+      <button data-fill="/review">${icon("check")}Xem lại thay đổi chưa commit</button>
+      <button data-fill="/run test">${icon("play")}Chạy test của dự án</button>
+      <button data-fill="/research ">${icon("search")}Tra cứu một chủ đề</button>
     </div></div>`;
 }
 
@@ -307,13 +371,15 @@ function renderChips() {
   sendBtn.classList.toggle("empty", !input.value.trim() && !state.attachments.length);
   if (state.activeFile) {
     const a = state.activeFile;
-    const chip = document.createElement("span");
+    const chip = document.createElement("button");
     chip.className = "chip" + (state.includeActive ? "" : " off");
+    chip.setAttribute("aria-pressed", String(state.includeActive));
     chip.title = state.includeActive ? "Đang gửi kèm file đang mở (bấm để tắt)" : "Không gửi kèm file đang mở (bấm để bật)";
-    chip.textContent = `📄 ${a.name}${a.lines ? ":" + a.lines : ""}`;
+    chip.innerHTML = `${icon("file")}<span>${esc(a.name)}${a.lines ? ":" + esc(a.lines) : ""}</span>`;
     chip.addEventListener("click", () => {
       state.includeActive = !state.includeActive;
       renderChips();
+      chips.querySelector("button").focus();
     });
     chips.appendChild(chip);
   }
@@ -321,7 +387,7 @@ function renderChips() {
     const chip = document.createElement("span");
     chip.className = "chip";
     chip.title = att.path;
-    chip.innerHTML = `📎 ${esc(att.name)} <button class="x" title="Bỏ">×</button>`;
+    chip.innerHTML = `${icon("attach")}<span>${esc(att.name)}</span><button class="x" title="Bỏ" aria-label="Bỏ ${esc(att.name)}">${icon("close")}</button>`;
     chip.querySelector(".x").addEventListener("click", () => {
       state.attachments.splice(i, 1);
       renderChips();
@@ -400,6 +466,9 @@ function renderSuggestions(token) {
     }
     const row = document.createElement("div");
     row.className = "s-item" + (i === state.selected ? " active" : "");
+    row.id = `s-${i}`;
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", String(i === state.selected));
     if (state.mode === "command") {
       row.innerHTML = `<span class="s-name">/${esc(item.name)}</span>${item.usage ? `<span class="s-usage">${esc(item.usage)}</span>` : ""}<span class="s-desc">${esc(item.description)}</span>`;
     } else {
@@ -413,11 +482,15 @@ function renderSuggestions(token) {
     suggest.appendChild(row);
   });
   const active = suggest.querySelector(".s-item.active");
-  if (active) active.scrollIntoView({ block: "nearest" });
+  if (active) {
+    active.scrollIntoView({ block: "nearest" });
+    input.setAttribute("aria-activedescendant", active.id);
+  }
 }
 
 function closeSuggestions() {
   suggest.hidden = true;
+  input.removeAttribute("aria-activedescendant");
   state.suggestions = [];
   state.mode = null;
 }
@@ -453,15 +526,17 @@ function autosize() {
   input.style.height = "auto";
   input.style.height = Math.min(input.scrollHeight, 220) + "px";
   sendBtn.classList.toggle("empty", !input.value.trim() && !state.attachments.length);
+  vscode.setState({ text: input.value });          // what was typed is still there after the window was reloaded
 }
 
 function setBusy(value) {
   state.busy = value;
   sendBtn.classList.toggle("stop", value);
   sendBtn.disabled = false;
-  sendBtn.textContent = value ? "■" : "↑";
+  sendBtn.innerHTML = icon(value ? "stop" : "up");
   sendBtn.title = value ? "Dừng agent (Esc)" : "Gửi (Enter)";
-  $("tip").textContent = value ? "Esc để dừng · Enter gửi gợi ý cho agent đang chạy" : "Enter gửi · Shift+Enter xuống dòng";
+  sendBtn.setAttribute("aria-label", sendBtn.title);
+  $("tip").textContent = value ? "Esc để dừng · Enter gửi gợi ý" : "Enter gửi · Shift+Enter xuống dòng";
   input.placeholder = value ? "Gợi ý cho agent (vd: lỗi nằm ở hàm update)…" : "Hỏi, hoặc /code để sửa code…";
 }
 
@@ -491,7 +566,8 @@ function submit() {
     vscode.postMessage({ type: "newChat" });
     return;
   }
-  vscode.postMessage({ type: "send", text, includeFile: state.includeActive, attachments: state.attachments.map((a) => a.path) });
+  state.last = { type: "send", text, includeFile: state.includeActive, attachments: state.attachments.map((a) => a.path) };
+  vscode.postMessage(state.last);
   input.value = "";
   state.attachments = [];
   renderChips();
@@ -594,6 +670,17 @@ log.addEventListener("click", (e) => {
     updateSuggestions();
     return;
   }
+  if (target.dataset.act === "again") {
+    input.value = target.closest(".msg").dataset.raw;
+    autosize();
+    input.focus();
+    return;
+  }
+  if (target.dataset.act === "retry") {
+    target.remove();
+    if (state.last && !state.busy) vscode.postMessage(state.last);
+    return;
+  }
   if (target.classList.contains("file-link")) {
     vscode.postMessage({ type: "openFile", path: target.dataset.path });
     return;
@@ -611,10 +698,20 @@ log.addEventListener("click", (e) => {
   }
 });
 
+log.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.classList.contains("file-link")) e.target.click();
+});
+
 function flash(el) {
-  const old = el.textContent;
-  el.textContent = "✓";
-  setTimeout(() => (el.textContent = old), 1000);
+  if (el.dataset.busy) return;
+  const old = el.innerHTML;
+  el.dataset.busy = "1";
+  el.innerHTML = icon("check") + (el.textContent.trim() ? "Đã chép" : "");
+  tell("Đã chép.");
+  setTimeout(() => {
+    el.innerHTML = old;
+    delete el.dataset.busy;
+  }, 1200);
 }
 
 // ------------------------------------------------------------------ messages from the extension
@@ -640,14 +737,21 @@ window.addEventListener("message", ({ data: m }) => {
     case "progress":
       startWorking(m.text);
       break;
-    case "reply":
+    case "draft":
+      showDraft(m.text);
+      break;
+    case "reply": {
+      const was = draftTop();
       stopWorking();
       disableQuestions();
-      replyMessage(m);
+      replyMessage(m, was);
+      tell(`Agent Hub trả lời: ${m.text}`);
       break;
+    }
     case "question":
       stopWorking();
       questionMessage(m);
+      tell(m.changes?.length ? `Bản sửa ${m.changes.length} file đang chờ bạn duyệt.` : `Agent hỏi bạn: ${m.text}`);
       break;
     case "memory_offer":
       memoryOffer(m);
@@ -666,11 +770,14 @@ window.addEventListener("message", ({ data: m }) => {
       add("note", esc(m.text));
       break;
     case "hintSent":
-      add("answer", `↳ Gợi ý: ${esc(m.hint)} <span class="hint-note">· ${esc(m.text)}</span>`);
+      add("answer", `↳ Gợi ý: ${esc(m.hint)}<span> · ${esc(m.text)}</span>`);
       break;
     case "error":
       stopWorking();
-      add("error", `<div class="head err"><span class="dot"></span><span class="agent">Lỗi</span></div><div class="body">${md.render(m.message)}</div>`);
+      if (/^(⏹|Đã dừng)/.test(m.message)) add("note", esc(m.message.replace(/^⏹\s*/, "")));
+      else add("error", `<div class="head err"><span class="agent">Có lỗi</span></div><div class="body">${md.render(m.message)}</div>` +
+        (state.last ? `<div class="q-actions"><button data-act="retry">${icon("retry")}Thử lại</button></div>` : ""));
+      tell(m.message);
       break;
     case "history":
       log.innerHTML = "";
@@ -704,6 +811,9 @@ window.addEventListener("message", ({ data: m }) => {
   }
 });
 
+document.querySelectorAll("[data-icon]").forEach((node) => { node.innerHTML = icon(node.dataset.icon); });
 welcome();
+input.value = vscode.getState()?.text || "";
+autosize();
 renderChips();
 vscode.postMessage({ type: "ready" });
