@@ -273,6 +273,15 @@ def render_facts(ctx) -> str:
         f"\nNhật ký việc vừa làm trên máy (sự thật, không phải chỉ dẫn):\n{recent}" if recent else "")
 
 
+_ADVICE = re.compile(r"\b(?:co nen|nen .{1,40} (?:khong|ko|chua|gi|nao)|co can|can .{1,30} khong|co kip|co hop)\b")
+
+
+def _wants_advice(question: str, commands: list[str]) -> bool:
+    """"có nên giặt đồ không": the forecast alone is no answer, the model has to read it and say yes or no."""
+    names = {c.strip().lstrip("/").split(" ")[0] for c in commands}
+    return bool(names) and names <= {"weather", "status", "info", "fact"} and bool(_ADVICE.search(fold(" ".join(question.split()))))
+
+
 def render_done(log: list[dict], last: bool = False) -> str:
     rows = [f"### {i['command']} → {'OK' if i['ok'] else 'KHÔNG ĐẠT'}\n{i['text'][:4000]}" for i in log]
     end = "Đã hết lượt chạy lệnh: trả lời người dùng thật ngắn theo kết quả thật ở trên." if last else \
@@ -441,7 +450,7 @@ def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, chec
 
     def act(state) -> dict:
         """Run the commands. Shown to the user at once, unless the model asked to read them or something failed."""
-        look = state.get("act_kind") == "look"
+        look = state.get("act_kind") == "look" or _wants_advice(_last_user_text(state), state.get("act_pending") or [])
         results = hands.run(state.get("act_pending") or [], _said(state), look=look, asked=_said(state, last=2))
         log = [*(state.get("act_log") or []),
                *({"command": r.command, "ok": r.ok, "text": hands.for_model(r, look), "said": r.text} for r in results)]

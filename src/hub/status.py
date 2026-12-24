@@ -144,7 +144,7 @@ _RESCUE = re.compile(r"(?:cuu|help|sos)(?: (?:toi|minh|voi|may|gap|di|a))*|(?:gi
 _SLOW = re.compile(r"(?:(?:sao|tai sao|vi sao) )?(?:cai )?(?:may(?: tinh)?|laptop|pc)(?: (?:cua )?(?:toi|minh))?(?: (?:nay|hom nay|dao nay|bay gio|dang|bi|bua nay|tu nhien))*(?: (?:sao|tai sao|vi sao|lam sao))?(?: (?:ma|lai|cu|chay|dang|bi))*"
                    r" (?:cham|lag|giat|lac|do|i ach|nong)(?: (?:qua|the|vay|nhu rua|nhu sen|di|roi|ha|nhi|ta|troi|luon|ghe|hoai|lag|giat))*")
 _DISK = re.compile(r"(?:o|o dia|o cung|dia)(?: (?P<name>[c-h]))?(?: (?:cua )?(?:may|toi|minh))*(?: (?:con|trong|du|day))+(?: (?:trong|lai|bao nhieu|nhieu|nhiu|may|gb|dung luong|cho|khong|chua|ko|roi|vay|the))*"
-                   r"|(?:con|may con) (?:bao nhieu|nhieu|may) (?:gb |dung luong )?(?:o cung|o dia|dung luong|bo nho trong)(?: (?:trong|vay|the))*")
+                   r"|(?:(?:may|may tinh|laptop|pc)(?: (?:cua )?(?:toi|minh|em))? )?con (?:bao nhieu|nhieu|nhiu|may) (?:gb |dung luong )?(?:o cung|o dia|dung luong|bo nho trong)(?: (?:trong|vay|the))*")
 
 
 def _matches(name: str, text: str) -> bool:
@@ -192,6 +192,22 @@ _WHOLE = re.compile(r"(?:(?:xem|kiem tra|cho (?:toi|minh) (?:xem|biet)) )?(?:tin
                     r"|(?:may(?: tinh)?|laptop|pc) (?:con (?:bao nhieu|may) (?:phan tram )?pin|dang (?:the nao|ra sao)|(?:co |dang )*(?:bi )?(?:nong|lag|cham|bat|mo|chay|online) khong|con (?:nhieu )?pin khong)"
                     r"|(?:pin|o cung|o dia|ram|cpu)(?: (?:may(?: tinh)?|laptop))? (?:con (?:bao nhieu|nhieu khong|trong bao nhieu)|dang (?:bao nhieu|the nao)|bao nhieu)(?: phan tram| gb)?"
                     r"|(?:dang|co nhung) (?:mo|chay) (?:nhung )?(?:cua so|ung dung|app|chuong trinh) (?:gi|nao)")
+_PART = re.compile(r"(?:(?:may(?: tinh)?|laptop|pc)(?: (?:toi|minh))? )?(?P<part>pin|ram|cpu)(?: (?:cua )?(?:may(?: tinh)?|laptop)(?: (?:toi|minh))?)? (?:(?:con|dang|dung|xai|trong|het|o muc|chay|la) )*(?:bao nhieu|nhieu|nhiu|may)(?: (?:phan tram|gb|%|roi|vay|the|nhi|a))*"
+                   r"|(?:may(?: tinh)?|laptop|pc) con (?:bao nhieu|may|nhiu|nhieu) (?:phan tram )?(?:(?P<part2>pin|ram))(?: (?:vay|the|nhi|a))*")
+
+
+def one_number(part: str) -> str:
+    """"ram còn nhiêu": that number and nothing else."""
+    now = numbers()
+    if part == "ram" and "ram" in now and now.get("ram_total"):
+        return f"🧠 RAM còn khoảng {now['ram_total'] * (100 - now['ram']) / 100:.1f} GB trống (đang dùng {now['ram']}% của {now['ram_total']:.0f} GB)."
+    if part == "cpu" and "cpu" in now:
+        return f"⚙️ CPU đang dùng {now['cpu']}%."
+    if part == "pin" and now.get("battery") is not None:
+        return f"🔋 Pin còn {now['battery']}%{' (đang sạc)' if now.get('charging') else ''}."
+    return ""
+
+
 _ONE = re.compile(r"^(?:(?:kiem tra|xem)(?: giup (?:toi|minh))?(?: xem)? )?(?:may(?: tinh)?|laptop|pc)(?: (?:cua )?(?:toi|minh))?(?: co)? (?:dang|con) (?:chay|mo|bat) (?P<a>[\w .+-]{2,40}?)"
                   r"(?: (?:de|ma) [\w ]{2,40})?(?: (?:ban|cau|may))? ?(?:co )?(?:khong|chua|thay khong|co thay khong|dung khong|phai khong)$"
                   r"|^(?P<b>[\w .+-]{2,30}?) (?:co )?(?:dang|con) (?:chay|mo|bat)(?: tren may(?: tinh)?)? khong$")
@@ -231,6 +247,8 @@ def natural(text: str, ctx) -> str | None:
         wanted = (found["name"] or "").upper()
         rows = [d for d in disks() if not wanted or d.upper().startswith(wanted)]
         return "💾 " + " · ".join(rows) if rows else f"Máy không có ổ {wanted}."
+    if (found := _PART.fullmatch(folded)) and (line := one_number(found["part"] or found["part2"])):
+        return line
     if _WHOLE.fullmatch(folded) or re.fullmatch(r"(?:(?:may|may tinh) )?dang (?:mo|chay) (?:nhung )?(?:cai )?gi(?: vay| the| do| tren may)*", folded) and not _youtube_open():
         return status_command("", ctx)
     found = _ONE.match(folded)

@@ -18,7 +18,7 @@ def test_one_program():
 
 
 @pytest.mark.parametrize("text, name", [("máy tính đang chạy pmt studio để render bạn thấy không", "pmt studio"), ("tình trạng máy", ""),
-                                        ("máy còn bao nhiêu pin", ""), ("server đang chạy không", None), ("sửa lỗi ứng dụng", None)])
+                                        ("server đang chạy không", None), ("sửa lỗi ứng dụng", None)])
 def test_sentences(monkeypatch, text, name):
     monkeypatch.setattr(status, "status_command", lambda arg, _ctx: f"<{arg}>")
     assert status.natural(text, CTX) == (None if name is None else f"<{name}>")
@@ -39,3 +39,13 @@ def test_help_right_after_a_frozen_computer(monkeypatch):
     assert quick.natural("Máy tôi bị đơ rồi", ctx)
     reply = quick.natural("Cứu", ctx)
     assert "khởi động lại" in reply and reply.buttons[0][0][1] == "/kill chrome"
+
+
+@pytest.mark.parametrize("text, part", [("ram còn nhiêu", "8.3 GB"), ("máy tôi còn bao nhiêu dung lượng", "💾 C: còn 1/2 GB"), ("máy còn bao nhiêu pin", "81%"), ("pin còn bao nhiêu phần trăm", "81%"), ("cpu đang bao nhiêu", "12%"), ("ram máy tính còn nhiều không", None)])
+def test_one_number_is_answered_with_one_line(monkeypatch, text, part):
+    from hub import quick, status
+    monkeypatch.setattr(status, "numbers", lambda: {"cpu": 12, "ram": 48, "ram_total": 16.0, "battery": 81, "charging": True})
+    monkeypatch.setattr(status, "disks", lambda: ["C: còn 1/2 GB"])
+    monkeypatch.setattr(status.windows, "open_windows", lambda: [])
+    reply = status.natural(text, quick.Context("telegram", 61, 61))
+    assert part in reply and "\n" not in reply if part else reply is None or "Máy tính" in reply

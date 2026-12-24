@@ -79,3 +79,9 @@ def test_an_answer_without_accents_is_noticed():
 def test_explaining_the_last_answer(text, ours):
     from hub.agents.chat import rework
     assert rework.wants(text) is ours
+
+
+def test_advice_is_given_after_reading_the_forecast():
+    from hub.agents.chat.graph import _wants_advice
+    assert _wants_advice("có nên giặt đồ không", ["/weather cần thơ"]) and _wants_advice("mai có cần mang áo mưa không", ["/weather"])
+    assert not _wants_advice("thời tiết mai thế nào", ["/weather"]) and not _wants_advice("có nên tắt máy không", ["/may tắt"]) and not _wants_advice("có nên không", [])
