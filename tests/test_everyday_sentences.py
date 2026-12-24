@@ -22,7 +22,7 @@ def names(monkeypatch):
             said = [str(a) for a in args if isinstance(a, (str, int))]
             return " ".join([label, *said]).strip()
         monkeypatch.setattr(path, named)
-    for path, label in {"hub.pc.do": "pc", "hub.pc.cancel_shutdown": "huỷ tắt máy", "hub.status.status_command": "status", "hub.window_control.close_command": "close",
+    for path, label in {"hub.pc.do": "pc", "hub.pc.cancel_shutdown": "huỷ tắt máy", "hub.status.status_command": "status", "hub.status.one_number": "status", "hub.window_control.close_command": "close",
                         "hub.window_control.show_command": "show", "hub.desktop.app_command": "app", "hub.desktop.open_folder": "folder",
                         "hub.desktop.screen_command": "screen", "hub.opener.play_youtube": "youtube", "hub.opener.open_in_front": "site",
                         "hub.opener.media": "media", "hub.playing.act": "window", "hub.find_files.find_command": "find",
