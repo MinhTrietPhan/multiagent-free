@@ -120,6 +120,7 @@ COMMANDS: list[Quick] = [
     Quick("key", "enter | ctrl+s | gõ <chữ>", "Nhấn phím hoặc gõ chữ vào cửa sổ đang ở trước (từ Telegram)", "controls:key_command", private=True),
     Quick("record", "[giây]", "Quay video màn hình, gửi vào đây", "controls:record_command", private=True),
     Quick("kill", "<tên ứng dụng>", "Tắt hẳn một ứng dụng bị treo", "controls:kill_command", private=True),
+    Quick("folder", "<việc>", "Thư mục và file: xem có gì, tạo, đổi tên, chuyển, đọc, bỏ vào thùng rác", "folders:folder_command", private=True),
     Quick("file", "<việc>", "Gộp, tách PDF · đổi, giảm dung lượng ảnh · nén, giải nén · cắt video, tách nhạc · tìm file nặng", "filework:file_command", private=True),
     Quick("youtube", "<từ khoá> | tìm <từ khoá>", "Phát video YouTube trên máy tính; «tìm»: hiện 5 video để chọn",
           "opener:youtube_quick"),
@@ -158,6 +159,7 @@ NATURAL: list[str] = [
     "brief:natural",
     "brief:natural_weather",
     "controls:natural",
+    "folders:natural",
     "filework:natural",
     "status:natural",
     "desktop:natural_screen",
@@ -169,7 +171,7 @@ NATURAL: list[str] = [
     "desktop:natural_app",
     "quick:natural_open",
 ]
-PRIVATE_READERS = {"whole:natural", "controls:natural", "filework:natural", "speakers:natural", "understand:natural", "memory.about:natural", "projects:natural", "save_file:natural", "window_control:natural", "status:natural", "desktop:natural_screen", "find_files:natural",
+PRIVATE_READERS = {"whole:natural", "folders:natural", "controls:natural", "filework:natural", "speakers:natural", "understand:natural", "memory.about:natural", "projects:natural", "save_file:natural", "window_control:natural", "status:natural", "desktop:natural_screen", "find_files:natural",
                    "brief:natural", "alerts:natural", "backup:natural"}                                      # not in a Telegram group
 
 

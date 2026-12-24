@@ -16,7 +16,7 @@ from pathlib import Path
 from langchain_core.messages import AIMessage
 
 from ...progress import report as progress
-from . import chart, query as dq
+from . import chart, export, query as dq
 from .table import DataError, Table, load, overview, schema_text, sheet_names
 
 _DATA_EXT = r"(?:csv|tsv|txt|json|jsonl|ndjson|xlsx|xlsm)"
@@ -88,6 +88,42 @@ def resolve(path: str, state) -> Path:
     return (bases[0] / candidate) if bases else candidate
 
 
+_FILES = {".csv", ".tsv", ".xlsx", ".xlsm"}
+_MENTION = re.compile(r"\b(?:trong|ở|o)\s+(?:thư mục\s+|thu muc\s+)?(?:documents|downloads|desktop|tài liệu|màn hình)\b|\b(?:có|co|của|cua|trong|từ|tu|ở|o|đọc|doc|mở|mo)?\s*(?:file|tệp|tep|bảng|bang)\s*$", re.IGNORECASE)
+
+
+_CHART = re.compile(r"\b(?:bieu do|do thi|ve|chart|plot|graph)\b")
+
+
+def tables_named(text: str) -> tuple[list[Path], str]:
+    """(the tables in Documents, Downloads, Desktop… whose name is said in the text, the text without that name)."""
+    from ...find_files import search
+    plain = re.sub(r"[_\-]", " ", dq.fold(text))
+    if len(plain) != len(text):
+        return [], text
+    best: list[Path] = []
+    at = None
+    for path in search([], kinds=_FILES):
+        stem = " ".join(re.sub(r"[_\-]+", " ", dq.fold(path.stem)).split())
+        found = re.search(rf"(?<!\w){re.escape(stem)}(?:\.\w{{3,4}})?(?!\w)", plain) if len(stem) >= 3 else None
+        if not found or at and len(found.group(0)) < at[1] - at[0]:
+            continue
+        best = [*best, path] if at == found.span() else [path]
+        at = found.span()
+    if at is None:
+        return [], text
+    left = _MENTION.sub(" ", text[:at[0]].rstrip()).strip(" ,.:")
+    return best, " ".join(f"{left} {text[at[1]:].strip(' ,.:')}".split())
+
+
+def _saved_to(columns: list, rows: list, name: str) -> AIMessage:
+    from ...find_files import roots
+    places = roots()
+    folder = next((p for n in ("Documents", "Desktop", "Downloads") for p in places.get(n, [])), None) or Path.home()
+    path = export.write(Path(folder), name, columns, rows)
+    return AIMessage(content=f"📊 Đã lưu {len(rows)} dòng vào {path.name} (thư mục {path.parent.name}).", name="data", additional_kwargs={"hub_reply": {"files": [str(path)], "buttons": []}})
+
+
 def load_cached(path: Path, sheet: str) -> Table:
     stat = path.stat()
     key = (str(path.resolve()).casefold(), stat.st_mtime_ns, stat.st_size, sheet.casefold())
@@ -131,8 +167,18 @@ def build_data_node(llm_factory=None):
     def node(state) -> dict:
         raw, question, sheet = parse_request(_last_user_text(state))
         remembered = state.get("active_dataset") or {}
+        if export.WANTS.fullmatch(dq.fold(question).strip(" .!")) and remembered.get("result"):
+            last = remembered["result"]
+            return {"messages": [_saved_to(last["columns"], last["rows"], f"{Path(remembered['path']).stem} - {last['title']}")]}
+        if (not raw or not resolve(raw, state).is_file()) and (not remembered or re.search(r"\b(?:file|tep|bang)\b", dq.fold(question)) or raw):
+            named, rest = tables_named(f"{raw} {question}".strip())
+            if len(named) > 1:
+                return reply("Có nhiều file cùng tên, bạn dùng file nào? Gửi lại câu hỏi kèm đường dẫn:\n" + "\n".join(f"- `{p}`" for p in named[:5]))
+            if named:
+                raw, question = str(named[0]), rest
         if not raw and not remembered:
-            return reply("Chưa có file dữ liệu nào trong cuộc trò chuyện này.\n\n" + USAGE)
+            return reply("Chưa có file dữ liệu nào trong cuộc trò chuyện này. Nói tên file (trong Documents, Downloads, Desktop) hoặc gửi file vào đây, "
+                         "ví dụ «file ban hang: tổng doanh thu theo khu vực».")
         path = resolve(raw, state) if raw else Path(remembered["path"])
         if raw and sheet:
             _, question, sheet = parse_request(_last_user_text(state), sheet_names(path))
@@ -145,6 +191,8 @@ def build_data_node(llm_factory=None):
             return reply(f"Không đọc được {path.name}: {type(exc).__name__}: {exc}")
         dataset = {"path": str(path), "sheet": table.sheet}
         folded = dq.fold(question).strip(" ?.!")
+        if export.WANTS.fullmatch(folded):
+            return {**reply("", dataset), "messages": [_saved_to(table.columns, table.rows, f"{path.stem} - bảng")]}
         if folded in OVERVIEW:
             return reply(overview(table) + "\n\n_0 request · hỏi tiếp: `/data <câu hỏi>`_", dataset)
 
@@ -168,7 +216,8 @@ def build_data_node(llm_factory=None):
             who = "Truy vấn Gemini đưa ra" if requests else "Câu hỏi"
             return reply(f"{who} không chạy được: {exc}.\nHiểu là: {dq.describe(spec)}", dataset)
         text = dq.render(table, spec, columns, rows, matched)
-        if spec.chart != "none":
+        dataset["result"] = {"title": (spec.title or dq.describe(spec))[:60], "columns": list(columns), "rows": [[export.plain(v) for v in row] for row in rows[:2000]]}
+        if spec.chart != "none" and (not requests or _CHART.search(dq.fold(question))):       # the model likes to draw when nobody asked
             saved = chart.save_chart(spec.chart, spec.title or dq.describe(spec), columns, rows, len(spec.group_by))
             text += f"\n\nBiểu đồ: {saved}" if saved else "\n\n(Không vẽ được biểu đồ: kết quả không có nhóm nào.)"
         cost = ("0 request (Python hiểu câu hỏi)" if not requests else

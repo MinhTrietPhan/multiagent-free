@@ -84,7 +84,7 @@ def refusals(language: str, code: str) -> list[str]:
 _EFFECTS = [
     (r"\btrash\(", "bỏ file vào thùng rác (lấy lại được)"),
     (r"\bmove\(|\.rename\(|\.replace\(\s*(?:Path|target|new|dst|dest)|\bos\.(?:rename|replace)\b|Move-Item|Rename-Item", "đổi tên hoặc chuyển chỗ file"),
-    (r"\bexcel\(|\bto_pdf\(|\.write_(?:text|bytes)\(|\bopen\([^)\n]*['\"][wax]b?\+?['\"]|\.save(?:As|fig|_as)?\(|\bcopy(?:2|file|tree)?\(|Copy-Item|Set-Content|Out-File|Add-Content|New-Item|Export-Csv|\.writestr?\(|ExportAsFixedFormat|\bmkdir\(", "tạo hoặc ghi file"),
+    (r"\bexcel\(|\bto_pdf\(|\.write_(?:text|bytes)\(|\bopen\([^)\n]*['\"][wax]b?\+?['\"]|\.save(?:As|fig|_as)?\(|\bcopy(?:2|file|tree)?\(|Copy-Item|Set-Content|Out-File|Add-Content|New-Item|Export-Csv|\.writestr?\(|ExportAsFixedFormat|\b(?:mkdir|makedirs)\(", "tạo hoặc ghi file"),
     (r"\bsubprocess\b|Start-Process|os\.startfile|\.Dispatch(?:Ex)?\(|New-Object\s+-ComObject", "mở hoặc điều khiển chương trình khác"),
     (r"Stop-Process|taskkill|\.kill\(|\.terminate\(", "tắt chương trình đang chạy"),
     (r"Set-ItemProperty|winreg\.(?:Set|Create|Delete)|SystemParametersInfo", "đổi cài đặt Windows của bạn"),

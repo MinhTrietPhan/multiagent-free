@@ -17,6 +17,7 @@ import shutil
 import time
 import uuid
 import zipfile
+from contextvars import ContextVar
 from pathlib import Path
 
 from . import cancel, find_files, pc
@@ -28,6 +29,9 @@ IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
 VIDEOS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}
 SENT_FRESH, MAX_UNZIPPED = 6 * 3600, 20 * 2**30
 MEDIA_SECONDS = 900
+
+
+made: ContextVar[Path | None] = ContextVar("hub_file_made", default=None)        # what the work of this call made, for "nó"
 
 
 class FileError(RuntimeError):
@@ -408,6 +412,7 @@ def _work(op: str, parts: dict, source: Path) -> str:
 
 def _made(op: str, target: Path, note: str) -> str:
     from .quick import Reply
+    made.set(target)
     small = target.is_file() and target.stat().st_size <= find_files.MAX_SEND
     size = f" · {_size(target.stat().st_size)}" if target.is_file() else ""
     return Reply(f"{_ICON[op]}: **{target.name}**{size} ({note}).\nỞ: `{target.parent}`", files=[target] if small else [])
@@ -497,6 +502,15 @@ USAGE = ("Dùng `/file` rồi nói việc: `gộp 2 file pdf trong downloads` ·
 
 @needs_pin("file")
 def file_command(arg: str, ctx) -> str:
+    from .folders import remember
+    made.set(None)
+    reply = _file(arg, ctx)
+    if path := made.get():
+        remember(ctx, path, "made")
+    return reply
+
+
+def _file(arg: str, ctx) -> str:
     arg = (arg or "").strip()
     if picked := re.fullmatch(r"lam (\d+) ([0-9a-f]{6})", arg):
         try:

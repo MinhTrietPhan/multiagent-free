@@ -153,6 +153,8 @@ def _send(path: Path, ctx) -> str:
         return f"Từ chối gửi {path.name}: tên file giống file bí mật."
     if ctx.interface in {"telegram", "schedule"} and path.stat().st_size > MAX_SEND:
         return f"{path.name} nặng {_size(path)}, quá giới hạn 49 MB của bot Telegram.\n{path}"
+    from .folders import remember
+    remember(ctx, path, "sent")
     return Reply(f"📎 {_line(path)}", files=[path])
 
 
@@ -169,6 +171,8 @@ def find_command(arg: str, ctx, where=None, send: bool = False) -> str:
             return _send(Path(saved["files"][int(picked.group(1)) - 1]), ctx)
         except (OSError, ValueError, KeyError, IndexError, AssertionError):
             return "Danh sách đó đã cũ, hãy tìm lại bằng /find."
+    if re.match(r"[\"“]?(?:[A-Za-z]:[\\/]|/\w)", arg) and (path := Path(arg.strip("\"“” "))).is_file():
+        return f"Từ chối gửi {path.name}: tên file giống file bí mật." if is_secret_path(path.relative_to(path.anchor)) else _send(path, ctx)
     wanted = parse(arg)
     if not wanted["words"] and not wanted["newest"] and not wanted["kinds"]:
         return "Dùng: `/find <tên file> [trong downloads | desktop | documents]`, ví dụ `/find hợp đồng pdf`."

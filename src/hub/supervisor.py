@@ -92,9 +92,11 @@ _BROWSE_WORDS = ("chụp màn hình", "chụp trang", "screenshot", "console", "
 # Work to do on a page (not reading it): with a link, or "trên trang / trên web …"
 _WEB_WORK = re.compile(r"\b(?:điền|nhập)\b[^.?!]{0,40}\b(?:form|biểu mẫu|đơn|khảo sát|thông tin)\b|\bđăng ký\b|\bđặt (?:lịch|bàn|chỗ|vé|phòng)\b"
                        r"|\b(?:nộp|gửi) (?:form|đơn|biểu mẫu)\b")
+_EXPORT = re.compile(r"\b(?:xuất|lưu|tạo|gửi|ghi|xuat|luu)\b.{0,30}\b(?:excel|xlsx|csv)\b")
+_FILE_WORD = re.compile(r"\b(?:file|tệp|bảng|tep|bang)\b")
 _DATA_FILE = re.compile(r"[\w\-]\.(?:csv|tsv|xlsx|xlsm)\b", re.IGNORECASE)
 _DATA_WORDS = ("phân tích", "thống kê", "tổng", "trung bình", "đếm", "bao nhiêu", "biểu đồ", "top ", "cao nhất",
-               "thấp nhất", "nhiều nhất", "ít nhất", "theo tháng", "theo năm", "theo ngày", "theo quý", "tổng quan",
+               "thấp nhất", "nhiều nhất", "ít nhất", "chạy nhất", "lớn nhất", "nhỏ nhất", "theo tháng", "theo năm", "theo ngày", "theo quý", "tổng quan",
                "dữ liệu", "số liệu", "analy", "average", "total", "chart", "plot", "summar")
 # The whole message is one folder path (the most frequent real message: "D:\code\my-project"): context agent
 _PATH_ONLY = re.compile(r"""^["'`]?((?:[a-z]:[\\/]|[\\/]|~[\\/])[^"'`\n]*?)["'`]?\s*$""", re.IGNORECASE)
@@ -226,6 +228,14 @@ def _off_the_table(text: str, talk: str) -> bool:
     return bool(said) and not any(w in columns or fold(w) in columns for w in said)
 
 
+def _names_a_table(text: str) -> bool:
+    """A question about numbers that names a table in Documents, Downloads or Desktop without its ending."""
+    if _DATA_FILE.search(text) or not _FILE_WORD.search(text) or not _has(text, _DATA_WORDS) or _has(text, _CODE_VERBS) or _CODE_FILE.search(text):
+        return False
+    from .agents.data.agent import tables_named
+    return bool(tables_named(text)[0])
+
+
 def _is_data_question(text: str, last_agent: str | None, talk: str = "") -> bool:
     if _has(text, _CODE_VERBS) or _CODE_FILE.search(text):
         return False                    # "sửa hàm đọc data.csv trong loader.py" is code work
@@ -313,6 +323,10 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
     if "browse" in names and (_LOCAL_URL.search(text) and not _CODE_FILE.search(text) and not _has(text, _CODE_VERBS)
                               or _URL.search(text) and _has(text, _BROWSE_WORDS)):
         return "browse"                 # "kiểm tra localhost:5173", "chụp màn hình https://…" (0 requests)
+    if "data" in names and last_agent == "data" and _EXPORT.search(text):
+        return "data"                   # "xuất ra excel cho tôi": the table just worked out
+    if "data" in names and _names_a_table(text):
+        return "data"                   # "trong documents có file ban hang, tính tổng doanh thu theo khu vực"
     if "data" in names and _is_data_question(text, last_agent, talk):
         return "data"                   # "phân tích sales.xlsx", or "tổng doanh thu theo tháng" right after /data
     chat = "chat" in names

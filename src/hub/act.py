@@ -48,6 +48,8 @@ ACTIONS: dict[str, tuple[str, str]] = {
     "kill": ("<tên ứng dụng>: tắt hẳn một ứng dụng bị treo (người dùng xác nhận)", ""),
     "file": ("gộp 2 file pdf trong downloads | tách trang 1-3 của <file> | đổi <ảnh> sang jpg|png|webp|pdf | giảm dung lượng ảnh <ảnh> | nén thư mục <tên> | giải nén <file> | "
              "cắt video <file> từ 1:00 đến 2:30 | tách nhạc từ video <file> | file nào nặng nhất trong <ổ D | thư mục>: dùng đúng các mẫu câu này; <file> vừa gửi thì viết \"này\"", ""),
+    "folder": ("trong downloads có gì | tạo thư mục <tên> ngoài desktop | đổi tên file <tên cũ> thành <tên mới> | chuyển file <tên> vào <documents | thư mục X> | copy file <tên> sang <nơi> | "
+               "xoá file <tên> trong <nơi> | xoá hết file zip trong downloads | đọc file <tên>: dùng đúng các mẫu câu này; nói tên file thật, không nói \"nó\". Xoá là bỏ vào thùng rác và người dùng bấm đồng ý", ""),
     "open": ("<tên trang hoặc link người dùng đưa>: mở trang trong trình duyệt và đưa lên trước", ""),
     "app": ("<tên ứng dụng> | thư mục downloads: mở ứng dụng (hoặc thư mục quen thuộc) trên máy và đưa lên trước", ""),
     "show": ("<tên ứng dụng>: đưa cửa sổ đang mở của ứng dụng lên trước", READ),
@@ -93,7 +95,7 @@ _POWER = re.compile(r"\b(?:tat|shut ?down|turn off) (?:cai )?(?:may|pc|laptop|co
 _SEE = re.compile(r"\b(?:man hinh|screen|nhin|thay gi|xem giup)\b")
 _ALOUD = re.compile(r"\b(?:doc|noi|giong|tieng|nghe|phat am|say|speak|voice|loa|ke)\b")
 # Their replies hold private things: the user reads them, the model only learns whether it worked
-PRIVATE = {"find", "brief", "screen", "clip", "record", "file"}
+PRIVATE = {"find", "brief", "screen", "clip", "record", "file", "folder"}
 # "Tôi đã mở YouTube cho bạn": a claim of an act, in an answer that ran nothing
 # (not "đã mở rộng hàm", "đã phát hiện lỗi")
 _CLAIM = re.compile(
@@ -204,6 +206,7 @@ _TOPICS = {
     "win": re.compile(r"\b(?:cua so|man hinh|desktop|thu nho|phong|to|nho|sang|qua|ben|trai|phai|chia|an|hien|canh)\b"),
     "clip": re.compile(r"\b(?:clipboard|copy|chep|dan|paste|bo nho tam)\b"),
     "record": re.compile(r"\b(?:quay|ghi)\b"),
+    "folder": re.compile(r"\b(?:file|tep|thu muc|folder|desktop|downloads?|documents?|anh|hinh|video|tai lieu|pdf|word|excel|zip|no)\b|\.\w{2,4}\b"),
     "file": re.compile(r"\b(?:file|tep|anh|hinh|pdf|video|thu muc|folder|nen|zip|nhac|mp3|o [c-h]|dung luong|nang|jpg|png)\b")}
 
 

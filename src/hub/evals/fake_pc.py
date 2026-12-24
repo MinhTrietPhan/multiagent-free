@@ -280,7 +280,7 @@ class FakePC:
         ``home``: the folder with Desktop, Downloads…"""
         import webbrowser
 
-        from .. import desktop, find_files, machine, opener, pc, playing, speakers, status, windows
+        from .. import desktop, find_files, folders, machine, opener, pc, playing, speakers, status, windows
         from ..agents.code import graph as code_graph
         from ..agents.code import newproject
         from ..agents.pc import driver as pc_driver
@@ -327,6 +327,7 @@ class FakePC:
                      "processes": lambda run=None: sorted({w.program for w in self.shown} | {"explorer", "svchost"}),
                      "fixed_drives": lambda: [("C:", 120.0, 480.0)]},
             find_files: {"roots": lambda: {n: [home / n] for n in ("Desktop", "Downloads", "Documents") if (home / n).is_dir()}},
+            folders: {"to_bin": lambda path: self._bin(home, Path(path))},
             newproject: {"desktop_dir": lambda: home / "Desktop"}, code_graph: {"desktop_dir": lambda: home / "Desktop"},
             pc_driver: {"Worker": no_program}, web_driver.Driver: {"_start": no_browser},
         }.items():
