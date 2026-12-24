@@ -13,7 +13,7 @@ COMMAND = "command"          # the Code Agent asks to run commands (pip install,
 TOOL = "tool"                # the Chat agent asks to call an MCP tool (y / a = always / n)
 FOLDER = "folder"            # a request names a folder not yet allowed: y / n (remembered)
 PLAN = "plan"                # the Code Agent shows a plan: y / n, or typed changes (free text)
-WEB = "web"                  # the Web or PC Agent wants to do something serious: y / n, or typed changes
+WEB = "web"                  # the Web, PC or Task Agent wants to do something serious: y / n, or typed changes
 WEB_HAND = "web_hand"        # the Web Agent needs the user to do a step (sign in, CAPTCHA, pay): mở / xong / dừng
 WEB_ASK = "web_ask"          # the Web Agent needs an information: free text
 MAX_OPTIONS = 8
@@ -32,11 +32,11 @@ def classify(question: str) -> str:
         return FOLDER
     if text.startswith("📋 KẾ HOẠCH"):
         return PLAN
-    if text.startswith(("🌐 Web Agent xin phép", "🖥 PC Agent xin phép")):
+    if text.startswith(("🌐 Web Agent xin phép", "🖥 PC Agent xin phép", "🛠 Task Agent xin phép")):
         return WEB
     if text.startswith(("🌐 Web Agent cần bạn làm bước này", "🖥 PC Agent cần bạn làm bước này")):
         return WEB_HAND
-    if text.startswith(("🌐 Web Agent hỏi bạn", "🖥 PC Agent hỏi bạn")):
+    if text.startswith(("🌐 Web Agent hỏi bạn", "🖥 PC Agent hỏi bạn", "🛠 Task Agent hỏi bạn")):
         return WEB_ASK
     if "y = áp dụng" in text:
         return APPROVAL

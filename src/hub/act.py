@@ -38,12 +38,22 @@ ACTIONS: dict[str, tuple[str, str]] = {
                 "/youtube tìm <từ khoá>: đưa 5 video cho người dùng chọn. /youtube (trống): hiện YouTube lên trước", READ),
     "media": ("pause | play | next | prev | mute | up | down | vol <0-100> (đặt âm lượng máy đúng bao nhiêu %) | tua | lui | dau | full | thoat | show | close | status: điều khiển video đang "
               "phát; full = toàn màn hình, show = đưa YouTube lên trước, status = đang phát gì", READ),
+    "loa": ("<tên loa>: chuyển âm thanh của máy sang loa (hoặc tai nghe) khác. /loa (trống): xem máy có những loa nào, đang dùng loa nào", READ),
+    "set": ("độ sáng <0-100> | giảm độ sáng | tăng độ sáng (màn hình chói, tối đi chút) | mic tắt|bật | giao diện tối|sáng | bluetooth bật|tắt | không ngủ 2h | tiếng <ứng dụng> <0-100> | tắt tiếng <ứng dụng> | cài đặt wifi|âm thanh|màn hình… | thùng rác: "
+            "chỉnh máy tính (tiếng của riêng một ứng dụng thì dùng lệnh này, không dùng /media)", READ),
+    "info": ("mạng | tốc độ mạng | cpu: mạng đang dùng và IP, đo tốc độ mạng, chương trình nào đang tốn CPU", READ),
+    "win": ("desktop | to <ứng dụng> | nhỏ <ứng dụng> | trái <ứng dụng> | phải <ứng dụng> | kia <ứng dụng> | đôi <ứng dụng>, <ứng dụng>: xếp cửa sổ (desktop: thu nhỏ hết; kia: sang màn hình kia)", READ),
+    "clip": ("[chữ]: chép chữ vào clipboard của máy; trống: đọc clipboard gửi cho người dùng", ""),
+    "record": ("<số giây>: quay video màn hình gửi cho người dùng", ""),
+    "kill": ("<tên ứng dụng>: tắt hẳn một ứng dụng bị treo (người dùng xác nhận)", ""),
+    "file": ("gộp 2 file pdf trong downloads | tách trang 1-3 của <file> | đổi <ảnh> sang jpg|png|webp|pdf | giảm dung lượng ảnh <ảnh> | nén thư mục <tên> | giải nén <file> | "
+             "cắt video <file> từ 1:00 đến 2:30 | tách nhạc từ video <file> | file nào nặng nhất trong <ổ D | thư mục>: dùng đúng các mẫu câu này; <file> vừa gửi thì viết \"này\"", ""),
     "open": ("<tên trang hoặc link người dùng đưa>: mở trang trong trình duyệt và đưa lên trước", ""),
     "app": ("<tên ứng dụng> | thư mục downloads: mở ứng dụng (hoặc thư mục quen thuộc) trên máy và đưa lên trước", ""),
     "show": ("<tên ứng dụng>: đưa cửa sổ đang mở của ứng dụng lên trước", READ),
     "close": ("<tên ứng dụng> | hiện tại: đóng cửa sổ (như bấm X); hiện tại = cửa sổ đang ở trên màn hình. Đóng YouTube: /media close", READ),
     "status": ("[tên ứng dụng]: tình trạng máy (CPU, RAM, pin, ổ đĩa), cửa sổ đang mở; có tên thì kiểm tra ứng dụng đó có đang chạy không", READ),
-    "may": ("ngủ | khoá | tắt | huỷ: cho máy tính ngủ, khoá máy, tắt máy ngay (huỷ: huỷ lệnh tắt máy)", ""),
+    "may": ("ngủ | ngủ đông | khoá | tắt | khởi động lại | huỷ: cho máy tính ngủ, khoá máy, tắt hoặc khởi động lại máy ngay (huỷ: huỷ lệnh tắt máy)", ""),
     "screen": (": chụp màn hình gửi cho người dùng", ""),
     "look": ("<câu hỏi>: nhìn vào màn hình rồi trả lời (chỉ khi người dùng muốn bạn xem màn hình; 1 request)", ""),
     "remind": ("<khi nào> <việc>: đặt nhắc việc, vd /remind 17h chiều nay gọi cho mẹ. /remind (trống): xem danh sách", READ),
@@ -66,7 +76,8 @@ LÀM VIỆC TRÊN MÁY: bạn điều khiển được máy tính của người
 ```
 - Nhiều việc thì mỗi dòng một lệnh, theo thứ tự (tối đa {most}). Kết quả thật của lệnh được gửi thẳng cho người dùng.
 - Cần tự đọc kết quả trước khi trả lời hoặc trước khi làm bước sau (vd máy đang chạy gì, video nào dài nhất) thì dùng khối ```look thay cho ```do.
-- Không có lệnh phù hợp thì nói thẳng là bạn chưa làm được việc đó và nêu cách gần nhất.
+- Không có lệnh phù hợp nhưng là việc với file hay với máy tính này thì chuyển cho agent task (nếu có trong danh sách chuyển việc), đừng nói là chưa làm được.
+  Chỉ khi không agent nào làm được mới nói thẳng là chưa làm được và nêu cách gần nhất.
 - TUYỆT ĐỐI không nói "đã mở", "đang phát", "đã gửi lệnh"… khi lượt này bạn chưa chạy lệnh nào. Người dùng báo "chưa thấy", "không được"
   nghĩa là việc trước chưa đạt: dựa vào nhật ký bên dưới để làm lại hoặc làm cách khác, đừng bảo họ tự làm.
 - Câu hỏi cần bạn tính, so sánh, khuyên ("được bao nhiêu", "có nên mang áo khoác không"): trả lời bằng chữ. Số liệu đã có trong nhật ký thì dùng luôn;
@@ -82,7 +93,7 @@ _POWER = re.compile(r"\b(?:tat|shut ?down|turn off) (?:cai )?(?:may|pc|laptop|co
 _SEE = re.compile(r"\b(?:man hinh|screen|nhin|thay gi|xem giup)\b")
 _ALOUD = re.compile(r"\b(?:doc|noi|giong|tieng|nghe|phat am|say|speak|voice|loa|ke)\b")
 # Their replies hold private things: the user reads them, the model only learns whether it worked
-PRIVATE = {"find", "brief", "screen"}
+PRIVATE = {"find", "brief", "screen", "clip", "record", "file"}
 # "Tôi đã mở YouTube cho bạn": a claim of an act, in an answer that ran nothing
 # (not "đã mở rộng hàm", "đã phát hiện lỗi")
 _CLAIM = re.compile(
@@ -188,6 +199,14 @@ def _home_of_a_named_site(link: str, wanted: str) -> bool:
     return bool(found) and any("".join(words[i:i + n]) == found.group(1).casefold() for n in (1, 2, 3) for i in range(len(words)))
 
 
+_TOPICS = {
+    "set": re.compile(r"\b(?:sang|toi|do sang|mic|micro|bluetooth|ngu|thuc|tieng|am|on|nghe|giao dien|che do|cai dat|setting|thung rac|rac|man hinh|choi|mat)\b"),
+    "win": re.compile(r"\b(?:cua so|man hinh|desktop|thu nho|phong|to|nho|sang|qua|ben|trai|phai|chia|an|hien|canh)\b"),
+    "clip": re.compile(r"\b(?:clipboard|copy|chep|dan|paste|bo nho tam)\b"),
+    "record": re.compile(r"\b(?:quay|ghi)\b"),
+    "file": re.compile(r"\b(?:file|tep|anh|hinh|pdf|video|thu muc|folder|nen|zip|nhac|mp3|o [c-h]|dung luong|nang|jpg|png)\b")}
+
+
 def problem(command: str, said: str, look: bool = False, asked: str | None = None) -> tuple[str, bool]:
     """(why this command is not run, whether a yes from the user is enough); ('', False) = run it.
     ``said``: all the user wrote (a link must be in it); ``asked``: their last messages (what they want now)."""
@@ -207,6 +226,8 @@ def problem(command: str, said: str, look: bool = False, asked: str | None = Non
         return "cần bạn bấm xác nhận", True                  # "tìm ngách faceless" is a question, not "play something"
     if name == "media" and folded != "status" and not _PLAYING.search(wanted):
         return "người dùng không nói gì tới video đang phát", False
+    if name == "loa" and arg and not re.search(r"\b(?:loa|tai nghe|am thanh|tieng|dau ra|speaker|headphone|headset)\b", wanted):
+        return "người dùng không nói gì tới loa", False
     if (name == "close" or name == "media" and folded == "close") and not re.search(r"\b(?:dong|tat|thoat|close)\b", wanted):
         return "cần bạn bấm xác nhận", True
     if name == "close" and is_current(arg) and not _THIS_WINDOW.search(wanted.splitlines()[-1] if wanted.strip() else ""):
@@ -217,10 +238,13 @@ def problem(command: str, said: str, look: bool = False, asked: str | None = Non
         return "người dùng không nhờ đọc thành tiếng: hãy trả lời bằng chữ", False
     if name in {"timer", "remind"} and arg in {"huytatmay"}:
         return "", False
-    if name == "may" and re.match(r"(?:ngu|sleep|tat|shutdown)", folded):
+    if name in _TOPICS and arg and not _TOPICS[name].search(wanted):
+        return "cần bạn bấm xác nhận", True                  # nothing the user wrote is about this
+    if name == "may" and re.match(r"(?:ngu|sleep|tat|shutdown|khoi dong|restart|reboot|hibernate)", folded):
         from .reminders import action_of                     # "cho máy ngủ đi" is an order, "tôi đi ngủ đây" is not
         last = (said if asked is None else asked).strip().splitlines()[-1:]
-        if not last or action_of(last[0]) != ("sleep" if re.match(r"ngu|sleep", folded) else "shutdown"):
+        from .pc import _POWER_WORDS
+        if not last or action_of(last[0]) != _POWER_WORDS.get(folded.strip(" .!"), "shutdown"):
             return "cần bạn bấm xác nhận", True
     if name == "timer" and _POWER.search(folded):
         return "cần bạn bấm xác nhận", True

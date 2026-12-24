@@ -306,6 +306,10 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
         from .agents.pc.apps import split
         if split(original) and not (in_project and _has(text, _CODE_NOUNS)):
             return "pc"                 # "vào PMT Studio tạo video …": a program on this computer, when there is one
+    if "task" in names and not _URL.search(text):
+        from .agents.task.words import wants_task
+        if wants_task(original, in_project):
+            return "task"               # "sắp xếp thư mục downloads", "đổi tên các ảnh …": files of this computer, not of a project
     if "browse" in names and (_LOCAL_URL.search(text) and not _CODE_FILE.search(text) and not _has(text, _CODE_VERBS)
                               or _URL.search(text) and _has(text, _BROWSE_WORDS)):
         return "browse"                 # "kiểm tra localhost:5173", "chụp màn hình https://…" (0 requests)

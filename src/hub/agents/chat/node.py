@@ -52,7 +52,12 @@ CAPABILITIES = """\
 - Tạo PROJECT_CONTEXT.md cho dự án: `/context`.
 - Phát YouTube trong Chrome của người dùng (một tab, video sau dùng lại tab đó), tự lên trước và toàn màn hình: nói "mở youtube …", "tìm video …" (hiện 5 video để chọn),
   "toàn màn hình", "video tiếp theo", "đưa youtube lên màn hình", "đóng youtube" (không tốn request).
+- Loa của máy: `/loa` xem và chuyển, hoặc nói "chuyển loa sang main"; âm lượng: "âm lượng 40%".
 - Biết máy đang thế nào: `/status` (CPU, RAM, pin, cửa sổ đang mở, ứng dụng nào đang chạy); nhìn màn hình rồi trả lời: `/look màn hình báo lỗi gì` (1 request).
+- Chỉnh máy tính bằng lời, 0 request: độ sáng, micro, tiếng từng ứng dụng, giao diện tối/sáng, Bluetooth, giữ máy thức (`/set`); mạng, tốc độ mạng, cái gì tốn CPU (`/info`);
+  xếp cửa sổ, chia đôi, sang màn hình kia (`/win`); clipboard (`/clip`); nhấn phím, gõ chữ từ Telegram (`/key`); quay màn hình (`/record`); tắt hẳn ứng dụng treo (`/kill`).
+- File: `/file` gộp, tách PDF, đổi và giảm dung lượng ảnh, nén, giải nén, cắt video, tách nhạc, tìm file nặng. Gửi file kèm câu "giảm dung lượng ảnh này" là làm luôn.
+- Việc khác trên máy chưa có lệnh: `/task <việc>` (sắp xếp thư mục, đổi tên hàng loạt, tìm file trùng, sửa Word/Excel, đổi sang PDF…): viết script, người dùng duyệt rồi mới chạy.
 - Cửa sổ trên máy: "đưa zalo lên màn hình", "đóng chrome", "tắt cái đang mở trên màn hình" (`/show`, `/close`), mở ứng dụng `/app`.
 - Làm việc trên web (điền form, bấm nút, chọn mục): `/web <việc>` — hỏi trước khi gửi; không nhập mật khẩu, không thanh toán, không vượt CAPTCHA.
 - Việc hằng ngày, gõ lệnh hoặc nói tự nhiên, đa số không tốn request: `/remind 30 phút nữa …`, `/timer` (tắt video, khoá, tắt máy),

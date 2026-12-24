@@ -14,7 +14,7 @@ import sys
 GRACE_SECONDS = 60               # a shutdown always leaves this long to cancel it
 
 ACTION_NAMES = {"pause": "tạm dừng video", "mute": "tắt tiếng", "lock": "khoá máy", "sleep": "cho máy ngủ",
-                "shutdown": "tắt máy"}
+                "shutdown": "tắt máy", "restart": "khởi động lại máy", "hibernate": "cho máy ngủ đông"}
 
 
 def enabled() -> bool:
@@ -122,6 +122,18 @@ def shutdown(run=subprocess.run, grace: int = GRACE_SECONDS) -> str:
     return f"Không tắt được máy: {error}" if error else f"⏻ Máy sẽ tắt sau {grace} giây. Bấm Huỷ nếu đổi ý."
 
 
+def restart(run=subprocess.run, grace: int = GRACE_SECONDS) -> str:
+    """Restart after the same grace period; the same command cancels it."""
+    error = _first(["shutdown", "/r", "/t", str(grace)] if os.name == "nt" else ["shutdown", "-r", "+1"], run=run)
+    return f"Không khởi động lại được máy: {error}" if error else \
+        f"🔄 Máy sẽ khởi động lại sau {grace} giây. Bấm Huỷ nếu đổi ý. Bot chạy lại khi Agent Hub được mở lại."
+
+
+def hibernate(run=subprocess.run) -> str:
+    error = _first(["shutdown", "/h"] if os.name == "nt" else ["systemctl", "hibernate"], run=run)
+    return f"Không cho máy ngủ đông được: {error} (Windows có thể đang tắt ngủ đông; dùng «cho máy ngủ» thay thế)" if error else "😴 Máy đang ngủ đông."
+
+
 def cancel_shutdown(run=subprocess.run) -> str:
     error = _first(["shutdown", "/a"] if os.name == "nt" else ["shutdown", "-c"], run=run)
     return "Không có lệnh tắt máy nào đang chờ." if error else "✅ Đã huỷ tắt máy."
@@ -133,7 +145,7 @@ def mute(press=None) -> str:
 
 
 _POWER_WORDS = {"ngu": "sleep", "sleep": "sleep", "khoa": "lock", "lock": "lock", "tat": "shutdown", "tat may": "shutdown",
-                "shutdown": "shutdown"}
+                "shutdown": "shutdown", "khoi dong lai": "restart", "restart": "restart", "reboot": "restart", "ngu dong": "hibernate", "hibernate": "hibernate"}
 
 
 def power_command(arg: str, ctx=None):
@@ -144,16 +156,20 @@ def power_command(arg: str, ctx=None):
         return cancel_shutdown()
     action = _POWER_WORDS.get(word)
     if action is None:
-        return "Dùng: /may ngủ | khoá | tắt | huỷ (huỷ lệnh tắt máy). Hẹn giờ: /timer 23h tắt máy"
+        return "Dùng: /may ngủ | ngủ đông | khoá | tắt | khởi động lại | huỷ (huỷ lệnh tắt máy). Hẹn giờ: /timer 23h tắt máy"
     done = do(action)
-    if action == "shutdown":
-        from .quick import Reply
-        return Reply(done, buttons=[[("Huỷ tắt máy", "/remind huytatmay")]])
-    return done
+    return with_cancel(action, done)
+
+
+def with_cancel(action: str, done: str) -> str:
+    """A shutdown or a restart waits a minute: with a button to stop it."""
+    from .quick import Reply
+    label = {"shutdown": "Huỷ tắt máy", "restart": "Huỷ khởi động lại"}.get(action)
+    return Reply(done, buttons=[[(label, "/remind huytatmay")]]) if label else done
 
 
 def do(action: str) -> str:
     """Run one action of ACTION_NAMES."""
     if not enabled():
         return "Điều khiển máy đang tắt (HUB_PC=0 trong .env)."
-    return {"pause": pause_media, "mute": mute, "lock": lock, "sleep": sleep, "shutdown": shutdown}[action]()
+    return {"pause": pause_media, "mute": mute, "lock": lock, "sleep": sleep, "shutdown": shutdown, "restart": restart, "hibernate": hibernate}[action]()

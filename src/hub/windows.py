@@ -206,7 +206,9 @@ def write(handle: int, text: str) -> bool:
 
     class Input(ctypes.Structure):
         _fields_ = [("type", wintypes.DWORD), ("key", Key), ("_pad", ctypes.c_byte * 8)]           # as long as the mouse variant
-    events = [Input(1, Key(0, ord(c), 0x0004 | up, 0, 0)) for c in text for up in (0, 2)]             # KEYEVENTF_UNICODE, then key up
+    raw = text.encode("utf-16-le")                                          # an emoji is two of these
+    units = [int.from_bytes(raw[n:n + 2], "little") for n in range(0, len(raw), 2)]
+    events = [Input(1, Key(0, unit, 0x0004 | up, 0, 0)) for unit in units for up in (0, 2)]             # KEYEVENTF_UNICODE, then key up
     sent = user32.SendInput(len(events), (Input * len(events))(*events), ctypes.sizeof(Input))
     time.sleep(0.1)
     return sent == len(events)

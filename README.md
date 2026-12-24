@@ -569,7 +569,7 @@ hub pin set        # hoặc gõ /pin set trong cửa sổ Agent Hub; 4-12 chữ 
 ```
 
 - **Hỏi mã:** agent `/code`, `/run`, `/git`, `/web`, `/pc` (kể cả khi bạn nói tự nhiên, và khi trả lời `y` cho một patch đang chờ),
-  `/screen`, `/look`, `/find`, `/save`, `/docs`, `/backup`, `/auto`, `/skill`, `/plugin`, `/undo`, `/allow`, `/schedule`,
+  `/screen`, `/look`, `/find`, `/file`, `/clip`, `/key`, `/record`, `/task`, `/save`, `/docs`, `/backup`, `/auto`, `/skill`, `/plugin`, `/undo`, `/allow`, `/schedule`,
   gửi góp ý lên GitHub. **Không hỏi:** trò chuyện, research, YouTube, nhắc việc, thời tiết… và mọi thứ gõ ngay trên máy tính.
 - Nhập bằng bàn phím nút trong Telegram, nên mã không nằm trong lịch sử chat. Đúng mã thì yêu cầu vừa rồi tự chạy tiếp, và
   dùng được 8 giờ (`HUB_PIN_HOURS`). Lỡ gõ `/pin 4821` vào chat thì bot xoá tin nhắn đó.
@@ -1312,6 +1312,15 @@ Các lệnh dưới đây chạy bằng code nên đa số **không tốn reques
 | `/remind` · "30 phút nữa nhắc tôi cho bé uống sữa" | Nhắc một lần hoặc lặp lại; tin nhắc có nút Xong / nhắc lại sau | 0 |
 | `/timer` · "45 phút nữa tắt video" | Hẹn giờ tắt video, tắt tiếng, khoá máy, cho máy ngủ, tắt máy (chừa 60 giây để huỷ) | 0 |
 | "mở youtube hoạt hình" · "mở chrome bật youtube" · "tìm video …" rồi "chọn 2" | Phát YouTube trong Chrome của bạn, lên trước và toàn màn hình; chọn video khác vẫn dùng tab đó | 0 |
+| `/loa` · "chuyển loa sang main" · "đang dùng loa nào" | Xem các loa của máy, chuyển sang loa khác (bấm nút để quay lại loa cũ) | 0 |
+| `/set` · "độ sáng 40%" · "tắt mic" · "giảm tiếng chrome" · "chuyển sang chế độ tối" · "bật bluetooth" · "đừng cho máy ngủ" | Chỉnh máy tính: độ sáng (cả màn hình rời hỗ trợ DDC/CI), micro, tiếng của riêng một ứng dụng, giao diện, Bluetooth, giữ máy thức, mở trang cài đặt, dọn thùng rác (hỏi lại) | 0 |
+| `/info` · "đang nối wifi nào" · "kiểm tra tốc độ mạng" · "cái gì đang ăn cpu" | Mạng và IP, tốc độ tải (đo tới Cloudflare), chương trình tốn CPU, RAM nhất | 0 |
+| `/win` · "thu nhỏ hết cửa sổ" · "chia đôi màn hình chrome và word" · "đưa chrome sang màn hình kia" | Xếp cửa sổ | 0 |
+| `/clip` · "copy vào máy: …" · "clipboard đang có gì" | Đọc và ghi clipboard của máy; không gửi cho model | 0 |
+| `/key` · "nhấn phím enter" · "gõ vào máy: …" | Nhấn phím, gõ chữ vào cửa sổ đang ở trước. Chỉ từ Telegram; không gõ vào cửa sổ dòng lệnh | 0 |
+| `/record` · "quay màn hình 10 giây" | Quay video màn hình rồi gửi về | 0 |
+| `/kill` · "tắt hẳn word đang bị treo" | Tắt hẳn một ứng dụng, hỏi lại trước | 0 |
+| `/file` · "gộp 2 file pdf trong downloads" · "tách trang 1-3 của hợp đồng.pdf" · "đổi ảnh bìa sang jpg" · "nén thư mục báo cáo" · "cắt video buổi học từ 1:00 đến 2:30" · "file nào nặng nhất trong ổ D" | Việc với file. Luôn tạo file mới, không ghi đè, không xoá. Gửi ảnh hay file kèm câu nhờ thì làm luôn trên file đó | 0 |
 | `/media` · "toàn màn hình" · "video tiếp theo" · "tua tới 2 phút" · "đóng youtube" | Điều khiển video đang phát | 0 |
 | `/app` · `/show` · `/close` · "đóng chrome" · "tắt cái đang mở trên màn hình" | Mở ứng dụng, đưa cửa sổ lên trước, đóng cửa sổ (như bấm nút X, không ép tắt) | 0 |
 | `/status` · "máy còn bao nhiêu pin" · "zalo có đang chạy không" | CPU, RAM, pin, ổ đĩa, cửa sổ đang mở, một ứng dụng có đang chạy không | 0 |
@@ -1376,6 +1385,26 @@ Nhắc việc, hẹn giờ, `/alerts` và sao lưu hằng tuần chỉ báo về
 - Các quy tắc trên là code ([policy.py](src/hub/agents/web/policy.py)), chữ trên trang web không thay đổi được.
 - `/web lưu <tên>` giữ lại việc vừa xong; `/web chạy <tên>` làm lại mà **không tốn request** khi trang chưa đổi, vẫn hỏi trước khi gửi. Đổi thông tin: `/web chạy <tên> | tên bé là Bình`.
 - Trình duyệt dùng hồ sơ riêng ở `<data dir>/web-profile`, không đụng tới Chrome của bạn. Xoá bằng `/web xoá đăng nhập`.
+
+## Việc khác trên máy (`/task`)
+
+Việc với file và máy tính mà chưa có lệnh riêng thì hub viết một script, cho bạn xem, bạn đồng ý mới chạy:
+
+```
+/task sắp xếp thư mục Downloads theo loại file
+/task đổi tên ảnh trong Pictures thành du-lich-01, du-lich-02
+/task tìm ảnh bị trùng trong Pictures rồi bỏ bớt
+/task làm file Excel theo dõi chi tiêu, để ngoài desktop
+/task lại                      chạy lại việc vừa rồi (0 request)
+```
+
+Nói tự nhiên cũng được: "sắp xếp lại thư mục downloads", "đổi file word điểm lớp sang pdf".
+
+- **Trước khi chạy** bạn thấy: các bước bằng lời, script sẽ làm gì với máy (do code đọc script mà ra, không phải lời của model), và script đầy đủ. Trả lời `y`, `n`, `xem` (phần còn lại) hoặc gõ điều cần sửa.
+- **Script lỗi** thì hub sửa rồi hỏi lại, tối đa 3 lần. Mỗi lần viết là 1 request.
+- **Bị chặn từ đầu:** xoá hẳn (chỉ được bỏ vào thùng rác), dùng mạng, cài phần mềm, quyền quản trị, cài đặt bảo mật, đọc mật khẩu và khoá, chạy mã bị giấu, bám vào Word/Excel bạn đang mở. Đây là lưới chặn nhầm lẫn, không phải hộp cát: script chạy bằng quyền của bạn, nên vẫn cần đọc trước khi đồng ý.
+- **Model thấy** yêu cầu của bạn, tên các file trong thư mục bạn nhắc tới, cấu trúc của file bạn nêu tên (tên cột, dạng dòng với chữ và số đã che), và khi script lỗi thì cả những gì nó in ra.
+- Mỗi script chạy tối đa `HUB_TASK_SECONDS` giây (600). Tắt cùng `/pc` bằng `HUB_PC=0`.
 
 ## PC Agent
 

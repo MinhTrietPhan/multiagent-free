@@ -131,7 +131,7 @@ def test_list_send_and_sentence(data):
 def test_every_data_file_is_kept_or_left_out_on_purpose():
     """A new store must be added to KEEP, or here when losing it does not matter."""
     left_out = {"activity.json", "alerts_state.json", "programs.json", "auto_pending.json", "backup_state.json", "cache.sqlite3", "checkpoints.sqlite3",
-                "chrome_tab.json", "docs_index.sqlite3", "docs_last.json", "egress.jsonl", "find_last.json",
+                "chrome_tab.json", "docs_index.sqlite3", "docs_last.json", "egress.jsonl", "find_last.json", "file_pending.json",
                 "guard.json",         # the PIN: a copy could be sent to the chat, and an old one would bring back an old PIN
                 "mcp-tools.json", "mcp.json", "mcp-logins.json",            # tokens
                 "pc_last.json", "pc_watches.json", "player_last.json", "reminders_recent.json", "research_last.json", "saved_last.json", "schedule_inbox.json", "usage.sqlite3",

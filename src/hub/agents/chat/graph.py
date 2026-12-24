@@ -69,7 +69,10 @@ HANDOFF_AGENTS = {
            "không đăng nhập hộ, không mua hàng; request = việc cần làm kèm link và mọi thông tin người dùng đã đưa",
     "pc": "dùng một ứng dụng đang có trên máy tính của người dùng (PMT Studio, Word, Excel…): xem trong đó có gì, bấm nút, nhập chữ, chọn, "
           "làm nhiều bước; không dùng cho trang web, chỉ mở ứng dụng hay điều khiển video",
+    "task": "làm mọi việc khác trên máy tính của người dùng mà không lệnh nào ở trên làm được: sắp xếp, đổi tên, chuyển, tìm file trùng, tạo thư mục, xử lý Word/Excel/"
+            "PDF/ảnh/video, thông tin máy… (viết script, người dùng duyệt rồi mới chạy; không có mạng). Thêm \"task\" là việc cần làm viết lại đầy đủ",
 }
+_WITH_TASK = {"research", "task"}             # these get the request written out in full, not only the last message
 _YES = {"y", "yes", "có", "co", "ok", "đồng ý", "dong y", "cho phép", "cho phep", "1"}
 _ALWAYS = {"a", "always", "luôn", "luon", "luôn cho phép", "luon cho phep", "2"}
 
@@ -99,7 +102,7 @@ của dự án, tra web…), đừng trả lời và đừng gợi ý gõ lệnh
 ```handoff
 {{"agent": "<tên agent>"}}
 ```
-Hệ thống sẽ chuyển nguyên tin nhắn cho agent đó. Riêng research: thêm "task" là câu hỏi viết lại đầy đủ, tự hiểu được
+Hệ thống sẽ chuyển nguyên tin nhắn cho agent đó. Riêng research và task: thêm "task" là câu hỏi viết lại đầy đủ, tự hiểu được
 không cần hội thoại (vd {{"agent": "research", "task": "giá iPhone 17 Pro Max chính hãng tại Việt Nam"}}). Agent có thể nhận việc:
 {agents}
 Tự trả lời (KHÔNG chuyển) khi: trò chuyện, kiến thức/lập trình chung, code mẫu trong câu trả lời, hỏi về Agent Hub,
@@ -235,10 +238,10 @@ def parse_handoff_block(reply: str, targets: list[str]) -> tuple[str, str]:
         named = _NAMED_HANDOFF.match(reply or "")
         if named and named.group(1) in targets and "```" not in named.group(2) and len(named.group(2)) <= 600:
             said = re.search(r"\"?task\"?\s*:\s*\"?([^\"\n}]+)", named.group(2))
-            return named.group(1), " ".join((said.group(1) if said else named.group(2)).split()) if named.group(1) == "research" else ""
+            return named.group(1), " ".join((said.group(1) if said else named.group(2)).split()) if named.group(1) in _WITH_TASK else ""
         told = _ONLY_COMMAND.match(reply or "")          # the whole answer is "/code …" for the user to type: do it instead
         if told and told.group(1) in targets:
-            return told.group(1), " ".join(told.group(2).split())[:500] if told.group(1) == "research" else ""
+            return told.group(1), " ".join(told.group(2).split())[:500] if told.group(1) in _WITH_TASK else ""
         return "", ""
     raw = (match.group(1) or match.group(2) or "").strip()
     task = ""
@@ -385,7 +388,11 @@ def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, chec
             _kind, commands = hands.parse(reply)
             name, _, rest = (commands[0][1:] if len(commands) == 1 else "").partition(" ")
             if name in targets:
-                target, task = name, rest.strip()[:500] if name == "research" else ""
+                target, task = name, rest.strip()[:500] if name in _WITH_TASK else ""
+            elif name == "file" and "task" in targets and rest.strip():
+                from ...filework import read
+                if read(rest) is None:                      # work on files that /file has no words for
+                    target, task = "task", rest.strip()[:500]
         if target:
             from ...model_router import TRACKER
             TRACKER.note_handoff(target)      # this request decided who answers: routing in /usage and the turns log

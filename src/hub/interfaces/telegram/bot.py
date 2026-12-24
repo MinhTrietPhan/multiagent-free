@@ -529,6 +529,17 @@ class TelegramHub:
         """What waits in line (the bot fills it in)."""
         return []
 
+    def work_on_upload(self, user_id: int, chat_id: int, path: Path, caption: str, on_progress=None) -> str | None:
+        """The caption asks for something to be done with the file ("giảm dung lượng ảnh này"), else None."""
+        from ... import filework
+        from ...agents.task.words import on_file
+        caption = " ".join((caption or "").split())
+        if caption and not caption.startswith("/") and (done := filework.for_upload(caption, path, self.quick_context(user_id, chat_id))):
+            return done
+        if re.match(r"/task\s+\S", caption) or caption and not caption.startswith("/") and on_file(caption):
+            return self.run_message(user_id, chat_id, f"/task {caption.removeprefix('/task').strip()}\nFile: {path}", on_progress=on_progress)
+        return None
+
     def run_image(self, user_id: int, chat_id: int, path: Path, caption: str = "", on_progress=None,
                   name: str | None = None) -> str:
         """Photo / image file with an optional caption.
@@ -537,6 +548,8 @@ class TelegramHub:
         request turns the image into text, then that agent runs on the caption + image text.
         """
         caption = (caption or "").strip()
+        if (done := self.work_on_upload(user_id, chat_id, path, caption, on_progress)) is not None:
+            return done
         forced, body = parse_agent_message(caption, self.agent_names)
         if caption.startswith("/") and forced is None:
             return ("Caption của ảnh chỉ nhận câu hỏi thường hoặc /" + ", /".join(sorted(self.agent_names))
@@ -1452,6 +1465,8 @@ class BotHandlers:
         label = f"[tài liệu {name}] {question or 'tóm tắt'}"
 
         def work(progress) -> str:
+            if (done := self.hub.work_on_upload(user.id, chat.id, path, question, progress)) is not None:
+                return done
             return self.hub.run_exclusive(user.id, chat.id, lambda: document_answer(path, question, name),
                                      on_progress=progress, history=(label, "docs"))
 

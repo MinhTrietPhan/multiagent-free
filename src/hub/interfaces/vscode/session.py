@@ -204,6 +204,13 @@ class HubSession:
             body = default_request(forced)
         if forced and not body and not files:
             return emit({"type": "error", "message": f"Thêm nội dung sau /{forced}."})
+        if files and forced in {None, "task"} and body:                       # "giảm dung lượng ảnh này": work on the file, not a question about it
+            from ... import filework
+            from ...agents.task.words import on_file
+            if forced is None and len(files) == 1 and (done := filework.for_upload(body, files[0], self._quick_context(chat_id, root))):
+                return self._local("file", done, emit)
+            if forced or on_file(body):
+                forced, body, files = "task", "\n".join([body, *(f"File: {f}" for f in files)]), []
         if text.startswith("/") and forced is None:
             return emit({"type": "error", "message": f"Không có lệnh `{head}`. Gõ `/` để xem danh sách."})
         if self._approval_mode() == "auto":

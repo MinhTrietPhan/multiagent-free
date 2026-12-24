@@ -232,12 +232,17 @@ _TAIL = re.compile(r"\s*(?:\b(?:giup|gium|dum|ho|nhe|nha|di|voi|a|luon|cho)\b\s*
 _PLAYING = r"(?:video|youtube|yt|nhac|phim|hoat hinh|bai hat|am thanh|clip|tv)"
 _ACTIONS = [
     ("shutdown", re.compile(r"(?:tat|shut ?down|turn off) (?:cai )?(?:may(?: tinh| vi tinh)?|pc|laptop|computer)(?: di)?|shutdown")),
+    ("restart", re.compile(r"(?:khoi dong lai|restart|reboot)(?: cai)? (?:may(?: tinh| vi tinh)?|pc|laptop|computer|windows)|reboot")),
+    ("hibernate", re.compile(r"(?:cho )?(?:may(?: tinh)?|pc|laptop) (?:ngu dong|hibernate)|hibernate")),
     ("lock", re.compile(r"(?:khoa|lock) (?:man hinh|may(?: tinh)?|pc|laptop|computer|screen)(?: lai)?|tat man hinh")),
     ("sleep", re.compile(r"(?:cho )?(?:may(?: tinh)?|pc|laptop)(?: di)? (?:ngu|sleep)|sleep (?:(?:cai )?may(?: tinh)?|pc|laptop|computer)|ngu (?:may|pc|laptop)(?: tinh)?|"
                           r"(?:dua|cho|bat|chuyen)(?: (?:may(?: tinh)?|pc|laptop))?(?: (?:vao|sang|qua))? che do (?:ngu|sleep)|sleep")),
     ("mute", re.compile(r"tat (?:tieng|am(?: luong)?)|mute")),
     ("pause", re.compile(rf"(?:tat|dung|ngung|tam dung|stop|pause)(?: cai)? {_PLAYING}(?: {_PLAYING})?(?: cua be| cho be| dang phat| hien tai| di| lai)*")),
 ]
+
+
+_POWER = {"lock", "sleep", "shutdown", "restart", "hibernate"}
 
 
 def action_of(text: str) -> str | None:
@@ -563,7 +568,7 @@ def _now_and_later(text: str, ctx, now: datetime | None = None) -> str | None:
         if len(left.split()) < 2 or not right or _REMIND.search(left):
             continue
         later, both = parse(right, now), _several(right, now)
-        at_once = later is None and not both and action_of(right) in {"lock", "sleep", "shutdown"}          # "tắt nhạc rồi khoá máy"
+        at_once = later is None and not both and action_of(right) in _POWER          # "tắt nhạc rồi khoá máy"
         if not at_once and not both and (later is None or later[0] == "open") or find_time(left, now):
             continue
         first = quick.natural(left, ctx)
@@ -591,12 +596,11 @@ def natural(text: str, ctx, now: datetime | None = None) -> str | None:
     if both := _several(text, now) if "?" not in (text or "") and len(folded) <= 120 else []:
         done = [create(one, ctx, now) for one in both]
         return Reply("\n".join(done), buttons=[row for one in done for row in getattr(one, "buttons", [])])
-    if re.fullmatch(r"(?:huy|thoi|dung|khong)(?: viec| lenh)? (?:tat may|shutdown)(?: tinh)?(?: nua)?", folded):
+    if re.fullmatch(r"(?:huy|thoi|dung|khong)(?: viec| lenh)? (?:tat may|shutdown|khoi dong lai(?: may)?|restart)(?: tinh)?(?: nua)?", folded):
         return pc.cancel_shutdown()
     action = action_of(_NOW.sub("", folded).strip())
-    if action in {"lock", "sleep", "shutdown"} and not intent.asks_or_tells(text):
-        done = pc.do(action)
-        return Reply(done, buttons=[[("Huỷ tắt máy", "/remind huytatmay")]]) if action == "shutdown" else done
+    if action in _POWER and not intent.asks_or_tells(text):
+        return pc.with_cancel(action, pc.do(action))
     parsed = parse(text, now)
     return create(parsed, ctx, now) if parsed else _gone(text, now or datetime.now())
 
@@ -658,6 +662,6 @@ def due(now: datetime | None = None, where=None, do=None, open_sentence=None) ->
             done = (do or pc.do)(value) if kind == "do" else (open_sentence or natural_reply)(value)
         except Exception as exc:
             done = f"lỗi {type(exc).__name__}: {exc}"
-        buttons = [[("Huỷ tắt máy", "/remind huytatmay")]] if value == "shutdown" else []
+        buttons = getattr(pc.with_cancel(value, ""), "buttons", []) if kind == "do" else []
         out.append((item, Reply(f"⏳ Đến giờ {_label(item.command)}.\n{done or ''}".strip(), buttons=buttons)))
     return out

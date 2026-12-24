@@ -18,7 +18,7 @@ from .questions import APPROVAL, COMMAND
 
 KEPT = {APPROVAL, COMMAND}              # questions that stay while the user talks about something else
 ALLOWED = {"chat", "qa", "research", "search"}
-NAMES = {"code": "Code Agent", "run": "Run Agent", "git": "Git Agent", "research": "Research", "web": "Web Agent", "pc": "PC Agent"}
+NAMES = {"code": "Code Agent", "run": "Run Agent", "git": "Git Agent", "research": "Research", "web": "Web Agent", "pc": "PC Agent", "task": "Task Agent"}
 _during: ContextVar[Turn | None] = ContextVar("hub_beside", default=None)
 
 

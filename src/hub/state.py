@@ -15,4 +15,4 @@ class HubState(TypedDict, total=False):
     active_url: str           # page the Browser Agent opened last
     handoff_targets: list[str]  # agents the chat agent may hand this turn to (set by the supervisor)
     handoff: str                # agent the chat agent handed the turn to ("" = it answered itself)
-    handoff_task: str           # standalone rewrite of the question the chat agent passed along (research)
+    handoff_task: str           # standalone rewrite of the question the chat agent passed along (research, task)

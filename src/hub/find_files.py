@@ -199,6 +199,9 @@ def natural(text: str, ctx) -> str | None:
     folded = " ".join(fold(text or "").split()).strip(" .!")
     if "?" in text or len(folded) > 140 or _CODE.search(folded):
         return None
+    from .agents.task.words import wants_task
+    if wants_task(text):                                              # "tìm ảnh trùng nhau trong pictures rồi bỏ bớt": work, not a search
+        return None
     wanted = parse(text)
     if not (_ASK.match(folded) or _LOOK.match(folded) and (wanted["place"] or re.search(r"\btren may\b|\bmay tinh\b", folded)
                                                                 or not (ctx.extra or {}).get("bound") and _PAPER.search(folded))):

@@ -67,7 +67,7 @@ def test_goes(text, goes):
 
 
 @pytest.mark.parametrize("text", ["kể chuyện cười", "tiếp tục", "chưa được", "vẫn không được", "sai rồi", "cảm ơn", "dịch sang tiếng anh: tôi đói",
-                                  "bật cái gì cho bé xem đi", "đóng tất cả ứng dụng", "khởi động lại máy", "âm lượng là gì",
+                                  "bật cái gì cho bé xem đi", "đóng tất cả ứng dụng", "âm lượng là gì",
                                   "thời tiết là gì", "tắt cái đó đi"])
 def test_left_to_chat(text):
     assert where(text) == "→ chat"

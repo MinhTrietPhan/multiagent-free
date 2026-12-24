@@ -101,7 +101,7 @@ COMMANDS: list[Quick] = [
     Quick("remind", "<khi nào> <việc> | xoá <id>", "Nhắc việc: 30 phút nữa cho bé uống sữa", "reminders:remind_command"),
     Quick("timer", "<khi nào> <tắt video | tắt máy | khoá máy…>", "Hẹn giờ tắt video, tắt máy, khoá máy",
           "reminders:timer_command"),
-    Quick("may", "ngủ | khoá | tắt | huỷ", "Cho máy tính ngủ, khoá, tắt (hẹn giờ: /timer)", "pc:power_command", private=True),
+    Quick("may", "ngủ | khoá | tắt | khởi động lại | huỷ", "Cho máy tính ngủ, khoá, tắt, khởi động lại (hẹn giờ: /timer)", "pc:power_command", private=True),
     Quick("screen", "", "Chụp màn hình máy tính, gửi vào đây", "desktop:screen_command", private=True),
     Quick("look", "<câu hỏi>", "Nhìn màn hình máy tính rồi trả lời (gửi ảnh màn hình lên Gemini)", "desktop:look_command",
           llm=True, private=True),
@@ -111,6 +111,16 @@ COMMANDS: list[Quick] = [
     Quick("show", "<tên ứng dụng>", "Đưa cửa sổ đang mở lên trước", "window_control:show_command"),
     Quick("close", "<tên ứng dụng> | hiện tại", "Đóng cửa sổ đang mở (như bấm nút X)", "window_control:close_command", private=True),
     Quick("media", "pause | next | prev | full | show | close | up | down | status", "Điều khiển video đang phát (full: toàn màn hình, show: hiện lên trước)", "desktop:media_command"),
+    Quick("loa", "[tên loa]", "Xem các loa của máy, chuyển sang loa khác", "speakers:speaker_command", private=True),
+    Quick("set", "độ sáng 50 | mic tắt | giao diện tối | bluetooth bật | không ngủ 2h | tiếng chrome 30…", "Chỉnh máy tính: độ sáng, micro, tiếng từng ứng dụng, giao diện, Bluetooth",
+          "controls:set_command", private=True),
+    Quick("info", "mạng | tốc độ mạng | cpu", "Mạng của máy, tốc độ mạng, chương trình nào đang tốn CPU", "controls:info_command", private=True),
+    Quick("win", "desktop | to/nhỏ/trái/phải/kia <ứng dụng> | đôi <a>, <b>", "Xếp cửa sổ: thu nhỏ hết, phóng to, chia đôi, sang màn hình kia", "controls:win_command", private=True),
+    Quick("clip", "[chữ]", "Đọc clipboard của máy, hoặc chép chữ vào đó", "controls:clip_command", private=True),
+    Quick("key", "enter | ctrl+s | gõ <chữ>", "Nhấn phím hoặc gõ chữ vào cửa sổ đang ở trước (từ Telegram)", "controls:key_command", private=True),
+    Quick("record", "[giây]", "Quay video màn hình, gửi vào đây", "controls:record_command", private=True),
+    Quick("kill", "<tên ứng dụng>", "Tắt hẳn một ứng dụng bị treo", "controls:kill_command", private=True),
+    Quick("file", "<việc>", "Gộp, tách PDF · đổi, giảm dung lượng ảnh · nén, giải nén · cắt video, tách nhạc · tìm file nặng", "filework:file_command", private=True),
     Quick("youtube", "<từ khoá> | tìm <từ khoá>", "Phát video YouTube trên máy tính; «tìm»: hiện 5 video để chọn",
           "opener:youtube_quick"),
     Quick("save", "[desktop | documents | downloads] [tên file] | mở", "Lưu đoạn code vừa viết thành file trên máy",
@@ -146,16 +156,19 @@ NATURAL: list[str] = [
     "memory.about:natural",
     "brief:natural",
     "brief:natural_weather",
+    "controls:natural",
+    "filework:natural",
     "status:natural",
     "desktop:natural_screen",
     "opener:natural_choice",
+    "speakers:natural",
     "understand:natural",
     "window_control:natural",
     "find_files:natural",
     "desktop:natural_app",
     "quick:natural_open",
 ]
-PRIVATE_READERS = {"understand:natural", "memory.about:natural", "projects:natural", "save_file:natural", "window_control:natural", "status:natural", "desktop:natural_screen", "find_files:natural",
+PRIVATE_READERS = {"controls:natural", "filework:natural", "speakers:natural", "understand:natural", "memory.about:natural", "projects:natural", "save_file:natural", "window_control:natural", "status:natural", "desktop:natural_screen", "find_files:natural",
                    "brief:natural", "alerts:natural", "backup:natural"}                                      # not in a Telegram group
 
 
@@ -175,7 +188,7 @@ def find(text: str) -> tuple[Quick, str] | None:
     return (command, head[1].strip() if len(head) > 1 else "") if command else None
 
 
-_SERIOUS = re.compile(r"/(?:may (?!huy)|timer\b|close\b|media (?:lock|close)\b|backup dong-y|auto chay|plugin (?:cai [0-9a-f]|go-luon)|undo yes)")
+_SERIOUS = re.compile(r"/(?:may (?!huy)|timer\b|close\b|kill\b|key\b|set don thung rac|media (?:lock|close)\b|backup dong-y|auto chay|plugin (?:cai [0-9a-f]|go-luon)|undo yes)")
 
 
 def is_serious(command: str) -> bool:

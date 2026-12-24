@@ -50,6 +50,10 @@ def leave_the_computer_alone(event: str, args: tuple) -> None:
     """Audit hook: sees every route to the computer, also a function kept as a default argument, which patching misses."""
     if event in {"webbrowser.open", "os.startfile"}:
         raise RealComputer(f"tried to open {args[0]} for real")
+    if event == "hub.act":
+        raise RealComputer(f"tried to do {args[0]} for real")
+    if event == "hub.speaker":
+        raise RealComputer("tried to change the speaker for real")
     if event == "ctypes.dlsym" and args[1] in CALLS:
         raise RealComputer(f"tried to call {args[1]} for real")
     if event == "subprocess.Popen" and acts_on_the_computer(args[1], args[0]):
@@ -66,12 +70,15 @@ VIDEO = "https://www.youtube.com/watch?v="
 APPS = ["Google Chrome", "Word", "Excel", "Notepad", "Calculator", "Zalo", "Spotify", "Blender", "Visual Studio Code"]
 
 
+SPEAKERS = ["Realtek", "Monitor"]
+
+
 class FakePC:
     """``did``: what was asked of the computer, in order: "play <title>", "next", "volume 30", "close chrome", "sleep"…"""
 
     def __init__(self, playing: str = "", windows: tuple = (("notepad", "ghi chu.txt - Notepad"),), volume: int = 40):
         self.did: list[str] = []
-        self.volume, self.next_handle = volume, 100
+        self.volume, self.next_handle, self.speaker = volume, 100, SPEAKERS[0]
         self.shown: list = []                                   # front first
         self.video, self.url, self.paused, self.full, self.muted, self.clock = "", "", False, False, False, 65.0
         for program, title in reversed(windows):
@@ -190,6 +197,56 @@ class FakePC:
         self.did.append(f"volume {self.volume}")
         return f"🔊 Âm lượng máy: {self.volume}%."
 
+    def _set_speaker(self, speaker_id: str) -> None:
+        self.speaker = speaker_id.removesuffix("-0")
+        self.did.append(f"speaker {self.speaker}")
+
+    def _machine(self) -> dict:
+        """hub.machine: every act is written down, every question has an answer."""
+        self.bright, self.mic_off, self.sounds, self.is_dark, self.blue, self.awake, self.clip, self.binned = 60, False, {"chrome": (100, False)}, False, True, 0, "xin chào", 12
+
+        def note(what: str, change=None):
+            def go(*args, **_kwargs):
+                self.did.append(" ".join([what, *(str(a) for a in args)]))
+                if change:
+                    change(*args)
+            return go
+
+        def flag(name: str, what: str):
+            def go(change=None):
+                if change is not None:
+                    self.did.append(f"{what} {'on' if change else 'off'}")
+                    setattr(self, name, change)
+                return getattr(self, name)
+            return go
+
+        def shine(n: int, by: bool = False) -> None:
+            self.bright = max(0, min(100, self.bright + n if by else n))
+            self.did.append(f"brightness {self.bright}")
+
+        def sounds(program="", percent=None, muted=None):
+            if program and (percent is not None or muted is not None):
+                level, off = self.sounds[program]
+                self.sounds[program] = (level if percent is None else percent, off if muted is None else muted)
+                self.did.append(f"sound {program} {self.sounds[program][0]}{' off' if self.sounds[program][1] else ''}")
+            return dict(self.sounds)
+
+        def record(seconds: int, target: Path) -> None:
+            self.did.append(f"record {seconds}")
+            target.write_bytes(b"video")
+
+        def kill(program: str) -> str:
+            self.did.append(f"kill {program}")
+            self.shown = [w for w in self.shown if w.program != program.casefold()]
+            return ""
+        return {"supported": lambda: True, "brightness": lambda: [self.bright], "set_brightness": shine,
+                "mic_muted": flag("mic_off", "mic mute"), "app_sounds": sounds, "dark": lambda: self.is_dark, "set_dark": note("dark", lambda on: setattr(self, "is_dark", on)),
+                "bluetooth": flag("blue", "bluetooth"), "keep_awake": note("awake"), "awake_until": lambda: 0.0, "open_settings": note("settings"), "read_clip": lambda: self.clip,
+                "write_clip": note("clip", lambda text: setattr(self, "clip", text)), "bin_size": lambda: (self.binned, self.binned * 2**20),
+                "empty_bin": note("empty bin", lambda: setattr(self, "binned", 0)), "show_desktop": note("desktop"), "monitors": lambda: 2, "wallpaper": note("wallpaper"),
+                "place": note("place"), "press": note("press"), "type_text": lambda text: self.did.append(f"type {text}") or True, "busy": lambda: [("chrome", 41.0), ("Code", 6.0)],
+                "kill": kill, "record": record, "network": lambda: [{"name": "Nha", "via": "Wi-Fi", "online": "Internet", "ip": "192.168.1.9"}], "speed": lambda: (12.0, 93.0)}
+
     def _launch(self, app: dict, popen=None) -> str:
         self.did.append(f"app {app['name']}")
         self._open(re.sub(r"\W", "", app["name"].lower()), app["name"])
@@ -218,10 +275,11 @@ class FakePC:
         ``home``: the folder with Desktop, Downloads…"""
         import webbrowser
 
-        from .. import desktop, find_files, opener, pc, playing, status, windows
+        from .. import desktop, find_files, machine, opener, pc, playing, speakers, status, windows
         from ..agents.code import graph as code_graph
         from ..agents.code import newproject
         from ..agents.pc import driver as pc_driver
+        from ..agents.task import graph as task_graph
         from ..agents.web import driver as web_driver
         self.titles: dict[str, str] = {}
 
@@ -236,6 +294,11 @@ class FakePC:
         def no_browser(*_args, **_kwargs):
             raise RuntimeError("máy thử: không mở được trình duyệt thật")
 
+        def script(language: str, code: str):
+            from ..process import Done
+            self.did.append(f"script {language}")
+            return Done(0, "Đã làm xong trên máy thử.", "", 1.0)
+
         real_launch = desktop.launch
         for module, changes in {
             windows: {"supported": lambda: True, "open_windows": lambda: list(self.shown), "locked": lambda: False, "close": self._close,
@@ -244,9 +307,13 @@ class FakePC:
                       "press": lambda *_a: True, "write": lambda *_a: True, "unfold": lambda *_a: False, "picture": lambda *_a: ""},
             playing: {"tv": lambda: self},
             opener: {"_display_problem": lambda: "", "search_youtube": search, "press_media": self._key, "set_volume": self._set_volume},
+            speakers: {"supported": lambda: True, "listing": lambda: [speakers.Speaker(f"{n}-0", n) for n in SPEAKERS],
+                       "current": lambda: f"{self.speaker}-0", "_choose": self._set_speaker},
+            machine: self._machine(), task_graph: {"run_script": script},
             webbrowser: {"open": self._browse},
             pc: {"sleep": self._power("sleep", "😴 Máy sẽ ngủ sau 5 giây."), "lock": self._power("lock", "🔒 Đã khoá máy."),
                  "shutdown": self._power("shutdown", "⏻ Máy sẽ tắt sau 60 giây. Bấm Huỷ nếu đổi ý."), "mute": self._power("mute", "🔇 Đã bật/tắt tiếng."),
+                 "restart": self._power("restart", "🔄 Máy sẽ khởi động lại sau 60 giây."), "hibernate": self._power("hibernate", "😴 Máy đang ngủ đông."),
                  "cancel_shutdown": self._power("cancel shutdown", "✅ Đã huỷ tắt máy."), "pause_media": self._power("pause", "⏸ Đã tạm dừng video/nhạc.")},
             desktop: {"installed_apps": lambda refresh=False: [{"name": n, "id": n} for n in APPS], "launch": self._launch,
                       "take_screenshot": self._screenshot},

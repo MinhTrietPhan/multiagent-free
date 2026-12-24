@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 const stream = $("stream"), log = $("log"), input = $("input"), picker = $("picker");
 const WINDOW = "w" + Math.random().toString(36).slice(2);
 const AGENTS = { code: "Code", chat: "Trò chuyện", research: "Tra cứu", qa: "Đọc code", run: "Chạy lệnh", git: "Git", search: "Tìm trong code", data: "Dữ liệu",
-  browse: "Xem trang", web: "Làm việc trên web", pc: "Ứng dụng", context: "Tổng hợp dự án", hub: "Agent Hub", vision: "Đọc ảnh", docs: "Đọc tài liệu", schedule: "Lịch" };
+  browse: "Xem trang", web: "Làm việc trên web", pc: "Ứng dụng", task: "Việc trên máy", context: "Tổng hợp dự án", hub: "Agent Hub", vision: "Đọc ảnh", docs: "Đọc tài liệu", schedule: "Lịch" };
 
 const state = {
   chat: "",                 // id of the conversation on screen

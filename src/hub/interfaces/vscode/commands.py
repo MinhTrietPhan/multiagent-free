@@ -36,7 +36,7 @@ AGENT_USAGE = {"research": "[deep] <câu hỏi>", "code": "<yêu cầu sửa cod
                "git": "[status | diff | branch <tên> | commit [\"msg\"] | commit push | push | pr | merge [nhánh]]",
                "run": "[test | build | install | <lệnh>]", "data": "<file csv/xlsx/json> [| câu hỏi]",
                "browse": "<url> [mobile] [bấm \"nút\"] [| câu hỏi]", "web": "<việc cần làm trên trang web>",
-               "pc": "<ứng dụng>: <việc cần làm trong đó>"}
+               "pc": "<ứng dụng>: <việc cần làm trong đó>", "task": "<việc cần làm trên máy> | lại"}
 USES_LLM = {"review", "doc", "doctor"}
 
 

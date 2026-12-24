@@ -31,6 +31,7 @@ def _no_installed_apps(monkeypatch):
     monkeypatch.setattr("hub.desktop.installed_apps", lambda **_k: [])
     monkeypatch.setattr("hub.player.available", lambda: False)
     monkeypatch.setattr("hub.windows.supported", lambda: False)
+    monkeypatch.setattr("hub.machine.supported", lambda: False)
 
 
 def pytest_terminal_summary(terminalreporter):
