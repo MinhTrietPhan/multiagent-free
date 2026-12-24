@@ -1282,6 +1282,7 @@ HUB_RESEARCH_DEBUG=false
 
 - **Gemini không thấy dữ liệu.** Với câu cần Gemini, nó chỉ nhận tên cột, kiểu, khoảng giá trị và tối đa 3 giá trị mẫu mỗi cột (`HUB_DATA_SAMPLES`). Nó trả về một truy vấn có cấu trúc (lọc, nhóm, tính, sắp xếp), không phải code. Python kiểm tra tên cột và giá trị rồi tự tính trên toàn bộ file. Đặt `HUB_DATA_LLM=false` để không bao giờ gửi gì.
 - **Nhớ file trong cuộc trò chuyện.** Sau `/data <file>`, chỉ cần hỏi `/data <câu hỏi>`. Câu như "tổng doanh thu theo tháng" gõ ngay sau đó cũng tự vào Data Agent. Gõ "phân tích ban-hang.xlsx" cũng vào Data Agent mà không cần `/data`.
+- **Gọi file bằng tên.** "trong documents có file ban hang, tính tổng doanh thu theo khu vực" tự tìm file trong Documents, Downloads, Desktop. Sau đó "xuất ra excel" lưu kết quả vừa tính thành `.xlsx`.
 - **Số và ngày kiểu Việt Nam** được hiểu: `1.200.000`, `1,5`, `12%`, `₫`, `dd/mm/yyyy` và ô ngày của Excel. Số kiểu Anh (`1,200.50`) cũng đọc được: hub xem cả cột để biết dấu phẩy ngăn hàng nghìn hay phần lẻ, không chắc thì ghi rõ trong câu trả lời. Nhiều sheet: thêm `sheet <tên>`.
 - Gõ tên sheet không cần dấu nháy, không cần dấu (`sheet quy 2`); sheet không có thì hub liệt kê các sheet, không tự đọc sheet khác. Cột có ngày kiểu Mỹ (`01/13/2024`) thì cả cột được đọc tháng trước ngày sau, và câu trả lời ghi rõ.
 - **Telegram:** gửi file `.xlsx` hoặc `.csv`, caption là câu hỏi (bỏ trống để xem tổng quan).
@@ -1322,11 +1323,16 @@ Các lệnh dưới đây chạy bằng code nên đa số **không tốn reques
 | `/kill` · "tắt hẳn word đang bị treo" | Tắt hẳn một ứng dụng, hỏi lại trước | 0 |
 | `/file` · "gộp 2 file pdf trong downloads" · "tách trang 1-3 của hợp đồng.pdf" · "đổi ảnh bìa sang jpg" · "nén thư mục báo cáo" · "cắt video buổi học từ 1:00 đến 2:30" · "file nào nặng nhất trong ổ D" | Việc với file. Luôn tạo file mới, không ghi đè, không xoá. Gửi ảnh hay file kèm câu nhờ thì làm luôn trên file đó | 0 |
 | `/media` · "toàn màn hình" · "video tiếp theo" · "tua tới 2 phút" · "đóng youtube" | Điều khiển video đang phát | 0 |
+| "tua tới phút 2" · "lặp lại bài này" · "tốc độ 1.5" · "bật phụ đề" · "hết bài này mở bài …" | Video YouTube: tới đúng chỗ, lặp lại, tốc độ, phụ đề, xếp bài kế tiếp | 0 |
 | `/app` · `/show` · `/close` · "đóng chrome" · "tắt cái đang mở trên màn hình" | Mở ứng dụng, đưa cửa sổ lên trước, đóng cửa sổ (như bấm nút X, không ép tắt) | 0 |
 | `/status` · "máy còn bao nhiêu pin" · "zalo có đang chạy không" | CPU, RAM, pin, ổ đĩa, cửa sổ đang mở, một ứng dụng có đang chạy không | 0 |
 | `/screen` | Chụp màn hình gửi về | 0 |
 | `/look` · "màn hình đang báo lỗi gì" | Nhìn màn hình rồi trả lời. Ảnh màn hình được gửi lên Gemini; tắt bằng `HUB_IMAGES=false` | 1 |
 | `/find` · "gửi tôi file hợp đồng trong Downloads" | Tìm file theo tên rồi gửi (tối đa 49 MB; không bao giờ gửi `.env`, khoá, kho mật khẩu) | 0 |
+| `/folder` · "tạo thư mục ảnh tết ngoài desktop" · "đổi tên nó thành …" · "xoá file đó" | Xem, tạo, đổi tên, chuyển, chép, bỏ vào thùng rác (hỏi trước), đọc file chữ; "nó" là file vừa nói tới | 0 |
+| `/fact` · "250 đô là nhiêu" · "hôm nay âm lịch ngày mấy" · "còn mấy ngày nữa tới tết" | Tỷ giá Vietcombank, giá coin, âm lịch, đếm ngày, số request đã dùng hôm nay | 0 |
+| `/canh` · "render xong thì báo tôi" · "tải xong thì tắt máy" · "bitcoin dưới 60k thì báo tôi" | Canh ứng dụng, file đang tải, video, giá; xong thì báo hoặc tắt máy, một lần | 0 |
+| `/lich` · "mỗi sáng 7h gửi tôi tin công nghệ với thời tiết" · "có lịch gì đang chạy không" | Đặt lịch bằng câu thường; xem và bỏ mọi thứ tự chạy | 0 để đặt |
 | `/docs hợp đồng \| câu hỏi` · "trong thư mục Hợp đồng, cái nào hết hạn năm nay?" | Hỏi trên mọi file PDF, Word, văn bản trong một thư mục (cả thư mục con) | 1 (xem danh sách file: 0) |
 | `/brief` · "bản tin sáng" · `/weather` | Thời tiết, việc hôm nay, tin tức. Hằng ngày: `/schedule mỗi sáng 7h /brief` | 0 (`ai`: 1) |
 | `/say` · `/voice on\|auto\|off` | Đọc thành tiếng; trả lời bằng tin nhắn thoại trong Telegram | 0 |

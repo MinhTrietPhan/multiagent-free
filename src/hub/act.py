@@ -61,6 +61,9 @@ ACTIONS: dict[str, tuple[str, str]] = {
     "look": ("<câu hỏi>: nhìn vào màn hình rồi trả lời (chỉ khi người dùng muốn bạn xem màn hình; 1 request)", ""),
     "remind": ("<khi nào> <việc>: đặt nhắc việc, vd /remind 17h chiều nay gọi cho mẹ. /remind (trống): xem danh sách", READ),
     "timer": ("<khi nào> <tắt video | tắt tiếng | khoá máy | tắt máy | mở …>: hẹn giờ cho máy", READ),
+    "canh": ("<việc> xong thì báo tôi | tải xong thì tắt máy | bitcoin dưới 60k thì báo tôi | hết video này thì tắt máy: chờ một ứng dụng đang mở, file đang tải, video, giá coin/ngoại tệ rồi báo hoặc tắt máy. "
+             "/canh (trống): đang canh gì. /canh bo het: thôi canh", READ),
+    "lich": ("(trống): mọi lịch tự chạy, lời nhắc và việc đang canh | mỗi sáng 7h gửi tôi tin công nghệ (đặt lịch gửi tin, thời tiết, tỷ giá… mỗi ngày hoặc mỗi tuần) | bo <tên lịch>", READ),
     "fact": ("250 usd bằng bao nhiêu tiền việt | 15% của 2 triệu 350 là bao nhiêu | tỷ giá usd | giá bitcoin | âm lịch hôm nay | còn bao nhiêu ngày nữa tới tết | hôm nay dùng bao nhiêu request: số đúng lúc này, dùng đúng các mẫu câu này", READ),
     "weather": ("[nơi]: thời tiết 3 ngày", READ),
     "save": ("[desktop | documents | downloads] [tên file]: lưu đoạn code cuối cùng trong cuộc trò chuyện thành file trên máy "
@@ -94,6 +97,7 @@ _LINE = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?`?/?([a-z]+)((?:[ \t]+[^`\n]*)?)
 _LINK = re.compile(r"(?:https?://|www\.)\S+|\b(?:[\w-]+\.)+(?:com|net|org|vn|io|dev|app|info|xyz|co|me|tv|ru|cn|top|site|online|shop)\b\S*", re.IGNORECASE)
 _DELETE = re.compile(r"^(?:xoa|xóa|xoá|huy|huỷ|hủy|bo|bỏ|del|delete|rm)\b", re.IGNORECASE)
 _POWER = re.compile(r"\b(?:tat|shut ?down|turn off) (?:cai )?(?:may|pc|laptop|computer)|\bshutdown\b|\b(?:ngu|sleep)\b")
+_AFTER = re.compile(r"\b(?:sau khi|khi nao|chung nao|bao gio|den khi|toi khi|cho toi khi|ngay khi|khi) .*\b(?:xong|het|hoan tat|ket thuc|done)\b|\b(?:xong|het|hoan tat|ket thuc)\b.* (?:thi|roi|hay|moi) .*\b(?:tat|khoa|ngu|sleep|shutdown|khoi dong)\b")
 _SEE = re.compile(r"\b(?:man hinh|screen|nhin|thay gi|xem giup)\b")
 _ALOUD = re.compile(r"\b(?:doc|noi|giong|tieng|nghe|phat am|say|speak|voice|loa|ke)\b")
 # Their replies hold private things: the user reads them, the model only learns whether it worked
@@ -245,6 +249,9 @@ def problem(command: str, said: str, look: bool = False, asked: str | None = Non
         return "", False
     if name in _TOPICS and arg and not _TOPICS[name].search(wanted):
         return "cần bạn bấm xác nhận", True                  # nothing the user wrote is about this
+    if (name == "may" and re.match(r"(?:ngu|sleep|tat|shutdown|khoi dong|restart|reboot|hibernate|khoa|lock)", folded) or name == "timer" and _POWER.search(folded) and not re.search(r"\d", folded)) \
+            and _AFTER.search(fold(said if asked is None else asked)):
+        return "người dùng muốn việc này SAU KHI một việc khác xong, không phải bây giờ: dùng /canh <việc> thì tắt máy, hoặc nói thật là chưa canh được việc đó", False
     if name == "may" and re.match(r"(?:ngu|sleep|tat|shutdown|khoi dong|restart|reboot|hibernate)", folded):
         from .reminders import action_of                     # "cho máy ngủ đi" is an order, "tôi đi ngủ đây" is not
         last = (said if asked is None else asked).strip().splitlines()[-1:]

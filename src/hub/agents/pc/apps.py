@@ -68,6 +68,7 @@ def reach(name: str) -> dict:
 
 _IN = re.compile(r"(?:(?:hay|giup toi|giup minh|ban|lam on) )*(?:mo|vao|dung|su dung|trong|tren|o|qua)(?: (?:giup|cho)(?: (?:toi|minh))?)? (?:app |ung dung |phan mem )?"
                  r"(?P<app>[^,:]{3,40}?)(?:\s*[,:]\s*(?:roi |va )?| (?:roi|va|de|sau do|xong) )(?P<task>.{4,})")
+_MESSAGE = re.compile(r"^(?:(?:hay|giup toi|giup minh|ban|lam on|nho) )*(?:gui|nhan|soan|viet)\b(?=.*\b(?:cho|toi)\b)(?: \w+){0,8}? (?P<app>zalo|messenger|viber|skype|teams|whatsapp)\b")
 _ASKING = re.compile(r"\?|\b(?:lam sao|lam the nao|the nao|cach (?:nao|de|lam)|tai sao|vi sao|la gi|huong dan)\b")
 
 
@@ -77,6 +78,8 @@ def split(text: str) -> tuple[str, str] | None:
     folded = fold(plain)
     if len(folded) != len(plain) or _ASKING.search(folded):
         return None
+    if (found := _MESSAGE.search(folded)) and known(plain[slice(*found.span("app"))]):
+        return plain[slice(*found.span("app"))], plain                         # "gửi tin nhắn zalo cho mẹ …": the program asks before it sends
     if found := _IN.fullmatch(folded):
         name = plain[slice(*found.span("app"))].strip()
         if known(name):
