@@ -110,13 +110,17 @@ def media_command(arg: str, ctx) -> str:
             "up": "volume_up", "down": "volume_down", "full": "full", "thoat": "exit_full", "show": "show", "close": "close",
             "tua": "forward", "lui": "back", "dau": "restart", "status": "status"}
     name = (arg or "").strip().casefold()
+    if " " in name or name in {"lap", "sub"}:
+        from . import playing, tv_words
+        if done := playing.safe(tv_words.command, " ".join((arg or "").split()), ctx):
+            return done
     if level := re.fullmatch(r"(?:vol|volume|am luong|âm lượng)\s*(\d{1,3})\s*%?", name):
         from .opener import set_volume
         return set_volume(int(level.group(1)))
     if name == "lock":
         return pc.do("lock")
     if name not in keys:
-        return "Dùng: /media next | prev | pause | play | mute | up | down | vol 50 | tua | lui | dau | full | thoat | show | close | status"
+        return "Dùng: /media next | prev | pause | play | mute | up | down | vol 50 | tua | lui | dau | full | thoat | show | close | status | den 2:10 | toc do 1.5 | phu de [tat] | lap | thoi lap | sau <bài>"
     return media(keys[name], 3 if name in {"up", "down"} else 1, key=chat_key(ctx))
 
 

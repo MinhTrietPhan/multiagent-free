@@ -273,6 +273,10 @@ ACTIONS = {
     "forward": f"{_VIDEO}.currentTime += 30", "back": f"{_VIDEO}.currentTime -= 15", "restart": f"{_VIDEO}.currentTime = 0",
 }
 
+_SUBS = "(b => { if (b && (b.getAttribute('aria-pressed') === 'true') !== __ON__) b.click() })(document.querySelector('.ytp-subtitles-button'))"
+EXACT = {"at": f"{_VIDEO}.currentTime = __N__", "speed": f"{_VIDEO}.playbackRate = __N__ / 100",          # seconds; percent
+         "subs_on": _SUBS.replace("__ON__", "true"), "subs_off": _SUBS.replace("__ON__", "false")}
+
 
 # YouTube's own "up next", else the first suggestion beside the video
 _NEXT_JS = """(() => {
@@ -292,6 +296,11 @@ def control(action: str, seconds: int = 0) -> State | None:
     before = _wait(lambda: (found := state()) and found.video and found, 3)
     if before is None:
         return None
+    if action in EXACT:
+        with Link(_page()) as link:
+            link.js(EXACT[action].replace("__N__", str(int(seconds))))
+        time.sleep(0.3)
+        return state()
     if action == "next":
         def suggested():
             with Link(_page()) as link:

@@ -180,3 +180,24 @@ def test_the_named_profile_is_used(monkeypatch, tmp_path):
         monkeypatch.setenv("HUB_CHROME_PROFILE", name)
         chrome._launch(A, popen=lambda argv, **_k: started.append(argv[1:]))
     assert started == [["--profile-directory=Profile 17", A]] * 2 + [[A]] * 2
+
+
+def test_speed_and_subtitles_are_youtubes_own_keys(screen, monkeypatch):
+    from hub import tv_words
+    playing.open_video(A)
+    screen.keys[:] = []
+    assert "1.5x" in tv_words.do("speed", 150)
+    assert screen.keys == ["shift+,"] * 7 + ["shift+."] * 5
+    screen.keys[:] = []
+    assert "phụ đề" in tv_words.do("subs_on") and screen.keys == ["c"]
+    asked = []
+    monkeypatch.setattr(chrome, "_media", lambda action="", seconds=0: asked.append((action, seconds)) or screen.media(action, seconds))
+    tv_words.do("at", 120)
+    assert ("at", 120) in asked
+
+
+def test_no_key_goes_to_another_window(screen):
+    from hub import tv_words
+    playing.open_video(A)
+    screen.locked, screen.front, screen.keys[:] = True, 0, []
+    assert "❌" in playing.safe(tv_words.do, "speed", 150) and not screen.keys

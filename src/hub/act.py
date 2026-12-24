@@ -37,7 +37,8 @@ ACTIONS: dict[str, tuple[str, str]] = {
     "youtube": ("<từ khoá>: tìm và phát video phù hợp nhất trong Chrome của người dùng, tự lên trước và toàn màn hình. "
                 "/youtube tìm <từ khoá>: đưa 5 video cho người dùng chọn. /youtube (trống): hiện YouTube lên trước", READ),
     "media": ("pause | play | next | prev | mute | up | down | vol <0-100> (đặt âm lượng máy đúng bao nhiêu %) | tua | lui | dau | full | thoat | show | close | status: điều khiển video đang "
-              "phát; full = toàn màn hình, show = đưa YouTube lên trước, status = đang phát gì", READ),
+              "phát; full = toàn màn hình, show = đưa YouTube lên trước, status = đang phát gì. "
+              "/media den 2:10 (tua tới đúng chỗ) | toc do 1.5 | phu de [tat] | lap (lặp lại bài này) | thoi lap | sau <tên bài> (hết bài này mới mở)", READ),
     "loa": ("<tên loa>: chuyển âm thanh của máy sang loa (hoặc tai nghe) khác. /loa (trống): xem máy có những loa nào, đang dùng loa nào", READ),
     "set": ("độ sáng <0-100> | giảm độ sáng | tăng độ sáng (màn hình chói, tối đi chút) | mic tắt|bật | giao diện tối|sáng | bluetooth bật|tắt | không ngủ 2h | tiếng <ứng dụng> <0-100> | tắt tiếng <ứng dụng> | cài đặt wifi|âm thanh|màn hình… | thùng rác: "
             "chỉnh máy tính (tiếng của riêng một ứng dụng thì dùng lệnh này, không dùng /media)", READ),

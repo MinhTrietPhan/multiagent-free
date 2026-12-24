@@ -150,6 +150,7 @@ COMMANDS: list[Quick] = [
 ]
 
 NATURAL: list[str] = [
+    "tv_words:natural",
     "whole:natural",
     "projects:natural",
     "save_file:natural",

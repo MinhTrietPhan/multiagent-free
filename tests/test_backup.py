@@ -134,7 +134,7 @@ def test_every_data_file_is_kept_or_left_out_on_purpose():
                 "chrome_tab.json", "docs_index.sqlite3", "docs_last.json", "egress.jsonl", "find_last.json", "file_pending.json", "file_last.json", "folder_pending.json", "reminders_removed.json",
                 "guard.json",         # the PIN: a copy could be sent to the chat, and an old one would bring back an old PIN
                 "mcp-tools.json", "mcp.json", "mcp-logins.json",            # tokens
-                "pc_last.json", "pc_watches.json", "player_last.json", "prices.json", "reminders_recent.json", "research_last.json", "saved_last.json", "schedule_inbox.json", "usage.sqlite3",
+                "pc_last.json", "pc_watches.json", "player_last.json", "prices.json", "reminders_recent.json", "research_last.json", "saved_last.json", "schedule_inbox.json", "usage.sqlite3", "watches.json",
                     "web.json",           # the address of the chat window that is open now
                     "web_last.json",
                 "youtube_lists.json"}

@@ -124,12 +124,14 @@ switch ('__ACTION__') {
   'forward' { $done = Set-At ($now.time + $seconds) }
   'back'    { $done = Set-At ($now.time - $seconds) }
   'restart' { $done = Set-At 0 }
+  'at'      { $done = Set-At $seconds }
 }
 if ('__ACTION__' -ne '') { Start-Sleep -Milliseconds 700; $now = Get-Now }
 $now.done = $done; $now.title = (Wait-Op ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])).Title
 $now | ConvertTo-Json -Compress
 """
-_ACTIONS = {"", "pause", "play", "toggle", "next", "forward", "back", "restart"}
+_ACTIONS = {"", "pause", "play", "toggle", "next", "forward", "back", "restart", "at"}
+_KEYS = {"speed", "subs_on", "subs_off"}                       # only YouTube's own keys do these
 
 
 def _media(action: str = "", seconds: int = 0) -> dict:
@@ -240,7 +242,7 @@ def fullscreen(on: bool = True) -> bool:
 
 def control(action: str, seconds: int = 0) -> State | None:
     """Do it to the video on the screen, then look again. None: no video there, or only the keyboard can do it (volume)."""
-    before = state() if action in _ACTIONS | {"prev"} else None
+    before = state() if action in _ACTIONS | _KEYS | {"prev"} else None
     if before is None or not before.video:
         return None
     if action == "prev":
@@ -251,6 +253,18 @@ def control(action: str, seconds: int = 0) -> State | None:
         now = _saved()
         _save(now["window"], now["url"], now["title"], saved["past"][:-1])
         return done
+    if action in _KEYS:
+        shown = window()
+        if not show():
+            raise PlayerError("chưa đưa được Chrome lên trước để bấm phím")
+        if action == "speed":                               # down to 0.25 first: nobody can read the speed from outside
+            keys = [("shift", ",")] * 7 + [("shift", ".")] * (seconds // 25 - 1)
+        else:
+            keys = [("c",)]
+        for key in keys:
+            if not windows.press(shown.handle, *key):
+                raise PlayerError("Chrome không còn ở trên cùng nên tôi dừng bấm phím")
+        return state()
     _media(action, seconds or (30 if action == "forward" else 15))
     if action == "next":
         def changed():

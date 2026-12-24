@@ -63,6 +63,11 @@ def _programs(now) -> list[Event]:
     return [Event("🖥 Ứng dụng", text) for text in due(now)]
 
 
+def _watches(now) -> list[Event]:
+    from .until import due
+    return [Event("👀 Canh giúp", text) for text in due(now)]
+
+
 def _connections(_now) -> list[Event]:
     """Servers this process runs that were switched off or deleted in another window (or in the bot) end here."""
     if client := sys.modules.get("hub.tools.mcp_client"):
@@ -71,7 +76,7 @@ def _connections(_now) -> list[Event]:
 
 
 SOURCES = [_reminders, _connections]
-SLOW = [_alerts, _backup, _programs]
+SLOW = [_watches, _alerts, _backup, _programs]
 _ready: list[Event] = []
 _slow_thread: threading.Thread | None = None
 
