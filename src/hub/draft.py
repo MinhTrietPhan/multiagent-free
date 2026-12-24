@@ -22,7 +22,7 @@ from . import cancel, progress
 EVERY = 0.09                       # seconds between two drafts of one answer
 _clean: ContextVar[Callable[[str], str] | None] = ContextVar("hub_draft", default=None)
 
-_FOR_THE_HUB = re.compile(r'```[ \t]*(?:do|look|mcp|handoff)\b|```(?:json)?\s*\{\s*"(?:agent|need_file|search)"')
+_FOR_THE_HUB = re.compile(r'```[ \t]*(?:do|look|mcp|hand[-_ ]?off)\b|```(?:json)?\s*\{\s*"(?:agent|need_file|search)"')
 _OPENING = re.compile(r"(?:^|\n)[ \t]*`{1,3}[ \t]*\w*$")          # a fence whose first line is not complete yet
 _HIDDEN = re.compile(r'"(?:agent|need_file|search|task)"\s*:|^\s*(?:task|agent)\s*:', re.MULTILINE)
 

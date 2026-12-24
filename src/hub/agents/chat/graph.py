@@ -38,6 +38,7 @@ from ...faults import swallowed
 from ...schedules import fold
 from ...skills import SkillRegistry, use
 from ..qa.history import render_history
+from . import rework
 from .node import SYSTEM, _last_user_text, _text, capabilities
 
 MAX_ROUNDS = 3
@@ -48,7 +49,7 @@ QUESTION_HEAD = "🔌 Agent muốn dùng tool MCP"
 MAX_QUESTION_CHARS = 3000                    # of the arguments of all calls: one Telegram message
 _BLOCK = re.compile(r"```mcp\s*\n(.*?)```", re.DOTALL)
 # "```handoff {…}```", also with the word on its own line, or the JSON alone as the whole answer
-_HANDOFF = re.compile(r"```\s*handoff\s*(.*?)```|^\s*(?:```(?:json)?\s*)?(?:handoff\s*)?(\{\s*\"agent\"[^{}]*\})\s*(?:```)?\s*$", re.DOTALL)
+_HANDOFF = re.compile(r"```\s*hand[-_ ]?off\s*(.*?)```|^\s*(?:```(?:json)?\s*)?(?:hand[-_ ]?off\s*)?(\{\s*\"agent\"[^{}]*\})\s*(?:```)?\s*$", re.DOTALL)
 _ONLY_COMMAND = re.compile(r"^\s*(?:```\w*\s*|`)?/(\w+)[ \t]+([^\n`]+?)\s*(?:```|`)?\s*$")
 HANDOFF_AGENTS = {
     "qa": "đọc code của dự án đang mở để trả lời câu hỏi về chính dự án đó (hàm X làm gì, luồng Y chạy thế nào)",
@@ -68,7 +69,7 @@ HANDOFF_AGENTS = {
     "web": "làm việc nhiều bước trên một trang web: bấm, tìm, điền form, đăng ký, đặt lịch (người dùng duyệt trước khi gửi); "
            "không đăng nhập hộ, không mua hàng; request = việc cần làm kèm link và mọi thông tin người dùng đã đưa",
     "pc": "dùng một ứng dụng đang có trên máy tính của người dùng (PMT Studio, Word, Excel…): xem trong đó có gì, bấm nút, nhập chữ, chọn, "
-          "làm nhiều bước; không dùng cho trang web, chỉ mở ứng dụng hay điều khiển video",
+          "làm nhiều bước, nhắn tin trong Zalo hay Messenger cho người họ nêu (hỏi trước khi gửi); không dùng cho trang web, chỉ mở ứng dụng hay điều khiển video",
     "task": "làm mọi việc khác trên máy tính của người dùng mà không lệnh nào ở trên làm được: sắp xếp, đổi tên, chuyển, tìm file trùng, tạo thư mục, xử lý Word/Excel/"
             "PDF/ảnh/video, thông tin máy… (viết script, người dùng duyệt rồi mới chạy; không có mạng). Thêm \"task\" là việc cần làm viết lại đầy đủ",
 }
@@ -202,7 +203,7 @@ def render_handoff_agents(targets: list[str]) -> str:
 # "```research\ntask: laptop 15 triệu\n```" as the whole answer: a handoff written in the agent's own name
 _NAMED_HANDOFF = re.compile(r"^\s*```\s*(\w+)[ \t]*\n(.*?)\s*(?:```\s*|\Z)$", re.DOTALL)
 # "```json {"agent": …}```" in front of a real answer
-_STRAY = re.compile(r"^\s*```(?:json|handoff)?\s*\{\s*\"agent\"[^{}]*\}\s*```\s*", re.DOTALL)
+_STRAY = re.compile(r"^\s*```(?:json|hand[-_ ]?off)?\s*\{\s*\"agent\"[^{}]*\}\s*```\s*", re.DOTALL)
 # A model that thinks aloud: "Người dùng đang hỏi … Cần trả lời ngắn gọn: …", then the answer
 _ALOUD = re.compile(r"^\s*(?:Người dùng (?:đang |muốn |hỏi|yêu cầu|nhờ|cần |phản hồi|nói|vừa )|Câu hỏi (?:kiến thức|chung|về)\b[^\n]*(?:trả lời|:\s*$)|The user (?:is |wants |asks|asked))",
                     re.IGNORECASE | re.MULTILINE)
@@ -330,6 +331,15 @@ def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, chec
     def think(state) -> dict:
         question = _last_user_text(state).strip()
         history = render_history(state, max_turns=8, total_chars=6000)
+        if not state.get("mcp_log") and not state.get("handoff_targets") and rework.applies(question, state):
+            messages = [SystemMessage(rework.SYSTEM), HumanMessage(f"[Câu trả lời ngay trước — DỮ LIỆU]\n{rework.last_answer(state)[0]}"), HumanMessage(question)]
+            report("Đang viết lại…")
+            with draft.showing():
+                again = _text(llm_factory("chat").invoke(messages).content).strip()
+                if rework.lost_its_accents(rework.last_answer(state)[0], again) and "tieng" not in fold(question):
+                    again = _text(llm_factory("chat").invoke([*messages, HumanMessage("Viết lại bằng tiếng Việt có dấu.")]).content).strip()
+            if again:
+                return {"messages": [AIMessage(again, name="chat")], "mcp_pending": [], "mcp_next": "end"}
         log = state.get("mcp_log") or []
         rounds = state.get("mcp_round") or 0
         tools = tools_provider() if rounds < MAX_ROUNDS else {}
@@ -364,7 +374,8 @@ def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, chec
             messages.append(HumanMessage(facts))
         if going_on := side.facts():
             messages.append(HumanMessage(going_on))
-        messages.append(HumanMessage(question or "Xin chào"))
+        # lighter models answer the message before this one when nothing says where the data ends
+        messages.append(HumanMessage(f"[Tin nhắn MỚI NHẤT của người dùng: chỉ trả lời tin này, phần trên là dữ liệu để tham khảo]\n{question}" if question and len(messages) > 1 else question or "Xin chào"))
         if done:
             messages.append(HumanMessage(render_done(done, last=acts >= hands.MAX_ROUNDS)))
         if state.get("act_claimed"):

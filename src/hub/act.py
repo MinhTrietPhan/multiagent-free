@@ -60,6 +60,7 @@ ACTIONS: dict[str, tuple[str, str]] = {
     "look": ("<câu hỏi>: nhìn vào màn hình rồi trả lời (chỉ khi người dùng muốn bạn xem màn hình; 1 request)", ""),
     "remind": ("<khi nào> <việc>: đặt nhắc việc, vd /remind 17h chiều nay gọi cho mẹ. /remind (trống): xem danh sách", READ),
     "timer": ("<khi nào> <tắt video | tắt tiếng | khoá máy | tắt máy | mở …>: hẹn giờ cho máy", READ),
+    "fact": ("250 usd bằng bao nhiêu tiền việt | 15% của 2 triệu 350 là bao nhiêu | tỷ giá usd | giá bitcoin | âm lịch hôm nay | còn bao nhiêu ngày nữa tới tết | hôm nay dùng bao nhiêu request: số đúng lúc này, dùng đúng các mẫu câu này", READ),
     "weather": ("[nơi]: thời tiết 3 ngày", READ),
     "save": ("[desktop | documents | downloads] [tên file]: lưu đoạn code cuối cùng trong cuộc trò chuyện thành file trên máy "
              "(không có nơi: thư mục dự án đang làm, hoặc Desktop). /save mở: mở file vừa lưu", ""),

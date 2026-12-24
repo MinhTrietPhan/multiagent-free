@@ -27,3 +27,15 @@ def test_sentences(monkeypatch, text, name):
 def test_looking_at_the_screen_only_when_asked():
     assert desktop.as_command("màn hình đang báo lỗi gì") == "/look màn hình đang báo lỗi gì"
     assert desktop.as_command("chụp màn hình") is None and desktop.as_command("làm màn hình đăng nhập") is None
+
+
+def test_help_right_after_a_frozen_computer(monkeypatch):
+    from hub import quick, status
+    monkeypatch.setattr(status, "heaviest", lambda: [("chrome", 3.2), ("Code", 1.4)])
+    monkeypatch.setattr(status, "numbers", lambda: {"cpu": 12, "ram": 48, "ram_total": 16.0})
+    monkeypatch.setattr(status, "fixed_drives", lambda: [])
+    ctx = quick.Context("telegram", 1, 1)
+    assert status.natural("cứu", ctx) is None                       # nothing was said about the computer
+    assert quick.natural("Máy tôi bị đơ rồi", ctx)
+    reply = quick.natural("Cứu", ctx)
+    assert "khởi động lại" in reply and reply.buttons[0][0][1] == "/kill chrome"

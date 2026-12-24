@@ -417,6 +417,7 @@ def _history_block(state) -> str:
 
 
 def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
+    from .agents.chat import rework
     from .projects import bound_root
     from .registry import DEFAULT_AGENT
     names = [a.name for a in agents]
@@ -450,6 +451,8 @@ def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
             return "prefix", {"next": "research", "delegated": []}
         if len(agents) == 1:
             return "single", {"next": names[0], "delegated": []}
+        if "chat" in names and rework.applies(said, state):
+            return "keyword", {"next": "chat", "delegated": [], "handoff_targets": []}
         if keyword_routing_enabled():
             chosen = keyword_route(said, names, _last_agent(state), in_project=bound_root() is not None, talk=_columns(state))
             if chosen:

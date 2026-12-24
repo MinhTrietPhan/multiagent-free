@@ -124,3 +124,12 @@ def test_research_handoff_carries_a_standalone_task_for_one_turn():
     assert send(app, "thế còn giá của nó?").name == "research"
     assert send(app, "research giá vàng", forced="research").name == "research"
     assert tasks == ["giá iPhone 17 Pro tại Việt Nam", ""]      # the supervisor clears it every turn
+
+
+def test_other_spellings_of_the_block_are_read_too():
+    from hub.agents.chat.graph import parse_handoff_block
+    from hub.draft import answer
+    for word in ("handoff", "hand-off", "hand_off", "hand off"):
+        block = f'```{word}\n{{"agent": "data", "task": "ban hang | tổng"}}\n```'
+        assert parse_handoff_block(block, ["data"])[0] == "data", word
+        assert "agent" not in answer(block)

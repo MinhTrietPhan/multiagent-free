@@ -17,7 +17,7 @@ from .memory.store import data_dir
 KEEP, HOURS = 8, 2
 COMMANDS = {"youtube", "app", "media", "screen", "remind", "timer", "weather", "status", "say", "open", "close", "show", "loa", "set", "win", "info", "record"}
 READERS = {"speakers:natural", "controls:natural", "quick:natural_open", "opener:natural_choice", "desktop:natural_app", "desktop:natural_screen", "window_control:natural", "reminders:natural",
-           "brief:natural_weather", "status:natural", "understand:natural"}
+           "brief:natural_weather", "status:natural", "understand:natural", "facts:natural"}
 _lock = threading.Lock()
 
 

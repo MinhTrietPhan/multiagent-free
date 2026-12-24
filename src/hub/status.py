@@ -131,6 +131,16 @@ def why_slow(measure=None, heavy=None, drives=None) -> str:
                  buttons=[[("Xem tình trạng máy", "/status")]])
 
 
+def rescue(heavy=None) -> str:
+    """"cứu", right after "máy bị đơ": what to press now. Closes nothing by itself."""
+    from .quick import Reply
+    big = [(name, gb) for name, gb in (heavy or heaviest)() if name.casefold() not in {"explorer", "dwm"}][:2]
+    return Reply("Làm lần lượt, máy đỡ thì dừng:\n1. Tắt hẳn ứng dụng nặng nhất (nút dưới, việc chưa lưu trong đó sẽ mất).\n2. Màn hình đứng hình: nhấn Ctrl + Shift + Win + B.\n"
+                 "3. Vẫn đơ: khởi động lại máy. Chuột cũng không nhúc nhích thì giữ nút nguồn 10 giây.",
+                 buttons=[[(f"Tắt hẳn {name} ({gb:.1f} GB)", f"/kill {name}")] for name, gb in big] + [[("Chụp màn hình", "/screen")]])
+
+
+_RESCUE = re.compile(r"(?:cuu|help|sos)(?: (?:toi|minh|voi|may|gap|di|a))*|(?:giup|lam sao|phai lam sao|lam gi)(?: (?:toi|minh|voi|gio|bay gio|day|di|a|duoc))*")
 _SLOW = re.compile(r"(?:(?:sao|tai sao|vi sao) )?(?:cai )?(?:may(?: tinh)?|laptop|pc)(?: (?:cua )?(?:toi|minh))?(?: (?:nay|hom nay|dao nay|bay gio|dang|bi|bua nay|tu nhien))*(?: (?:sao|tai sao|vi sao|lam sao))?(?: (?:ma|lai|cu|chay|dang|bi))*"
                    r" (?:cham|lag|giat|lac|do|i ach|nong)(?: (?:qua|the|vay|nhu rua|nhu sen|di|roi|ha|nhi|ta|troi|luon|ghe|hoai|lag|giat))*")
 _DISK = re.compile(r"(?:o|o dia|o cung|dia)(?: (?P<name>[c-h]))?(?: (?:cua )?(?:may|toi|minh))*(?: (?:con|trong|du|day))+(?: (?:trong|lai|bao nhieu|nhieu|nhiu|may|gb|dung luong|cho|khong|chua|ko|roi|vay|the))*"
@@ -213,6 +223,10 @@ def natural(text: str, ctx) -> str | None:
         return None
     if _SLOW.fullmatch(folded):
         return why_slow()
+    if _RESCUE.fullmatch(folded):
+        from . import activity
+        last = activity.latest(ctx, 1800)
+        return rescue() if last and re.match(r"🐢|Lúc này máy không quá tải|Làm lần lượt", last["done"]) else None
     if found := _DISK.fullmatch(folded):
         wanted = (found["name"] or "").upper()
         rows = [d for d in disks() if not wanted or d.upper().startswith(wanted)]

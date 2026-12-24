@@ -92,12 +92,19 @@ def memory_command(arg: str, ctx) -> str:
     return "🧠 Tôi đang nhớ:\n" + "\n".join(f"{n}. {line}" for n, line in enumerate(saved, 1)) + "\nBỏ một dòng: /memory quên <số>"
 
 
+# "từ giờ trả lời ngắn thôi": how every later answer should be
+_STYLE = re.compile(r"(?:tu (?:gio|nay|bay gio|lan sau)(?: tro di)?|sau nay|lan sau|ve sau|luc nao cung)[ ,]+(?:(?:hay|ban|cu|thi|nho|chi|luon|lam on) )*(?:tra loi|noi|viet|giai thich)(?: (?:toi|minh|cho|voi))*"
+                    r"(?: (?:ngan|gon|ngan gon|suc tich|chi tiet|dai|ro|rang|de hieu|don gian|bang tieng \w+|lich su|than mat|vui ve|dung trong tam|va|it|hon|thoi|lai|nhe|nha|nhieu|di|vao|y chinh))+")
+
+
 def natural(text: str, ctx) -> str | None:
     """The whole message is "nhớ là …": save it now, nobody has to tap. "Bạn nhớ gì về tôi": the list."""
     raw = " ".join((text or "").split())
     if _LIST.fullmatch(fold(raw).strip(" .!?")):
         return memory_command("", ctx)
     lower = raw.casefold()
+    if _STYLE.fullmatch(fold(raw).strip(" .!")):
+        return _keep(raw, getattr(ctx, "store", None) or MemoryStore())
     if not re.match(r"(?:hãy |bạn |agent |please )*(?:ghi nhớ|nhớ|remember)\b", lower) or len(raw) > 300 or "\n" in (text or "").strip() or "?" in raw:
         return None
     found = _EXPLICIT.match(lower) or _EN_EXPLICIT.match(lower)
