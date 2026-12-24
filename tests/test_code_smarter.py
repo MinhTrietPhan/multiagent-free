@@ -109,6 +109,19 @@ def test_second_refusal_stops(project, tmp_path):
     assert llm.calls == 2 and "Không có chỉnh sửa" in reply
 
 
+@pytest.mark.parametrize("rounds, words", [
+    (0, {"remaining": ["tách phần kho", "viết test"]}),                                               # only what is left to do
+    (0, {"tool_calls": [{"tool": "grep", "pattern": "calc"}]}),                                       # one more look, but no turn left for it
+])
+def test_a_plan_without_edits_is_asked_for_the_edits_once(project, tmp_path, rounds, words):
+    write_settings(tmp_path, explore_rounds=rounds, auto_run_tests=False)
+    talk = {"analysis": "Tôi sẽ sửa lại, thêm hàm sub.", "plan": ["thêm sub"], "edits": [], **words}
+    llm = FakeLLM([talk, proposal(ADD_SUB)])
+    run(make_app(llm, tmp_path), "thêm hàm sub vào src/calc.py", answers=["y"])
+    assert llm.calls == 2 and "Tôi sẽ sửa lại, thêm hàm sub" in llm.proposal_prompts[1]
+    assert "def sub" in (project / "src" / "calc.py").read_text()
+
+
 def test_a_question_is_not_a_refusal(project, tmp_path):
     write_settings(tmp_path, explore_rounds=0, auto_run_tests=False)
     ask = {"analysis": "Có hai hướng.", "plan": [], "edits": [], "question": "Dùng pygame tự vẽ hay ursina?"}

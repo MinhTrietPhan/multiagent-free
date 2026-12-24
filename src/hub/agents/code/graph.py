@@ -193,7 +193,7 @@ def choice_question(analysis: str) -> str:
         return ""
     return text[:700] + "\n\nBạn muốn làm theo hướng nào? (gõ `tự chọn` để agent làm theo hướng nó đề xuất)"
 _TRACEBACK_IN = re.compile(r"Traceback \(most recent call last\)|File \"[^\"]+\", line \d+|\w+Error: ")
-REFUSAL_NUDGE = ("Lần trả lời trước KHÔNG có chỉnh sửa, không gọi công cụ, không hỏi người dùng. Lý do bạn đưa ra: {reason}\n"
+REFUSAL_NUDGE = ("Lần trả lời trước KHÔNG có chỉnh sửa nào (`edits` trống) nên chưa có gì thay đổi. Bạn đã viết: {reason}\n"
                  "Yêu cầu này làm được: hãy đề xuất một phiên bản chạy được ngay (edits, có thể replace cả file, "
                  "việc còn lại ghi vào remaining), hoặc gọi công cụ nếu cần tìm hiểu thêm, hoặc dùng question để hỏi "
                  "người dùng chọn giữa 2-3 hướng làm cụ thể.")
@@ -706,7 +706,9 @@ class CodeNodes:
             if step.journal:          # what the model established / ruled out: kept for later turns and repairs
                 journal = journal_add({"journal": journal}, *step.journal[:3])
                 progress(f"Nhận định: {' '.join(step.journal[-1].split())[:140]}")
-            empty = not (step.edits or calls or step.question.strip() or step.need_files or step.remaining)
+            # "remaining" alone changes nothing, and neither does "tôi sẽ sửa …" with one more tool when no turn is left for it
+            looking = calls and (tools_left > 0 or not _PROMISES.search(step.analysis or ""))
+            empty = not (step.edits or looking or step.question.strip() or step.need_files)
             # a plan step may rightly need no change (an earlier step covered it): no second request to insist
             # nothing found by the checks: "no change" is an honest answer, never push for an invented patch
             honest = bool(state.get("diagnosis")) and not state["diagnosis"].get("found") \
