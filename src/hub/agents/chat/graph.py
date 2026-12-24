@@ -36,12 +36,14 @@ from ...projects import bound_root, facts as project_facts
 from ...activity import recent as recent_acts
 from ...faults import swallowed
 from ...schedules import fold
+from ...skills import SkillRegistry, use
 from ..qa.history import render_history
 from .node import SYSTEM, _last_user_text, _text, capabilities
 
 MAX_ROUNDS = 3
 MAX_CALLS_PER_ROUND = 3
 MAX_CATALOG_CHARS = 8000
+SKILL_CHARS = 10_000                         # of the installed skills that fit the question
 QUESTION_HEAD = "🔌 Agent muốn dùng tool MCP"
 MAX_QUESTION_CHARS = 3000                    # of the arguments of all calls: one Telegram message
 _BLOCK = re.compile(r"```mcp\s*\n(.*?)```", re.DOTALL)
@@ -290,6 +292,14 @@ def _save_offer(answer: str, ctx) -> dict:
     return {"hub_reply": {"files": [], "buttons": [[(f"💾 Lưu {where}", "/save" if bound_root() else "/save desktop")]]}}
 
 
+def _skills(question: str) -> list:
+    try:
+        return SkillRegistry().select(question)
+    except Exception:                # a broken skill folder must never break chatting
+        swallowed()
+        return []
+
+
 def _allowed(server: str, tool: str) -> bool:
     from ...tools.mcp import load_mcp_servers
     return tool in ((load_mcp_servers().get(server) or {}).get("allowed_tools") or [])
@@ -333,6 +343,9 @@ def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, chec
         project = bound_root()
         if project and targets:
             system += PROJECT_RULES
+        skills = [] if done else _skills(question)
+        if skills:
+            system += "\n\n" + use.block(skills, question, SKILL_CHARS)
         messages = [SystemMessage(system)]
         spoke = [m for m in state.get("messages", []) if getattr(m, "type", "") == "ai"]
         if ctx is not None and all(m.content == ASK_WHAT for m in spoke) and not project and not log and not done and not recent_acts(ctx) \
@@ -404,6 +417,8 @@ def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, chec
         used = [f"{i['server']} · {i['tool']}" for i in log if i.get("ok")]
         if used:
             answer += "\n\n_Đã dùng tool MCP: " + ", ".join(dict.fromkeys(used)) + "_"
+        if skills:
+            answer += "\n\n_Dùng skill: " + ", ".join(s.name for s in skills) + "_"
         return {"messages": [AIMessage(answer, name="chat", additional_kwargs=_save_offer(answer, ctx))], "mcp_pending": [], "mcp_next": "end"}
 
     def act(state) -> dict:

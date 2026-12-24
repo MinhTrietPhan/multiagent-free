@@ -123,6 +123,7 @@ COMMANDS: list[Quick] = [
           private=True),
     Quick("skill", "<tên> [yêu cầu] | lưu <tên> | xoá <tên>", "Skill của bạn: chạy, lưu, xoá", "automate:skill_command", llm=True,
           private=True),
+    Quick("plugin", "[link GitHub | thư mục] | bật/tắt/gỡ <tên>", "Bộ skill cài thêm: xem, cài, bật tắt, gỡ", "plugin_command:plugin_command", private=True),
     Quick("brief", "[ai] | nơi <tỉnh> | chủ đề <…>", "Bản tin sáng: thời tiết, việc hôm nay, tin tức", "brief:brief_command",
           llm="ai", private=True),
     Quick("weather", "[nơi]", "Thời tiết 3 ngày", "brief:weather_command"),
@@ -174,7 +175,7 @@ def find(text: str) -> tuple[Quick, str] | None:
     return (command, head[1].strip() if len(head) > 1 else "") if command else None
 
 
-_SERIOUS = re.compile(r"/(?:may (?!huy)|timer\b|close\b|media (?:lock|close)\b|backup dong-y|auto chay|undo yes)")
+_SERIOUS = re.compile(r"/(?:may (?!huy)|timer\b|close\b|media (?:lock|close)\b|backup dong-y|auto chay|plugin (?:cai [0-9a-f]|go-luon)|undo yes)")
 
 
 def is_serious(command: str) -> bool:
@@ -185,7 +186,7 @@ def is_serious(command: str) -> bool:
 
 # Sentences for a command that calls a model: they become "/name …" so the interface runs it like a typed command
 # (turn lock, progress, cost line).
-REWRITES: list[str] = ["desktop:as_command", "automate:as_command", "library:as_command"]
+REWRITES: list[str] = ["desktop:as_command", "automate:as_command", "library:as_command", "plugin_command:as_command"]
 
 
 def as_command(text: str, ctx: Context) -> str | None:

@@ -59,6 +59,7 @@ CAPABILITIES = """\
   `/screen`, `/app`, `/media`, `/find` (tìm và gửi file), `/brief`, `/weather`,
   `/say` và `/voice` (đọc thành tiếng), `/stop`.
 - Nhiều bước một lần: `/auto <việc>`; lưu cách làm: `/skill`.
+- Cài thêm skill từ GitHub hoặc thư mục (plugin kiểu Claude Code): `/plugin <link>`, xem trước rồi mới cài; skill hợp với yêu cầu được tự dùng. Không chạy hook, script của plugin.
 - KHÔNG có: ghi chi tiêu, sổ ghi chú, đọc email, xem lịch, tự làm video, gom web ra Excel, theo dõi trang web. Được hỏi thì nói thẳng là không có.
 - Mỗi dự án một phiên riêng (hội thoại và bộ nhớ riêng, như Claude Code): `/project` chọn dự án hoặc thư mục, `/new` phiên mới, `/sessions` mở phiên cũ,
   `/project đọc` đọc dự án và ghi nhớ; nói "chuyển sang dự án X", "thoát dự án".

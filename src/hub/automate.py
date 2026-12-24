@@ -31,6 +31,7 @@ from .progress import report as progress
 from .schedules import fold
 
 MAX_STEPS, MAX_AI, RESULT_CHARS = 8, 3, 12_000
+SKILL_CHARS = 60_000                     # the skill the user named: nearly always all of it, with its guides
 # name → (what the planner reads, may hold results of earlier steps)
 TOOLS: dict[str, tuple[str, bool]] = {
     "fetch": ("đọc chữ của một trang web; arg = URL", False),
@@ -309,7 +310,7 @@ def _draft(ctx, name: str, llm=None) -> str:
 @needs_pin("skill")
 def skill_command(arg: str, ctx, llm=None, call=None) -> str:
     from .quick import Reply
-    from .skills import SkillRegistry
+    from .skills import SkillRegistry, use
     skills = {slug(s.name): s for s in SkillRegistry().load_all()}
     arg = arg.strip()
     head, _, rest = arg.partition(" ")
@@ -355,7 +356,7 @@ def skill_command(arg: str, ctx, llm=None, call=None) -> str:
     if not rest:
         return f"{skill.content}\n\nDùng: `/skill {skill.name} <yêu cầu>`"
     from .llm_text import ask, text_of
-    prompt = f"Làm yêu cầu của người dùng theo đúng skill dưới đây. Trả lời bằng tiếng Việt.\n\n<skill>\n{skill.content}\n</skill>\n\nYêu cầu: {rest}"
+    prompt = f"Làm yêu cầu của người dùng theo đúng skill dưới đây. Trả lời bằng tiếng Việt.\n\n{use.block([skill], rest, SKILL_CHARS)}\n\nYêu cầu: {rest}"
     return text_of(llm.invoke(prompt)) if llm is not None else ask("chat", prompt)
 
 

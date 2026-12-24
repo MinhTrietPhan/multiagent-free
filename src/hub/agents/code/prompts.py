@@ -55,9 +55,9 @@ class Proposal(BaseModel):
 
 class ToolCall(BaseModel):
     tool: Literal["read", "grep", "glob", "ls", "outline", "refs", "run_tests", "run", "trace", "play",
-                  "browse", "research"] = Field(
+                  "browse", "research", "skill"] = Field(
         description="Công cụ do Python chạy")
-    path: str = Field(default="", description="read/outline: file; ls: thư mục; grep/glob: giới hạn trong thư mục hoặc glob; run_tests: file test (rỗng = cả bộ test); run: lệnh chạy thử/kiểm tra, vd `python main.py`, `npx tsc --noEmit`, `go test ./...`; trace: file chứa dòng cần xem; play: file game (rỗng = tự tìm); browse: URL localhost hoặc file .html của dự án")
+    path: str = Field(default="", description="read/outline: file; ls: thư mục; grep/glob: giới hạn trong thư mục hoặc glob; run_tests: file test (rỗng = cả bộ test); run: lệnh chạy thử/kiểm tra, vd `python main.py`, `npx tsc --noEmit`, `go test ./...`; trace: file chứa dòng cần xem; play: file game (rỗng = tự tìm); browse: URL localhost hoặc file .html của dự án; skill: file của skill đã cài")
     pattern: str = Field(default="", description="grep: regex (không phân biệt hoa thường); glob: mẫu như src/**/*.py; research: câu hỏi tra web; refs: tên hàm/class/biến; trace: biểu thức cần xem, cách nhau dấu phẩy, vd `score, head[0], len(snake)` (Python: rỗng = mọi biến cục bộ); play: phím và thời điểm, vd `RIGHT@0.5 DOWN@2 SPACE@3`; browse: chữ trên nút/link cần bấm, cách nhau dấu ;")
     start: int = Field(default=0, description="read: dòng bắt đầu (1-based), 0 = tự chọn; trace: số dòng cần xem")
     end: int = Field(default=0, description="read: dòng kết thúc, 0 = hết file; play: số giây chơi (mặc định 6)")
@@ -207,14 +207,20 @@ TALK_GUIDE = """TRƯỚC ĐÓ (dữ liệu để hiểu yêu cầu mới, không
 - "à nhầm", "ý tôi là": yêu cầu mới THAY cho yêu cầu cũ; sửa lại phần đã làm theo ý mới, đừng cộng dồn cả hai."""
 
 
+# Skills are often written for one framework; far from the request this rule was not followed
+KEEP_STACK = ("LƯU Ý KHI DÙNG SKILL: viết bằng đúng công nghệ các file hiện có (HTML/CSS thuần thì vẫn là HTML/CSS thuần, CSS viết trong dự án). "
+              "KHÔNG thêm Tailwind, Bootstrap, React, thư viện mới hay thẻ script/link tới CDN, trừ khi chính yêu cầu ở trên nói vậy. Áp dụng NGUYÊN TẮC "
+              "của skill (màu, khoảng cách, nhãn, tương phản, trạng thái focus/lỗi, màn hình nhỏ…) thành thay đổi thật trong code.")
+
+
 def build_prompt(request: str, kind: str, context: str, feedback: str = "", attempt: int = 0,
                  scratch: str = "", tools_left: int | None = None, journal: list[str] | tuple = (),
-                 hints: list[str] | tuple = (), talk: str = "") -> str:
+                 hints: list[str] | tuple = (), talk: str = "", skill: str = "") -> str:
     # Stable prefix first (system + tools + project context), the per-call part last; tool results go at
     # the very end so the prefix stays identical between the turns of one pass.
-    parts = [SYSTEM, *([NEW_PROJECT] if kind == "new_project" else []), TOOLS_GUIDE, f"CONTEXT:\n{context}",
+    parts = [SYSTEM, *([NEW_PROJECT] if kind == "new_project" else []), TOOLS_GUIDE, *([skill] if skill else []), f"CONTEXT:\n{context}",
              *([f"{TALK_GUIDE}\n{talk}"] if talk else []), f"LOẠI YÊU CẦU (gợi ý từ Python): {kind}",
-             f"YÊU CẦU CỦA NGƯỜI DÙNG:\n{request.strip()}"]
+             f"YÊU CẦU CỦA NGƯỜI DÙNG:\n{request.strip()}", *([KEEP_STACK] if skill and kind != "new_project" else [])]
     if feedback and feedback.lstrip().startswith(DRAFT_TAG):
         parts.append(
             f"ĐỢT SỬA LỖI #{attempt}: BẢN NHÁP trước của bạn CHƯA được áp dụng: Python chạy thử nó trên một bản sao dự án "

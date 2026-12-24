@@ -29,7 +29,7 @@ from .security import PathDenied, check_read, is_private_path, normalize_rel
 from .tools import (MAX_FILE_BYTES, TEXT_EXTS, ToolBudget, _file_section, _is_test_file, has_pytest,
                     project_python, read_text_file, run_checks)
 
-TOOLS = ("read", "grep", "glob", "ls", "outline", "refs", "run_tests", "run", "trace", "play", "browse", "research")
+TOOLS = ("read", "grep", "glob", "ls", "outline", "refs", "run_tests", "run", "trace", "play", "browse", "research", "skill")
 RUNS = {"run_tests", "run", "trace", "play", "browse"}          # tools that run the project's code: capped per pass
 MAX_CALLS_PER_TURN = 6
 MAX_TEST_RUNS = 3            # per propose pass (run_tests/run/trace/play): runs are slow
@@ -109,6 +109,8 @@ def describe_call(call: dict) -> str:
     if tool == "read":
         start, end = int(call.get("start") or 0), int(call.get("end") or 0)
         return f"read {path}" + (f":{start or 1}-{end or 'hết'}" if start or end else "")
+    if tool == "skill":
+        return f"skill {path or 'SKILL.md'}" + (f" `{pattern[:60]}`" if pattern else "")
     if tool in {"grep", "glob", "refs"}:
         return f"{tool} `{pattern[:60]}`" + (f" trong {path}" if path else "")
     if tool == "run_tests":
@@ -334,12 +336,27 @@ def default_researcher(query: str) -> tuple[str, int]:
     return quick_research(query, RESEARCH_CAP)
 
 
-def run_tool(root: Path, call: dict, settings, budget: ToolBudget, focus: list[str] | tuple = ()) -> tuple[str, str | None]:
+def _is_skill_file(root: Path, skills, path: str) -> bool:
+    """The model asked for "references/x.md" of the skill with the tool for project files."""
+    from ...skills import use
+    if (root / path).exists():
+        return False
+    try:
+        return bool(use.read(list(skills), path))
+    except ValueError:
+        return False
+
+
+def run_tool(root: Path, call: dict, settings, budget: ToolBudget, focus: list[str] | tuple = (),
+             skills: list[str] | tuple = ()) -> tuple[str, str | None]:
     """Run one call. Returns (result text for the model, file path when a file was read). Never raises."""
     root = Path(root).resolve()
     tool = call.get("tool")
     path = call.get("path") or ""
     try:
+        if tool == "skill" or tool == "read" and skills and _is_skill_file(root, skills, path):
+            from ...skills import use
+            return use.read(list(skills), path, call.get("pattern") or "", READ_CAP), None
         if tool == "read":
             return tool_read(root, path, int(call.get("start") or 0), int(call.get("end") or 0), focus)
         if tool == "grep":

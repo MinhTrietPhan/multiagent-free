@@ -41,7 +41,9 @@ from langgraph.types import interrupt
 from ...memory.store import data_dir
 from ...model_router import TRACKER, OutputTruncated, _is_lite
 from ... import review_store
+from ...faults import swallowed
 from ...progress import report as progress
+from ...skills import SkillRegistry, use as skill_use
 from ..qa.project import add_workspace_root, discover_projects, resolve_project_root, workspace_roots
 from . import diagnose, followup, gate, hints as hint_box, page_check, repro
 from .imports import missing_imports
@@ -75,7 +77,7 @@ RESET = {
     "request": "", "base_request": "", "round_goal": "", "kind": "", "project_root": "", "tool_calls": 0,
     "llm_calls": 0, "repair_attempts": 0, "round": 1, "passes": 0, "context": "", "context_files": [], "explore_log": [],
     "touched": [], "read_next": [], "focus_lines": {}, "recipes": [], "findings": [], "learned": "",
-    "summary_log": [], "next_action": "", "pending_question": "", "stopped": False,
+    "skills": [], "skill_text": "", "summary_log": [], "next_action": "", "pending_question": "", "stopped": False,
     "feedback": "", "model_key": "", "proposal_model": "", "proposal": {}, "changes": [], "diff_text": "", "warnings": [],
     "checks_plan": [], "approved": False, "cancelled": False, "applied_all": [], "backup_dirs": [],
     "check_results": [], "need_repair": False, "last_errors": [], "notes": [], "done": False, "error": "",
@@ -101,6 +103,22 @@ _CANCEL = {"0", "q", "huỷ", "hủy", "huy", "thôi", "cancel", "bỏ qua"}
 
 
 JOURNAL_MAX = 24
+SKILL_CHARS = 20_000             # of the installed skills that fit the request; the model can read more of them
+
+
+def fitting_skills(request: str, notes: list[str]) -> dict:
+    """The installed skills this request is about (chosen by code, 0 requests), for the prompt of every pass."""
+    try:
+        found = SkillRegistry().select(request)
+        text = skill_use.block(found, request, SKILL_CHARS, tool=True)
+    except Exception:                    # a broken skill folder must never stop the work
+        swallowed()
+        return {"notes": notes}
+    if not found:
+        return {"notes": notes}
+    names = ", ".join(s.name for s in found)
+    progress(f"Dùng skill: {names}")
+    return {"skills": [s.name for s in found], "skill_text": text, "notes": [*notes, f"Dùng skill: {names} (tắt: `/plugin tắt <tên>`)."]}
 
 
 def journal_add(state, *entries: str, update: dict | None = None) -> list[str]:
@@ -441,9 +459,9 @@ class CodeNodes:
         cmd, rest = plans.parse_command(text)
         if cmd == "new":
             return {**RESET, "request": rest, "base_request": rest, "kind": classify_request(rest),
-                    "settings": asdict(settings), "notes": warnings, "plan_cmd": "new"}
+                    "settings": asdict(settings), "plan_cmd": "new", **fitting_skills(rest, warnings)}
         return {**RESET, "request": text, "base_request": text, "kind": classify_request(text) if not cmd else "",
-                "settings": asdict(settings), "notes": warnings, "plan_cmd": cmd}
+                "settings": asdict(settings), "plan_cmd": cmd, **fitting_skills(text, warnings)}
 
     def ask_location(self, new: NewProject) -> Path:
         """Where to create a new project when the message did not say (replayed safely: no LLM before it)."""
@@ -662,7 +680,7 @@ class CodeNodes:
                                   "\n\n".join(p for p in (state.get("feedback", ""), nudge) if p),
                                   state.get("repair_attempts", 0),
                                   scratch=scratch.render() if scratch else "", tools_left=tools_left,
-                                  journal=journal, hints=hints, talk=state.get("talk", ""))
+                                  journal=journal, hints=hints, talk=state.get("talk", ""), skill=state.get("skill_text", ""))
             if turns:
                 progress(f"Suy luận sau lượt công cụ {turns}…")
             else:
@@ -742,7 +760,7 @@ class CodeNodes:
                 progress(f"Công cụ: {header}")
                 tests_run += call.get("tool") in RUNS
                 with gate.draft(root) if state.get("unseen") else nullcontext():
-                    result, read_path = run_tool(root, call, settings, budget, focus)
+                    result, read_path = run_tool(root, call, settings, budget, focus, state.get("skills") or [])
                 scratch.add(turns, header, result)
                 trace.append(header)
                 ran += 1

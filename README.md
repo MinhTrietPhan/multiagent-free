@@ -437,6 +437,7 @@ Bấm **Cài đặt** ở góc dưới bên trái, hoặc `Ctrl+,`, hoặc gõ `
 - **Plugin**: dán link GitHub hoặc đường dẫn thư mục theo dạng plugin của Claude Code, xem bên trong có gì rồi mới cài.
   - Hub dùng skill và kết nối của plugin. Kết nối luôn tắt cho tới khi bạn bật. Lệnh, hook và agent phụ thì bỏ qua, và không có gì được chạy lúc cài.
   - Bản cài nằm trong `<data dir>/plugins`. Gỡ plugin là xoá bản đó cùng kết nối của nó. Cập nhật bị lỗi thì bản cũ vẫn còn nguyên.
+  - Cài được cả bằng lệnh, ở CLI, Telegram, VS Code: xem [`/plugin`](#plugin-và-skill-tự-dùng).
 - **Skill**: viết, sửa, bật tắt, xoá skill. **Trí nhớ**: xem, thêm, quên từng điều.
 - Còn lại: viết code, dự án, tra cứu, việc hằng ngày, quyền riêng tư, bot Telegram, sao lưu và kiểm tra.
 
@@ -568,7 +569,7 @@ hub pin set        # hoặc gõ /pin set trong cửa sổ Agent Hub; 4-12 chữ 
 ```
 
 - **Hỏi mã:** agent `/code`, `/run`, `/git`, `/web`, `/pc` (kể cả khi bạn nói tự nhiên, và khi trả lời `y` cho một patch đang chờ),
-  `/screen`, `/look`, `/find`, `/save`, `/docs`, `/backup`, `/auto`, `/skill`, `/undo`, `/allow`, `/schedule`,
+  `/screen`, `/look`, `/find`, `/save`, `/docs`, `/backup`, `/auto`, `/skill`, `/plugin`, `/undo`, `/allow`, `/schedule`,
   gửi góp ý lên GitHub. **Không hỏi:** trò chuyện, research, YouTube, nhắc việc, thời tiết… và mọi thứ gõ ngay trên máy tính.
 - Nhập bằng bàn phím nút trong Telegram, nên mã không nằm trong lịch sử chat. Đúng mã thì yêu cầu vừa rồi tự chạy tiếp, và
   dùng được 8 giờ (`HUB_PIN_HOURS`). Lỡ gõ `/pin 4821` vào chat thì bot xoá tin nhắn đó.
@@ -1322,6 +1323,7 @@ Các lệnh dưới đây chạy bằng code nên đa số **không tốn reques
 | `/say` · `/voice on\|auto\|off` | Đọc thành tiếng; trả lời bằng tin nhắn thoại trong Telegram | 0 |
 | `/auto <việc nhiều bước>` | Lập kế hoạch, bạn duyệt rồi máy tự làm từng bước | 1 + số bước `ai` |
 | `/skill` | Skill của bạn: chạy, lưu từ cuộc trò chuyện, xem, xoá | kế hoạch đã lưu: 0 để lập lại |
+| `/plugin <link>` · "cài plugin https://github.com/…" | Cài thêm skill từ GitHub hoặc thư mục: xem trước, cài, bật tắt, gỡ | 0 |
 | `/alerts` · "tắt báo pin" | Chủ động báo: pin yếu, ổ đĩa sắp đầy | 0 |
 | `/backup` · "sao lưu dữ liệu hub" | Sao lưu và khôi phục dữ liệu hub; tự làm mỗi tuần | 0 |
 
@@ -1347,6 +1349,22 @@ Nhắc việc, hẹn giờ, `/alerts` và sao lưu hằng tuần chỉ báo về
 - **`/say`, `/voice`:** `pip install -e ".[speech]"`. Chữ cần đọc được gửi tới dịch vụ giọng nói của Microsoft (đã che khoá, email, số điện thoại). `/voice` mặc định tắt; `HUB_TTS=off` để tắt hẳn.
 
 **`/auto` và `/skill`.** Kế hoạch là một danh sách bước, không phải chương trình: chỉ chạy được các bước có sẵn (đọc trang, tìm web, model xử lý chữ, thời tiết, lưu file, nhắc việc, mở trang, đọc thành tiếng). Không có bước nào gửi tin, lấy file hay tắt máy. Nội dung trang web chỉ được chảy vào chữ, không bao giờ thành link hay lệnh, nên một trang web không đổi được kế hoạch. Chạy xong bấm **Lưu thành skill**; lần sau `/skill <tên>`, hoặc tự chạy: `/schedule mỗi sáng 8h /skill <tên>`. Skill lưu ở `<data dir>/skills/<tên>/SKILL.md`.
+
+### Plugin và skill tự dùng
+
+```
+/plugin https://github.com/chủ/repo      xem bên trong, chưa cài gì; ưng thì bấm Cài hoặc gõ /plugin cài
+/plugin 12 · /plugin tìm thiết kế         repo là một danh sách plugin: chọn theo số, lọc theo từ
+/plugin                                   những gì đã cài
+/plugin tắt <tên> · /plugin bật <tên>     cả plugin, hoặc một skill
+/plugin cập nhật <tên> · /plugin gỡ <tên> gỡ thì hỏi lại trước
+```
+
+- **Tự dùng:** chat, `/code` và `/qa` tự chọn skill hợp với yêu cầu, tối đa 2. Python chọn bằng tên và mô tả của skill (hiểu cả yêu cầu tiếng Việt với mô tả tiếng Anh), không tốn thêm request, chỉ thêm chữ gửi đi. Phải khớp ít nhất hai ý nên câu thường ngày không kéo theo skill nào. Câu trả lời ghi rõ `Dùng skill: …`.
+- **Gọi đúng tên:** `/code dùng skill ui-ux-pro-max sửa trang đăng nhập`, hoặc `/skill <tên> <yêu cầu>` để hỏi trong chat. Skill có `disable-model-invocation: true` chỉ chạy khi được gọi tên.
+- **File phụ:** file hướng dẫn mà skill nhắc tới được gửi kèm khi liên quan tới yêu cầu. `/code` còn tự mở thêm bằng công cụ `skill`. Chỉ đọc được file chữ nằm trong thư mục của chính skill đó.
+- **Không chạy:** script, hook, lệnh và agent phụ của plugin. Skill chỉ là chữ hướng dẫn, và quy tắc xin phép của hub luôn thắng. Dù vậy, chỉ cài từ nguồn bạn tin.
+- Trong Telegram `/plugin` hỏi mã PIN và không dùng được trong nhóm. Model không tự cài được, lịch hẹn cũng không.
 
 ## Web Agent
 
@@ -1472,7 +1490,7 @@ HUB_PROJECT_SCAN_DEPTH=4
 - **Checkpoint:** `SqliteSaver` trong `<HUB_DATA_DIR>/checkpoints.sqlite3` (`HUB_CHECKPOINT=sqlite|memory`). Mỗi thread chỉ giữ checkpoint mới nhất sau mỗi lượt; `/reset` xoá checkpoint của thread cũ (giữ dự án đang chọn), lịch sử đọc được vẫn nằm trong MemoryStore.
 - **Progress:** `hub.progress.report()` từ agent và `detail()` từ gateway; CLI hiện spinner, Telegram sửa tin nhắn trạng thái.
 - **MemoryStore:** SQLite conversation history có chỉ mục FTS5 (không dấu; dùng LIKE nếu SQLite không có FTS5), cùng user/project Markdown memory.
-- **SkillRegistry:** nạp `SKILL.md` từ `./skills`, `~/.agent-hub/skills` và `<data dir>/skills` (skill lưu bằng `/skill`), cộng skill của các plugin đang bật (`plugins.py`).
+- **SkillRegistry:** nạp `SKILL.md` từ `./skills`, `~/.agent-hub/skills` và `<data dir>/skills` (skill lưu bằng `/skill`), cộng skill của các plugin đang bật (`plugins.py`, lệnh `/plugin` ở `plugin_command.py`). `skills/use.py` chọn skill cho một yêu cầu, cắt cho vừa chỗ và đọc file phụ.
 - **ToolRegistry:** shared tools; tool có side effect yêu cầu xác nhận.
 - **MCP:** client tùy chọn (`<HUB_DATA_DIR>/mcp.json`, sửa ở trang Cài đặt của cửa sổ chat hoặc VS Code; danh sách dịch vụ ở `connectors.py`, đăng nhập OAuth ở `tools/mcp_oauth.py`; vẫn đọc `HUB_MCP_SERVERS`) và server `hub-mcp` (xem [MCP server](#mcp-server-dùng-agent-hub-từ-claude-code-claude-desktop-cursor)).
 

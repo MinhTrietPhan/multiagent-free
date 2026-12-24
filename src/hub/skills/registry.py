@@ -13,15 +13,14 @@ class Skill:
 
 
 def _description(content: str) -> str:
-    """The ``description:`` line, also when it is written as a YAML block (``>`` or ``|``)."""
+    """The ``description:`` line and the indented lines that belong to it (a YAML block, or simply a long text)."""
     m = re.search(r"(?im)^description:[ \t]*(.*)$", content)
     if not m:
         return ""
-    text = m.group(1).strip()
-    if re.fullmatch(r"[>|][+-]?", text):
-        block = re.match(r"(?:\r?\n[ \t]+\S.*)+", content[m.end():])
-        text = " ".join(block.group(0).split()) if block else ""
-    return text.strip("\"'")
+    text = re.sub(r"^[>|][+-]?$", "", m.group(1).strip())
+    if block := re.match(r"(?:\r?\n[ \t]+\S.*)+", content[m.end():]):
+        text = f"{text} {' '.join(block.group(0).split())}"
+    return text.strip().strip("\"'")
 
 
 def read_skill(file: Path, plugin: str = "") -> Skill | None:
@@ -58,13 +57,7 @@ class SkillRegistry:
             found = {name: skill for name, skill in found.items() if name not in off}
         return sorted(found.values(), key=lambda s: s.name)
 
-    def select(self, query: str, limit: int = 3) -> list[Skill]:
-        terms = set(re.findall(r"[\w-]{3,}", query.lower()))
-        scored = []
-        for skill in self.load_all():
-            # A plugin may bring dozens: they only join a prompt when their description is about the question.
-            haystack = f"{skill.name} {skill.description} {'' if skill.plugin else skill.content[:2500]}".lower()
-            score = sum(1 for term in terms if term in haystack)
-            if score > (1 if skill.plugin else 0):
-                scored.append((score, skill))
-        return [s for _, s in sorted(scored, key=lambda x: (-x[0], x[1].name))[:limit]]
+    def select(self, query: str, limit: int = 2) -> list[Skill]:
+        """The skills a request is about (``use.choose``)."""
+        from .use import choose
+        return choose(query, self.load_all(), limit)

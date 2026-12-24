@@ -89,7 +89,7 @@ def test_the_lock_stops_the_running_turn(monkeypatch):
     assert guard.locked()
 
 
-@pytest.mark.parametrize("name", ["screen", "look", "find", "save", "docs", "backup", "auto", "skill"])
+@pytest.mark.parametrize("name", ["screen", "look", "find", "save", "docs", "backup", "auto", "skill", "plugin"])
 def test_commands_that_show_or_change_things_ask_first(pin, name):
     command = next(c for c in quick.COMMANDS if c.name == name)
     reply = command.run("gì đó", PHONE)
