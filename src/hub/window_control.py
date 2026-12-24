@@ -98,12 +98,47 @@ _SHOW = re.compile(r"^(?:(?:hay|ban|lam on) )*(?:dua|keo|mang|hien|cho)(?: cua s
                    r"|^chuyen (?:sang|qua|ve)(?: cua so| ung dung)? (?P<b>.+?)(?: (?:di|giup toi|nhe))*$")
 
 
+_CLOSE_ALL = re.compile(r"^(?:(?:hay|ban|lam on) )*(?:dong|tat|thoat|close)(?: (?:giup|ho|gium)(?: (?:toi|minh))?)? (?:het|tat ca|toan bo)(?: (?:cac|may|nhung|tat ca))*"
+                        r"(?: (?P<what>(?:cai|cua so|ung dung|app|phan mem|chuong trinh|thu)(?: (?:cua so|ung dung|app))?(?: (?:dang|mo|chay|hien|tren may|tren man hinh|dang mo))*|dang mo))?"
+                        r"(?: (?:di|giup toi|ho toi|nhe|luon|giup|lai))*(?:,? (?:ngoai tru|tru|chi (?:chua|giu)(?: lai)?|chua(?: lai)?|giu(?: lai)?)(?: (?:lai|cai|moi|ra))* (?P<keep>.+?))?(?: (?:di|giup toi|nhe|luon|ra|lai|thoi))*$")
+_HUB = "Agent Hub"                                                                  # the hub's own window: this answer would go with it
+
+
+def _close_all(keep: str, ctx, listing) -> str:
+    """Every window gets its X, but the ones to keep; what is still there afterwards is told by name."""
+    from .quick import Reply
+    shown = [w for w in listing() if not w.title.startswith(_HUB)]
+    names = [n for n in re.split(r"\s*,\s*(?:va )?| (?:va|voi|cung) ", keep) if n]
+    kept = [find(n, shown) for n in names]
+    if missing := [n for n, found in zip(names, kept) if not found]:
+        return Reply(f"Không thấy cửa sổ nào của «{', '.join(missing)}» nên tôi chưa đóng gì. Đang mở: {', '.join(sorted({w.program for w in shown})) or 'không có gì'}.", ok=False)
+    stays = {w.program for found in kept for w in found}
+    targets = [w for w in shown if w.program not in stays and not (ctx is not None and ctx.at_computer and w.handle == windows.front())]
+    if not targets:
+        return "Không còn cửa sổ nào khác để đóng."
+    for window in targets:
+        windows.close(window.handle)
+    end, left = time.monotonic() + WAIT, targets
+    while left and time.monotonic() < end:
+        still = {w.handle for w in listing()}
+        left = [w for w in targets if w.handle in still]
+        if left:
+            time.sleep(0.25)
+    count = lambda many: ", ".join(dict.fromkeys(w.program for w in many))  # noqa: E731
+    gone = [w for w in targets if w not in left]
+    lines = [f"✖ Đã đóng {len(gone)} cửa sổ: {count(gone)}." if gone else "", f"Giữ lại: {', '.join(sorted(stays))}." if stays else "",
+             f"⚠️ Còn mở: {count(left)}; có thể đang hỏi lưu file. Nhắn «chụp màn hình» để xem." if left else ""]
+    return Reply("\n".join(filter(None, lines)), ok=not left)
+
+
 def natural(text: str, ctx, listing=None) -> str | None:
     """Only for a program that has a window now (or "cái đang mở"), so "tắt thông báo" or "đóng issue" go on."""
     from .opener import _NOT_OURS, _QUESTION
     folded = fold(" ".join((text or "").split())).strip(" .!")
     if not folded or "?" in text or len(folded.split()) > 12 or _NOT_OURS.search(folded) or _QUESTION.search(folded) or intent.no_wish(text) or _ready():
         return None
+    if (found := _CLOSE_ALL.match(folded)) and (found["what"] or found["keep"]):
+        return _close_all(found["keep"] or "", ctx, listing or windows.open_windows)
     if found := _CLOSE.match(folded):
         name, run = found["name"], close_command
         if is_current(name) and re.search(r"hien tai|dang|man hinh|cua so|tren cung", name):      # "tắt cái đó": of what? chat knows

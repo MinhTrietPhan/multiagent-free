@@ -27,11 +27,11 @@ _ABOUT_VOLUME = re.compile(rf"\b{_VOLUME}\b|\b(?:van|mo|bat|de|cho|vang) (?:to|n
                            r"|^(?:tang|giam)(?: len| xuong| them| bot| con| toi)* \d+ ?(?:%|phan tram|nac)(?: nua| di| luon| nhe| thoi)*$"
                            r"|\bnho qua\b.*\bnghe\b|\bnghe\b.*\bnho qua\b|\bnghe nho\b")
 _MAX = re.compile(r"\b(?:toi da|max|maximum|het (?:co|muc|nac|cung)|(?:to|lon|cao) nhat|kich tran)\b")
-_NUMBER = re.compile(r"(?P<to>\b(?:con|xuong|len|ve|toi|den|muc|o|thanh|bang|khoang|la) )?\b(?P<n>\d{1,3})\b ?(?P<unit>%|phan tram|nac|lan)?")
+_NUMBER = re.compile(r"(?P<to>\b(?:con|xuong|len|ve|toi|den|muc|o|thanh|bang|khoang|la) )?\b(?P<n>\d{1,3})\b ?(?P<unit>%|phan tram|diem|nac|lan)?")
 _FILLERS = frozenset("""a ah oi u uh um ok oke nay ne ma nhe nha nhi di thoi luon voi giup gium dum ho cho toi minh tui em anh be con ban may tinh cai nay do no
     len xuong lai con ve toi den muc o thanh bang khoang la them bot hon nua chut ti teo xiu it nhieu han qua lam the vay kia roi van
     dang hay lam on hien tai cua sao khong chang ro duoc va de thi mot video nhac phim bai clip youtube yt dang phat xem nghe dau gi chinh dat dieu ngay bay gio""".split())
-_VOLUME_WORDS = frozenset("""am luong thanh volume vol tieng loa tang giam to nho lon be ha van vang mo bat vua phai toi da max maximum het co nac cung nhat cao kich tran phan tram lan""".split())
+_VOLUME_WORDS = frozenset("""am luong thanh volume vol tieng loa tang giam to nho lon be ha van vang mo bat vua phai toi da max maximum het co nac cung nhat cao kich tran phan tram lan diem""".split())
 
 
 def _words(text: str) -> str:
@@ -78,7 +78,7 @@ def volume(text: str, last: str = "") -> tuple[str, int] | None:
         n, unit, to = int(found["n"]), found["unit"] or "", found["to"] or ""
         if unit in {"nac", "lan"}:
             return (way or last if way or last in {"up", "down"} else "up", max(1, n))
-        percent = unit in {"%", "phan tram"}
+        percent = unit in {"%", "phan tram", "diem"}
         change = re.search(r"\b(?:them|bot)\b", folded) or percent and way and not to and n <= 25
         if way and change:
             return (way, -n)                                             # negative: percent, not steps

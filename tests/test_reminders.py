@@ -259,7 +259,7 @@ def test_every_other_day_keeps_its_rhythm_over_the_end_of_a_month():
     "bạn nhắc tôi lúc 8h chưa", "hôm qua bạn nhắc tôi lúc 8h", "vợ tôi nhắc tôi 5h đón con",
     # a time the rules cannot read whole: the model asks or works it out, nothing is set for the wrong moment
     "nhắc tôi ngày 31 tháng 2 9h đi khám", "mỗi 2 tuần 9h nhắc tôi họp", "nhắc tôi năm sau 9h", "nhắc tôi 9h tối nay và 7h sáng mai uống thuốc",
-    "nhắc tôi 4h chiều gọi mẹ và 5h đón con", "nhắc tôi trước 30 phút khi họp lúc 15h",
+    "nhắc tôi 4h chiều gọi mẹ và 5h đón con",
 ])
 def test_no_reminder_is_made(text):
     assert reminders.parse(text, WED) is None

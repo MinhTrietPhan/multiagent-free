@@ -148,6 +148,7 @@ COMMANDS: list[Quick] = [
 ]
 
 NATURAL: list[str] = [
+    "whole:natural",
     "projects:natural",
     "save_file:natural",
     "alerts:natural",
@@ -168,7 +169,7 @@ NATURAL: list[str] = [
     "desktop:natural_app",
     "quick:natural_open",
 ]
-PRIVATE_READERS = {"controls:natural", "filework:natural", "speakers:natural", "understand:natural", "memory.about:natural", "projects:natural", "save_file:natural", "window_control:natural", "status:natural", "desktop:natural_screen", "find_files:natural",
+PRIVATE_READERS = {"whole:natural", "controls:natural", "filework:natural", "speakers:natural", "understand:natural", "memory.about:natural", "projects:natural", "save_file:natural", "window_control:natural", "status:natural", "desktop:natural_screen", "find_files:natural",
                    "brief:natural", "alerts:natural", "backup:natural"}                                      # not in a Telegram group
 
 

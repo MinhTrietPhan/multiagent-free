@@ -160,6 +160,23 @@ def _covered(left: str, right: str) -> bool:
     return not (_MORE_AFTER.search(right) or _MORE_BEFORE.search(left) or _MORE_ANYWHERE.search(f"{left} {right}"))
 
 
+_LIGHT = {"độ", "ánh", "diện", "nền", "hình", "chiếu", "đủ", "toả", "tỏa"}                  # "độ sáng", "chế độ tối", "giao diện sáng"
+
+
+def _time_words(words: list[str]) -> list[str]:
+    """The words with those that only look like a time without their accents taken out: "dịch sang tiếng anh" is no morning,
+    "giảm độ sáng" neither, "tôi" no evening. A sentence typed without accents stays as it is."""
+    low = [w.casefold().strip(".,;:!") for w in words]
+    if all(w == fold(w) for w in low):
+        return words
+    out = []
+    for i, word in enumerate(low):
+        before, after = low[i - 1] if i else "", low[i + 1] if i + 1 < len(low) else ""
+        near = re.search(r"\d|^(?:giờ|gio|phút|phut|rưỡi|ruoi|mỗi|moi|buổi|buoi)$", before) or after in {"mai", "nay", "hôm", "hom", "sớm", "som", "chủ", "chu", "thứ", "thu"}
+        out.append("·" if word == "tôi" or word == "sang" and not near or word in {"sáng", "tối"} and before in _LIGHT else words[i])
+    return out
+
+
 def find_time(text: str, now: datetime | None = None, loose: bool = False) -> tuple[dict, str] | None:
     """(rule, the sentence without its time phrase), or None when no time is named."""
     now = now or datetime.now()
@@ -173,9 +190,10 @@ def find_time(text: str, now: datetime | None = None, loose: bool = False) -> tu
         at = (now + delay).replace(microsecond=0)
         return {"kind": "at", "at": at.isoformat(timespec="seconds")}, _join(text[:start], text[end:])
     words, best = text.split(" "), None
+    timed = _time_words(words)
     for start in range(len(words)):
         for end in range(len(words), start, -1):
-            phrase = " ".join(words[start:end])
+            phrase = " ".join(timed[start:end])
             if best and end - start <= best[2] - best[1] or not _TIMEISH.search(fold(phrase)):
                 continue
             try:
@@ -188,15 +206,15 @@ def find_time(text: str, now: datetime | None = None, loose: bool = False) -> tu
         return None
     rule, start, end = best
     # "nhắc tôi thứ 6 nộp báo cáo lúc 17h": the day stands apart from the hour
-    clock = " ".join(words[start:end])
+    clock = " ".join(timed[start:end])
     for left in range(len(words)):
-        if not _DAY_START.match(fold(" ".join(words[left:]))):
+        if not _DAY_START.match(fold(" ".join(timed[left:]))):
             continue
         for right in range(min(len(words), left + 8), left, -1):
             if left < end and right > start or fold(" ".join(words[left:right])) in {"tuan", "ngay", "moi", "hang", "cach", "thang"}:
                 continue
             try:
-                both = _absolute_rule(" ".join(words[left:right]) + " " + clock, now)
+                both = _absolute_rule(" ".join(timed[left:right]) + " " + clock, now)
             except (WhenError, ValueError, KeyError, IndexError):
                 continue
             if not _covered(" ".join(words[:min(start, left)]), " ".join(words[max(end, right):])) \
@@ -276,6 +294,30 @@ def _reported(left: str, whole: str, now: datetime) -> bool:
     return bool(_SOMEONE.match(" ".join(fold(found[1]).split()) if found else folded))
 
 
+_EARLY = re.compile(r"[ ,]*\btrước\s+(?:đó\s+)?(?:khoảng\s+)?(?P<n>\d{1,3}|nửa|một|hai|ba)\s*(?P<unit>phút|p|tiếng|giờ|h|ngày)\b(?!\s+nữa)|[ ,]*\btruoc\s+(?:do\s+)?(?P<n2>\d{1,3})\s*(?P<unit2>phut|p|tieng|gio|h|ngay)\b(?!\s+nua)", re.IGNORECASE)
+
+
+def _early(text: str, now: datetime) -> tuple[str, dict, str] | None:
+    """"nhắc tôi đi họp trước 30 phút, họp lúc 3h chiều mai": the moment of the thing itself, less that much."""
+    found = _EARLY.search(text)
+    if not found:
+        return None
+    n, unit = fold(found["n"] or found["n2"]), fold(found["unit"] or found["unit2"])
+    amount = _NUMBERS.get(n) or float(n)
+    early = timedelta(minutes=amount * {"phut": 1, "p": 1, "ngay": 1440}.get(unit, 60))
+    rest = parse(f"{text[:found.start()]} {text[found.end():]}", now)
+    if not rest or rest[0] != "remind" or not rest[1].get("at"):
+        return None
+    when = datetime.fromisoformat(rest[1]["at"])
+    if when - early <= now:
+        return None
+    what = list(dict.fromkeys(p.strip(" ,.") for p in rest[2].split(",") if p.strip(" ,.")))
+    what = [re.sub(r"^khi ", "", w, flags=re.IGNORECASE) for w in what]
+    what = [w for w in what if not any(w != other and fold(w) in fold(other) for other in what)]              # "đi họp, họp"
+    said = f"{found['n'] or found['n2']} {found['unit'] or found['unit2']}"
+    return "remind", {"kind": "at", "at": (when - early).isoformat(timespec="seconds")}, _clean(f"{', '.join(what)} (lúc {when:%H:%M}, còn {said})")
+
+
 def parse(text: str, now: datetime | None = None, mode: str = "") -> tuple[str, dict, str] | None:
     """("remind", rule, text) · ("do", rule, action) · ("open", rule, sentence), or None when the sentence is neither.
     ``mode``: "remind" / "timer" when the user typed the command, so the trigger words are not needed."""
@@ -289,6 +331,8 @@ def parse(text: str, now: datetime | None = None, mode: str = "") -> tuple[str, 
         left, right = raw[:trigger.start()], raw[trigger.end():]
         if not mode and _reported(left + (" bạn" if fold(trigger.group(0)).startswith("ban ") else ""), raw, now or datetime.now()):
             return None
+        if _EARLY.search(raw):
+            return _early(raw, now or datetime.now())
         found = find_time(f"{left} {right}", now)
         if found is None and mode:
             found = find_time(f"{left} {right}", now, loose=True)
@@ -373,7 +417,7 @@ def listing(where=None, now: datetime | None = None) -> str:
     from .quick import Reply
     items = (where or store()).list()
     if not items:
-        return "Chưa có lời nhắc hay hẹn giờ nào.\n\n" + HELP
+        return "Chưa có lời nhắc hay hẹn giờ nào. Đặt bằng câu thường, ví dụ «8h tối mai nhắc tôi họp phụ huynh», «45 phút nữa tắt video»."
     lines = [f"- `{i.id}` {_icon(i.command)} {when_text(i.rule, now)} · {_label(i.command)}" for i in items]
     return Reply("\n".join(["**Đang chờ:**", *lines, "", "Xoá: `/remind xoá <id>`"]),
                  buttons=[[(f"Xoá {_label(i.command)[:24]}", f"/remind xoá {i.id}")] for i in items[:6]])
@@ -402,13 +446,16 @@ def remind_command(arg: str, ctx, now: datetime | None = None, mode: str = "remi
         return create(("remind", {"kind": "at", "at": at.isoformat(timespec="seconds")}, text), ctx, now)
     if arg == "xong":
         return "👍 Đã xong."
+    if arg == "datlai":
+        return _bring_back(ctx, now)
     if arg == "huytatmay":
         return pc.cancel_shutdown()
     try:
         parsed = parse(arg, now, mode=mode)
     except ValueError as exc:
-        return f"{exc}\n\n{HELP}"
-    return create(parsed, ctx, now) if parsed else f"Chưa rõ thời gian.\n\n{HELP}"
+        return str(exc)
+    example = "«45 phút nữa tắt video»" if mode == "timer" else "«8h tối mai nhắc tôi họp phụ huynh»"
+    return create(parsed, ctx, now) if parsed else f"Chưa rõ thời gian. Nói kèm lúc nào nhé, ví dụ {example}."
 
 
 def timer_command(arg: str, ctx, now: datetime | None = None) -> str:
@@ -461,6 +508,8 @@ def _cancel(text: str, folded: str, ctx, where=None) -> str | None:
     action = action_of(f"{what}{found['rest'] or ''}")
     if action:
         mine = [i for i in items if i.command == f"do|{action}"]
+        if not mine and action in _POWER - {"lock"}:                      # "khỏi tắt máy" while it is to go to sleep: that is what is meant
+            mine = [i for i in items if i.command.removeprefix("do|") in _POWER - {"lock"}]
         if not mine:
             return pc.cancel_shutdown() if action == "shutdown" else None
     else:
@@ -485,7 +534,51 @@ def _cancel(text: str, folded: str, ctx, where=None) -> str | None:
     if len(mine) > 1:
         return listing(where)
     (where or store()).remove(mine[0].id)
-    return f"🗑 Đã huỷ: {_label(mine[0].command)} ({when_text(mine[0].rule)})."
+    also = [i for i in items if action and i.id != mine[0].id and not i.command.startswith("remind|")]
+    more = f"\nVẫn còn chờ: {'; '.join(f'{_label(i.command)} ({when_text(i.rule)})' for i in also[:4])}." if also else ""
+    return Reply(f"🗑 Đã huỷ: {_label(mine[0].command)} ({when_text(mine[0].rule)}).{more}", buttons=[[(f"Huỷ {_label(i.command)[:24]}", f"/remind xoá {i.id}")] for i in also[:4]])
+
+
+_ALL = re.compile(rf"^{_LEAD}(?:huy(?: bo)?|xoa|bo|dep|tat)(?: (?:giup|ho)(?: (?:toi|minh))?)? (?:het|tat ca|toan bo|sach)(?: (?:cac|moi|nhung|may))*(?: cai)? "
+                  rf"(?P<what>(?:(?:loi |lich )?nhac(?: nho| viec)?|hen(?: gio)?|bao thuc|timer|gio hen)(?:(?:,| va| voi| lan| hay)* (?:(?:loi |lich )?nhac(?: nho| viec)?|hen(?: gio)?|bao thuc|timer))*)(?: dang cho| cua toi)?{_END}$")
+
+
+def _undo_path():
+    return data_dir() / "reminders_removed.json"
+
+
+def _cancel_all(text: str, folded: str, ctx, where=None) -> str | None:
+    """"huỷ hết nhắc nhở đi": all of this chat's, told by name, with one tap to have them back."""
+    from .quick import Reply
+    found = _ALL.match(folded)
+    if not found or _about_music(text):
+        return None
+    reminds, timers = bool(re.search(r"nhac|bao thuc", found["what"])), bool(re.search(r"hen|timer", found["what"]))
+    items = (where or store()).of_chat(ctx.chat_id)
+    gone = [i for i in items if reminds and i.command.startswith("remind|") or timers and not i.command.startswith("remind|")]
+    kept = [i for i in items if i not in gone]
+    also = f"\nVẫn còn chờ: {'; '.join(f'{_label(i.command)} ({when_text(i.rule)})' for i in kept[:6])}." if kept else ""
+    if not gone:
+        return f"Không có lời nhắc nào đang chờ.{also}" if reminds else f"Không có hẹn giờ nào đang chờ.{also}"
+    _undo_path().write_text(json.dumps([{"rule": i.rule, "command": i.command, "chat": ctx.chat_id} for i in gone], ensure_ascii=False), encoding="utf-8")
+    for item in gone:
+        (where or store()).remove(item.id)
+    return Reply(f"🗑 Đã huỷ {len(gone)}:\n" + "\n".join(f"- {_label(i.command)} ({when_text(i.rule)})" for i in gone[:12]) + also, buttons=[[("↩ Đặt lại hết", "/remind datlai")]])
+
+
+def _bring_back(ctx, now: datetime | None = None) -> str:
+    try:
+        saved = [i for i in json.loads(_undo_path().read_text(encoding="utf-8")) if i["chat"] == ctx.chat_id]
+        _undo_path().unlink()
+    except (OSError, ValueError, KeyError, TypeError):
+        saved = []
+    back = []
+    for item in saved:
+        try:
+            back.append((store()).add(item["rule"], item["command"], ctx.chat_id, ctx.user_id, now))
+        except ValueError:
+            continue                                                      # its time has passed meanwhile
+    return f"⏰ Đã đặt lại {len(back)}/{len(saved)}." if saved else "Không còn gì để đặt lại."
 
 
 def _change(folded: str, ctx, now: datetime | None = None, where=None) -> str | None:
@@ -585,7 +678,7 @@ def natural(text: str, ctx, now: datetime | None = None) -> str | None:
     from .quick import Reply
     folded = fold(" ".join((text or "").split())).strip(" .!")
     if "?" not in (text or "") and len(folded) <= 120:
-        if done := _cancel(text, folded, ctx) or _change(folded, ctx, now) or _before(text, folded, ctx, now):
+        if done := _cancel_all(text, folded, ctx) or _cancel(text, folded, ctx) or _change(folded, ctx, now) or _before(text, folded, ctx, now):
             return done
         if _LIST.fullmatch(folded.strip("?")) and not _about_music(text):
             return listing(now=now)

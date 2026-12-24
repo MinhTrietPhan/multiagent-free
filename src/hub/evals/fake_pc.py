@@ -166,13 +166,13 @@ class FakePC:
     def control(self, action: str, seconds: int = 0):
         if not self.video or self._chrome() is None:
             return None
-        self.did.append(action)
+        self.did.append(f"speed {seconds}" if action == "speed" else action)
         if action in {"next", "prev"}:
             self._play(f"video {'sau' if action == 'next' else 'trước'} «{self.video[:40]}»", VIDEO + ("bbbbbbbbbbb" if action == "next" else "ccccccccccc"))
         self.paused = {"pause": True, "play": False, "toggle": not self.paused}.get(action, self.paused)
         self.muted = not self.muted if action == "mute" else self.muted
         self.volume = max(0, min(100, self.volume + {"up": 15, "down": -15}.get(action, 0)))
-        self.clock = max(0.0, {"restart": 0.0, "forward": self.clock + (seconds or 30), "back": self.clock - (seconds or 15)}.get(action, self.clock))
+        self.clock = max(0.0, {"restart": 0.0, "at": float(seconds), "forward": self.clock + (seconds or 30), "back": self.clock - (seconds or 15)}.get(action, self.clock))
         return self.state()
 
     def close(self) -> bool:
@@ -254,6 +254,11 @@ class FakePC:
 
     def _start(self, path, *_args) -> None:
         self.did.append(f"file {Path(path).name}")
+
+    def _bin(self, home: Path, path: Path) -> None:
+        self.did.append(f"trash {path.name}")
+        (home / "bin").mkdir(exist_ok=True)
+        path.rename(home / "bin" / f"{len(self.did)} {path.name}")
 
     def _power(self, name: str, said: str):
         def go(*_args, **_kwargs) -> str:

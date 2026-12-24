@@ -633,7 +633,9 @@ def natural_reply(text: str, opener=None, fetch=_search_page, press=None, key: s
     # The reply when the hub should just open/play/control something (0 requests); None means "not for us".
     if not enabled() or intent.no_wish(text or ""):
         return None
-    from . import playing
+    from . import playing, whole
+    if press is None and opener is None and whole.leftover(text):
+        return None                                          # "tắt nhạc rồi viết một bài thơ": the chat agent does both
     asked, on_screen = playing.strip_screen_words(" ".join((text or "").split()))       # "… rồi chiếu lên màn hình"
     if opener is None and playing.ready() and (window := playing.action_of(text)):
         rest = parse_natural(asked)                          # "mở youtube Doraemon full màn hình" still names a video
