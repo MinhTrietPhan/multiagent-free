@@ -87,7 +87,7 @@ RESET = {
     "approved_scope": [], "auto_applied": False, "auto_repairs": [], "group_id": "", "failure_sig": "", "failure_trail": [], "stalled": "",
     "plan_cmd": "", "plan": {}, "plan_feedback": "", "plan_revisions": 0, "plan_index": -1, "step_files": [],
     "step_noop": "", "step_log_start": 0, "diagnosis": {}, "diagnosis_reply": "", "repro_pending": False, "read_pending": False,
-    "journal": [], "hints": [], "escalated": "", "failure_counts": [], "budget_bonus": 0, "dry_run": {}, "not_tried": "", "unseen": False,
+    "web_notes": [], "journal": [], "hints": [], "escalated": "", "failure_counts": [], "budget_bonus": 0, "dry_run": {}, "not_tried": "", "unseen": False,
     "review_notes": [], "talk": "",
 }
 ROUND_RESET = {"approved_scope": [], "group_id": "", "failure_sig": "", "failure_trail": [], "stalled": "", "auto_applied": False}
@@ -730,6 +730,10 @@ class CodeNodes:
         journal = list(state.get("journal") or [])
         hints = list(state.get("hints") or [])
         query, known, used = self.look_up(state, settings)
+        notes = ([] if known.startswith("LỖI") else [query, known]) if query else state.get("web_notes") or []
+        if notes and not query:                              # a repair works from the same sources, it does not search again
+            scratch.add(0, f"research `{notes[0]}` (đã tra ở lượt trước)", notes[1])
+            researched = 1
         if query:
             header = f"research `{query}`"
             scratch.add(0, header, known)
@@ -746,7 +750,7 @@ class CodeNodes:
             if not budget.try_spend():
                 return {"error": f"Vượt giới hạn max_tool_calls={settings.max_tool_calls}; dừng để tránh tốn token.",
                         "llm_calls": llm_calls, "explore_log": trace}
-            tools_left = max(0, settings.explore_rounds - turns)
+            tools_left = max(0, settings.explore_rounds - turns) if llm_calls + 1 < settings.max_llm_calls else 0       # the last request writes
             for hint in hint_box.take_hints():       # sent by the user while the agent works (/hint …)
                 hints.append(hint)
                 journal = journal_add({"journal": journal}, f"Người dùng gợi ý: {hint}")
@@ -794,10 +798,12 @@ class CodeNodes:
                 nudge = REFUSAL_NUDGE.format(reason=(step.analysis or "(không có)").strip()[:400])
                 progress("Gemini chưa đề xuất gì: yêu cầu làm lại…")
                 continue
+            if calls and not step.edits and llm_calls >= settings.max_llm_calls:
+                continue             # told to write and still looking: the budget is what ended it, and that is said
             if step.edits or not calls or tools_left <= 0:
                 break
             turns += 1
-            ran = 0
+            ran = refused = 0
             for call in calls:
                 header = describe_call(call)
                 sig = call_signature(call)
@@ -817,7 +823,7 @@ class CodeNodes:
                         if not settings.web_research:
                             raise ValueError("web_research=false: người dùng tắt tra web")
                         if researched >= MAX_RESEARCH:
-                            raise ValueError(f"tối đa {MAX_RESEARCH} lần research mỗi lượt đề xuất")
+                            raise ValueError("đã tra web rồi: dùng kết quả research phía trên" if notes else f"tối đa {MAX_RESEARCH} lần research mỗi lượt đề xuất")
                         if llm_calls + RESEARCH_COST + 1 > settings.max_llm_calls:
                             raise ValueError("không đủ ngân sách request (max_llm_calls) để tra web; dùng điều đã biết")
                         query = check_research_query(research_query(call))
@@ -831,8 +837,11 @@ class CodeNodes:
                     except Exception as exc:          # network, research deps missing...: never fatal
                         result = f"LỖI: research thất bại ({type(exc).__name__}: {exc})"
                     scratch.add(turns, header, result)
-                    trace.append(header)
                     ran += 1
+                    if result.startswith("BỊ CHẶN"):
+                        refused += 1             # not looked up, so the report does not say it was
+                    else:
+                        trace.append(header)
                     continue
                 progress(f"Công cụ: {header}")
                 tests_run += call.get("tool") in RUNS
@@ -843,12 +852,14 @@ class CodeNodes:
                 ran += 1
                 if read_path and read_path not in shown:
                     shown.append(read_path)
+            if refused and refused == ran:
+                turns = settings.explore_rounds          # asked only for what it may not have: the next answer writes
             if not ran:          # only repeats or nothing allowed: another turn would see nothing new
                 break
         return {"proposal": step.model_dump(exclude={"tool_calls"}), "model_key": key,
                 "proposal_model": TRACKER.last_model, "tool_calls": budget.used,
                 "llm_calls": llm_calls, "context": context, "context_files": shown, "explore_log": trace,
-                "journal": journal, "hints": hints}
+                "journal": journal, "hints": hints, "web_notes": notes}
 
     def validate(self, state: CodeState) -> dict:
         proposal = state.get("proposal") or {}

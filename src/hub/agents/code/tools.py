@@ -661,6 +661,8 @@ def _ends_with_newline(content: str) -> str:
 
 def _replace_file(rel: str, text: str | None, original: str | None, content: str, elsewhere: str, rules: _Rules) -> str:
     """The whole file written again: refused when it looks cut off or loses what the user has."""
+    if text is None and content.strip() and re.search(rf"(?<![\w-]){re.escape(Path(rel).name)}(?!\w)", rules.request or ""):
+        return _ends_with_newline(content)                 # the new file the user named, all of it: only the word for it is wrong
     if text is None:
         raise _BadEdit(f"{rel}: action replace nhưng file chưa tồn tại; dùng create.")
     if not content.strip():

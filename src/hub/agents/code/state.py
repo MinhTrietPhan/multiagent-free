@@ -38,6 +38,7 @@ class CodeState(TypedDict, total=False):
     diagnosis_reply: str    # report-only / nothing found: the reply, without any request
     read_pending: bool      # no check found anything: the read_code node looks for logic bugs (bughunt.py, 1 request)
     repro_pending: bool     # a described logic bug no check shows: the repro node writes a script first
+    web_notes: list[str]    # [question, what the web said] read before the first line of code: repairs need it too
     journal: list[str]      # investigation log: what was established / ruled out, each repair and its result
     hints: list[str]        # messages the user sent while the agent was working (read at each pass)
     escalated: str          # model key used after the repairs got stuck with the first one ("" = not escalated)

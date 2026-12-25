@@ -131,6 +131,18 @@ def test_an_agent_written_as_a_command_gets_the_turn(done):
     assert message.name == "research" and message.content == "tra: giá vàng hôm nay"
 
 
+def test_after_a_command_that_failed_the_turn_can_still_go_to_the_right_agent(done):
+    done.answers["app"] = quick.Reply("Không thấy ứng dụng đó.", ok=False)
+    llm = ScriptedLLM("```do\n/app excel\n```", '```handoff\n{"agent": "research", "task": "giá vàng hôm nay"}\n```')
+    assert ask(llm, "cái đó bây giờ bao nhiêu rồi nhỉ").name == "research" and "CHUYỂN VIỆC" in llm.prompts[1]
+
+
+def test_after_something_was_done_the_turn_stays(done):
+    done.answers["app"] = quick.Reply("Không thấy ứng dụng đó.", ok=False)
+    llm = ScriptedLLM("```do\n/youtube nhạc\n/app excel\n```", "Đã mở nhạc, không có Excel.")
+    assert ask(llm, "bật nhạc với cái app kia đi").name == "chat" and "CHUYỂN VIỆC" not in llm.prompts[1]
+
+
 def test_no_chat_behind_the_turn_no_powers(done):
     llm = ScriptedLLM("Tôi đã mở YouTube.")
     assert ask(llm, "ê cái đó đâu rồi", ctx=None).content == "Tôi đã mở YouTube." and "LÀM VIỆC TRÊN MÁY" not in llm.prompts[0]

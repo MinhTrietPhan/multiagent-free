@@ -324,6 +324,21 @@ def _broken_work(text: str, last_agent: str | None, in_project: bool) -> bool:
     return complains(text)
 
 
+_WRITES_CODE = re.compile(r"\b(?:viết|tạo|code|thêm|sửa|cài đặt|implement|dựng|làm)\b(?P<what>.*)$")
+_CODE_THING = re.compile(r"\b(?:code|hàm|script|class|module|chương trình|endpoint|thuật toán)\b")
+
+
+def _studies_then_codes(original: str, in_project: bool) -> bool:
+    """Something to read on the web, and code to write from it. Both words in one sentence are one job, not a choice between
+    two agents. Code is a file with its name, or in a project also "hàm", "script"…; a report or a post is not."""
+    from .agents.code.vague import to_look_up
+    if not to_look_up(original):
+        return False
+    then = re.search(r"\b(?:rồi|xong|sau đó|và|dựa)\b(.*)|[,;.]\s*(.*)", original.casefold())
+    written = _WRITES_CODE.search((then[1] or then[2] or "") if then else "")
+    return bool(written and (_CODE_FILE.search(written["what"]) or in_project and _CODE_THING.search(written["what"])))
+
+
 def keyword_route(request: str, names: list[str], last_agent: str | None = None, in_project: bool = False, talk: str = "") -> str | None:
     """Python routing for unambiguous messages; ``None`` means "ask the LLM".
 
@@ -396,6 +411,8 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
         return "code"                   # a complaint is work, not a question: evidence first, then the fix
     if "code" in names and wants_new_project(original):
         return "code"                   # "làm cho tôi game rắn ở desktop": build a new project
+    if "code" in names and not _URL.search(text) and _studies_then_codes(original, in_project):
+        return "code"                   # "nghiên cứu … trên mạng rồi viết file a.py": it reads the web first, then writes the file
     if "code" in names and _OWN_WORK.search(text):
         from .agents.code.diagnose import wants_diagnosis
         if wants_diagnosis(text) and not re.match(r"\s*(?:tại sao|vì sao|sao)\b", text):

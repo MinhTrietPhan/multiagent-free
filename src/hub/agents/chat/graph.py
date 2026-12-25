@@ -364,7 +364,7 @@ def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, chec
         system = SYSTEM.format(capabilities=capabilities())
         ctx = hands.current()
         acts, done = state.get("act_round") or 0, state.get("act_log") or []
-        targets = [] if log or done else list(state.get("handoff_targets") or [])
+        targets = [] if log or any(i["ok"] for i in done) else list(state.get("handoff_targets") or [])      # what failed changed nothing: it may still go to the right agent
         if targets:
             system += HANDOFF_RULES.format(agents=render_handoff_agents(targets))
         if ctx is not None and not log:

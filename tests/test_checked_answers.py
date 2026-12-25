@@ -111,6 +111,29 @@ def test_what_to_read_on_the_web_before_writing():
         assert vague.to_look_up(text) == ""
 
 
+ALL = ["qa", "search", "context", "research", "code", "git", "run", "data", "browse", "web", "pc", "task", "chat"]
+
+
+@pytest.mark.parametrize("in_project", [True, False])
+@pytest.mark.parametrize("text", [
+    "nghiên cứu cách tính âm lịch Việt Nam trên mạng rồi viết file amlich.py đổi ngày dương sang âm, viết test và kiểm tra lại code",
+    "tìm hiểu trên mạng cách tính thuế thu nhập rồi tạo file thue.py", "tra trên web công thức tính BMI, sau đó viết bmi.js"])
+def test_look_up_then_write_a_file_is_work_for_the_code_agent(text, in_project):
+    assert supervisor.keyword_route(text, ALL, in_project=in_project) == "code"
+
+
+@pytest.mark.parametrize("text", [
+    "nghiên cứu thị trường cà phê trên mạng rồi viết báo cáo", "tìm trên mạng giá vàng hôm nay", "nghiên cứu cách tính thuế trên mạng rồi viết bài đăng facebook",
+    "tìm hiểu trên mạng lịch sử python rồi tạo bảng so sánh", "nghiên cứu trên mạng thư viện requests"])
+def test_look_up_then_write_words_is_not(text):
+    assert supervisor.keyword_route(text, ALL, in_project=True) != "code"
+
+
+def test_a_function_only_belongs_to_code_inside_a_project():
+    text = "nghiên cứu trên mạng cách tính khoảng cách hai toạ độ rồi viết hàm tính"
+    assert supervisor.keyword_route(text, ALL, in_project=True) == "code" and supervisor.keyword_route(text, ALL, in_project=False) != "code"
+
+
 def test_the_web_is_read_before_the_code_is_written(project, tmp_path):  # noqa: F811
     from hub.agents.code.graph import build_code_graph
     from hub.graph import build_hub
@@ -122,6 +145,34 @@ def test_the_web_is_read_before_the_code_is_written(project, tmp_path):  # noqa:
     spec = AgentSpec("code", "x", build_code_graph(llm_factory=lambda _k: llm, backup_root=tmp_path / "bk", researcher=research))
     run(build_hub([spec], llm_factory=lambda: None), "nghiên cứu cách tính âm lịch trên mạng rồi viết file src/lich.py", ["y"])
     assert len(asked) == 1 and "CÔNG THỨC MẪU 123" in str(llm.proposal_prompts[0])
+
+
+def test_a_repair_keeps_what_the_web_said_and_does_not_search_again(project, tmp_path):  # noqa: F811
+    from hub.agents.code.graph import build_code_graph
+    from hub.graph import build_hub
+    asked = []
+    again = {"analysis": "tra thêm", "edits": [], "tool_calls": [{"tool": "research", "pattern": "cách tính âm lịch python"}]}
+    llm = FakeLLM([proposal({"path": "src/lich.py", "action": "create", "content": "def f(:\n    return 1\n"}), again,
+                   proposal({"path": "src/lich.py", "action": "create", "content": "def f():\n    return 1\n"})])
+
+    def research(query):
+        asked.append(query)
+        return "CÔNG THỨC MẪU 123", 1
+    spec = AgentSpec("code", "x", build_code_graph(llm_factory=lambda _k: llm, backup_root=tmp_path / "bk", researcher=research))
+    run(build_hub([spec], llm_factory=lambda: None), "nghiên cứu cách tính âm lịch trên mạng rồi viết file src/lich.py", ["y", "y"])
+    assert len(asked) == 1 and all("CÔNG THỨC MẪU 123" in str(p) for p in llm.proposal_prompts) and len(llm.proposal_prompts) == 3
+    assert "đã tra web rồi" in str(llm.proposal_prompts[2]) and "HẾT lượt công cụ" in str(llm.proposal_prompts[2]) and (project / "src" / "lich.py").is_file()
+
+
+def test_the_last_request_writes_instead_of_looking_again(project, tmp_path):  # noqa: F811
+    from test_code_agent import write_settings
+    write_settings(tmp_path, max_llm_calls=3)
+    look = lambda n: {"analysis": "xem thêm", "edits": [], "tool_calls": [{"tool": "grep", "pattern": f"add{n}"}]}  # noqa: E731
+    done = {**proposal({"path": "src/moi.py", "action": "create", "content": "X = 1\n"}), "tool_calls": [{"tool": "grep", "pattern": "x"}]}
+    llm = FakeLLM([look(1), look(2), done])
+    run(make_app(llm, tmp_path), "viết file src/moi.py có hằng số X", ["y"])
+    assert (project / "src" / "moi.py").is_file() and llm.calls == 3
+    assert "Lượt công cụ còn lại" in str(llm.proposal_prompts[1]) and "Lượt công cụ còn lại" not in str(llm.proposal_prompts[2])
 
 
 # ---------------------------------------------------------------------------- limits

@@ -57,6 +57,8 @@ def test_replace_rewrites_existing_file(project):
     assert not errors and changes[0]["action"] == "modify" and "+    return b + a" in changes[0]["diff"]
     _, errors, _ = ct.build_changes(project, [{"path": "src/new.py", "action": "replace", "content": "x = 1\n"}])
     assert errors and "dùng create" in errors[0]
+    changes, errors, _ = ct.build_changes(project, [{"path": "src/new.py", "action": "replace", "content": "x = 1\n"}], request="viết file new.py")
+    assert not errors and changes[0]["action"] == "create"                  # the file they asked for: only the word was wrong
     _, errors, _ = ct.build_changes(project, [{"path": "src/calc.py", "action": "create", "content": "x = 1\n"}])
     assert "replace" in errors[0]
 
