@@ -153,8 +153,12 @@ _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, lik
 
 
 def _search_page(query: str) -> str:
-    url = ("https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(query)
-           + "&sp=EgIQAQ%253D%253D")                       # videos only (no channels, playlists, shorts shelf)
+    return youtube_page("https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(query)
+                        + "&sp=EgIQAQ%253D%253D")          # videos only (no channels, playlists, shorts shelf)
+
+
+def youtube_page(url: str) -> str:
+    """A public page of YouTube in Vietnamese: titles as they were written, not translated."""
     request = urllib.request.Request(url, headers={"User-Agent": _UA, "Accept-Language": "vi,en;q=0.8",
                                                    "Cookie": "CONSENT=YES+1; SOCS=CAI"})
     with urllib.request.urlopen(request, timeout=12) as response:

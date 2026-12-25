@@ -196,6 +196,12 @@ class HubSession:
             done = quick.natural(text, self._quick_context(chat_id, root))      # "mở youtube …": code, 0 requests
             if done:
                 return self._local("open", done, emit)
+        if len(files) == 1 and not text.startswith("/"):                      # the audience retention file of YouTube Studio, or the subtitles it asked for
+            from ... import retention
+            ctx = self._quick_context(chat_id, root)
+            if retention.looks_like(files[0]) or files[0].suffix.casefold() in retention.SUBTITLES and retention.waiting(ctx):
+                command, arg = quick.find(retention.command_for(files[0], text))
+                return self._quick(chat_id, command, arg, text or files[0].name, root, emit)
         from ...cli import parse_route
         from ...registry import AGENTS
         forced, body = parse_route(text, [a.name for a in AGENTS])

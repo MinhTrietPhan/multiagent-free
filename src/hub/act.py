@@ -60,6 +60,9 @@ ACTIONS: dict[str, tuple[str, str]] = {
     "screen": (": chụp màn hình gửi cho người dùng", ""),
     "look": ("<câu hỏi>: nhìn vào màn hình rồi trả lời (chỉ khi người dùng muốn bạn xem màn hình; 1 request)", ""),
     "video": ("<link YouTube hoặc đường dẫn file> <câu hỏi>: xem video (cả hình và tiếng) rồi trả lời; không có link thì là video người dùng vừa gửi hoặc vừa hỏi (1 request)", READ),
+    "viral": ("<@kênh | link kênh | kênh <tên> | chủ đề> [shorts]: tìm video được xem nhiều gấp mấy lần mức thường của chính kênh đó (0 request)", READ),
+    "niche": ("<link kênh | @kênh | ngách> <câu hỏi>: ngách YouTube còn làm được không, đông không; so các kênh cùng ngách (2 request)", READ),
+    "retention": ("(trống): đọc file giữ chân người xem của YouTube Studio mà người dùng vừa gửi hoặc vừa tải về, chỉ ra người xem bỏ đi ở đâu (0 request)", READ),
     "remind": ("<khi nào> <việc>: đặt nhắc việc, vd /remind 17h chiều nay gọi cho mẹ. /remind (trống): xem danh sách", READ),
     "timer": ("<khi nào> <tắt video | tắt tiếng | khoá máy | tắt máy | mở …>: hẹn giờ cho máy", READ),
     "canh": ("<việc> xong thì báo tôi | tải xong thì tắt máy | bitcoin dưới 60k thì báo tôi | hết video này thì tắt máy: chờ một ứng dụng đang mở, file đang tải, video, giá coin/ngoại tệ rồi báo hoặc tắt máy. "
@@ -214,6 +217,9 @@ _TOPICS = {
     "clip": re.compile(r"\b(?:clipboard|copy|chep|dan|paste|bo nho tam)\b"),
     "record": re.compile(r"\b(?:quay|ghi)\b"),
     "video": re.compile(r"\b(?:video|clip|phim|youtube|youtu|phut|doan|giay)\b"),
+    "viral": re.compile(r"\b(?:video|clip|shorts?|kenh|ngach|youtube)\b"),
+    "niche": re.compile(r"\b(?:ngach|niche|kenh|youtube)\b"),
+    "retention": re.compile(r"\b(?:giu chan|retention|nguoi xem|bo di|thoat|studio)\b"),
     "folder": re.compile(r"\b(?:file|tep|thu muc|folder|desktop|downloads?|documents?|anh|hinh|video|tai lieu|pdf|word|excel|zip|no)\b|\.\w{2,4}\b"),
     "file": re.compile(r"\b(?:file|tep|anh|hinh|pdf|video|thu muc|folder|nen|zip|nhac|mp3|o [c-h]|dung luong|nang|jpg|png)\b")}
 

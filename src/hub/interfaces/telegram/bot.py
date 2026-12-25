@@ -41,7 +41,7 @@ from ...documents import DocumentError, answer_document, check_name, extract_tex
 from ...images import (PRIVACY_NOTE, ImageError, answer_images, describe_images, images_enabled, is_image_path,
                        load_image, max_image_bytes, with_image_text)
 from ...privacy import is_secret_name
-from ... import menu, speak, video, voice
+from ... import menu, retention, speak, video, voice
 from ...attachments import attachments_in, safe_upload_name
 from ...faults import swallowed
 from ...review import run_review
@@ -1528,10 +1528,12 @@ class BotHandlers:
             await self.receive_video(update, document, name)
             return
         data_file = Path(name).suffix.lower() in DATA_UPLOADS     # spreadsheets go to the Data Agent
+        words = Path(name).suffix.lower() in retention.SUBTITLES and retention.waiting(self.hub.quick_context(update.effective_user.id, chat.id))
+        from_studio = words or Path(name).suffix.lower() in retention.KINDS       # YouTube Studio: a csv or a zip
         try:
-            if data_file and is_secret_name(Path(name).name):
+            if (data_file or from_studio) and is_secret_name(Path(name).name):
                 raise DocumentError(f"Từ chối đọc {Path(name).name}: tên file giống file bí mật.")
-            if not data_file:
+            if not data_file and not from_studio:
                 check_name(name)             # secret-looking names are refused before any download
         except DocumentError as exc:
             await _send_text(message, str(exc))
@@ -1557,6 +1559,17 @@ class BotHandlers:
             await _send_text(message, too_big)
             return
         clear_uploads(self.store, chat.id, keep=5)       # keep only the newest few uploads per chat
+        if words or from_studio and await asyncio.to_thread(retention.looks_like, target):
+            user, request = update.effective_user, retention.command_for(target, message.caption or "")
+            await self.answer_with_status(update, lambda progress: self.hub.run_message(user.id, chat.id, request, on_progress=progress))
+            return
+        if Path(name).suffix.lower() == ".zip":          # any other zip: refused as before
+            target.unlink(missing_ok=True)
+            try:
+                check_name(name)
+            except DocumentError as exc:
+                await _send_text(message, str(exc))
+            return
         if data_file:                                # 0 requests for the overview and plain questions
             request = f'/data "{target}" | {(message.caption or "").strip()}'.rstrip(" |")
             user = update.effective_user

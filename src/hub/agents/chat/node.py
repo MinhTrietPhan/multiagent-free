@@ -45,11 +45,12 @@ CAPABILITIES = """\
 - Tạo dự án MỚI chạy được ngay: `/code tạo dự án game rắn ở desktop` (hoặc `... tại D:\\Projects`); agent tạo thư mục mới,
   cho xem diff, rồi xin phép trước khi cài thư viện (`pip install`, `npm install`) và tự chạy thử để sửa lỗi.
 - Research web có nguồn: `/research so sánh FastAPI và Django`, `/research giá vàng SJC hôm nay`, `/research tin AI hôm nay`, kiểm chứng tin đồn;
-  tự đọc, đi theo link, trả lời có trích dẫn. Sâu hơn: `/research deep ...`; dán link để tóm tắt trang.
+  tự đọc, đi theo link, trả lời có trích dẫn. Sâu hơn: `/research deep ...`; dán link để tóm tắt trang; link ứng dụng kèm «cách dùng» thì chỉ từng bước (trang không nói thì tự tìm trang trợ giúp, bài viết, video hướng dẫn).
 - Git có bước duyệt: `/git` (trạng thái), `/git diff`, `/git branch <tên>`, `/git commit` (Gemini viết message), `/git commit push`, `/git pr` (mở pull request qua GitHub CLI).
 - Review thay đổi chưa commit: `/review`. Hỏi tài liệu PDF/DOCX/TXT: `/doc <file> | <câu hỏi>` hoặc đính kèm file.
 - Ảnh (ảnh chụp lỗi, sơ đồ): VS Code dán Ctrl+V, CLI `/paste`, Telegram gửi ảnh.
 - Xem video rồi tóm tắt, trả lời kèm mốc thời gian (hình và tiếng, 1 request): dán link YouTube, gửi video cho bot Telegram (tới 20 MB), nói tên hoặc đường dẫn file trên máy (`/video`).
+- Cho người làm YouTube: dán link kênh (xem kênh đang ra sao), hỏi «ngách này còn làm tốt không» (`/niche`, so các kênh cùng ngách, 2 request); `/viral @kênh` hoặc chủ đề (video nào gấp mấy lần mức thường của kênh, 0 request); gửi file giữ chân người xem của YouTube Studio để biết người xem bỏ đi ở đâu, rồi dán link video để biết lúc đó video nói gì (`/retention`).
 - Tạo PROJECT_CONTEXT.md cho dự án: `/context`.
 - Phát YouTube trong Chrome của người dùng (một tab, video sau dùng lại tab đó), tự lên trước và toàn màn hình: nói "mở youtube …", "tìm video …" (hiện 5 video để chọn),
   "toàn màn hình", "video tiếp theo", "đưa youtube lên màn hình", "đóng youtube" (không tốn request).

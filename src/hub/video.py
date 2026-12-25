@@ -238,8 +238,8 @@ _LENGTH = re.compile(r"^Độ dài: ([\d:]+)$", re.MULTILINE)
 _LIVE = re.compile(r"^Loại: phát trực tiếp$", re.MULTILINE)
 
 
-def watch_youtube(url: str, question: str = "", page: str = "", llm_factory=None) -> str:
-    """The answer alone. ``page``: what the YouTube page says (title, channel, length, description)."""
+def watch_youtube(url: str, question: str = "", page: str = "", llm_factory=None, prompt: str = "") -> str:
+    """The answer alone. ``page``: what the YouTube page says (title, channel, length, description). ``prompt``: instead of the usual one."""
     from .agents.research.collectors.sites import youtube_id
     video = youtube_id(url)
     if not enabled():
@@ -254,7 +254,7 @@ def watch_youtube(url: str, question: str = "", page: str = "", llm_factory=None
     block = _with_part({"type": "media", "mime_type": "video/mp4", "file_uri": f"https://www.youtube.com/watch?v={video}"},
                        start, end, (end or length) - start)
     page = re.sub(r"\n+\(Không có lời thoại:.*?\)\s*$", "", page, flags=re.DOTALL)
-    answer = _ask(block, build_prompt(question, "YouTube", page[:3000]), llm_factory)
+    answer = _ask(block, prompt or build_prompt(question, "YouTube", page[:3000]), llm_factory)
     return "\n\n".join(filter(None, [answer, _seen(start, end, length)]))
 
 

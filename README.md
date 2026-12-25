@@ -1129,6 +1129,7 @@ src/hub/
 ├── code_search.py                                           # tìm code theo nghĩa (BM25 + embedding tuỳ chọn)
 ├── review.py, pr_review.py, review_store.py                 # /review, /review pr, góp ý cho /code sửa theo review
 ├── voice.py, images.py, video.py, documents.py              # tin nhắn thoại, ảnh, video, PDF/DOCX
+├── niche.py, outliers.py, retention.py                    # cho người làm YouTube: ngách, video vượt trội, giữ chân người xem
 ├── agents/  chat, qa, search, context, research, code, git, run, data, browse
 └── interfaces/  telegram, vscode, web                            # (CLI: cli.py, MCP: mcp_server.py)
 ```
@@ -1158,6 +1159,7 @@ Research chạy như một người tra cứu: **lập kế hoạch → tìm →
 - **Fetch**: chỉ HTTP(S), chặn localhost/IP nội bộ, giới hạn redirect, timeout, 2 MB/trang.
   - Trafilatura trích nội dung **giữ bảng** (markdown). **PDF** đọc bằng pypdf (≤15 MB, 60 trang). Lưu tới 150 link ra của mỗi trang để bước đọc chọn mở tiếp.
   - Playwright là fallback cho trang render JS và cho link Google News (chờ chuyển hướng tới bài gốc).
+  - **Hỏi cách dùng một ứng dụng** ([howto.py](src/hub/agents/research/howto.py)): dán link kèm "chỉ tôi cách dùng", "cách thêm phụ đề". Trang có các bước thì trả lời ngay (1 request). Trang chỉ quảng cáo, chặn bot hoặc không có chữ thì hub tự mở trung tâm trợ giúp của ứng dụng, tìm bài viết, viết các bước kèm nguồn; vẫn thiếu thì Gemini xem 1-2 video YouTube hướng dẫn, dài tối đa 25 phút (tổng 1-4 request, khoảng 10-30 giây). Chỉ tên ứng dụng và câu hỏi được đem đi tìm, không gửi cả link. Không xem được phần sau đăng nhập.
   - **Trang khó đọc bằng HTML được đọc qua dữ liệu công khai của chính trang đó** ([collectors/sites.py](src/hub/agents/research/collectors/sites.py), 0 request, không cần key):
 
     | Trang | Đọc được gì |
@@ -1330,6 +1332,9 @@ Các lệnh dưới đây chạy bằng code nên đa số **không tốn reques
 | `/screen` | Chụp màn hình gửi về | 0 |
 | `/look` · "màn hình đang báo lỗi gì" | Nhìn màn hình rồi trả lời. Ảnh màn hình được gửi lên Gemini; tắt bằng `HUB_IMAGES=false` | 1 |
 | `/video` · "tóm tắt video <link YouTube>" · "video buổi học trong downloads nói gì" | Xem video (hình và tiếng) rồi trả lời kèm mốc thời gian ([Xem video](#xem-video)) | 1 |
+| `/viral` · "kênh @tenkenh video nào vượt trội" · "tìm video vượt trội ngách nấu ăn" | Video được xem gấp mấy lần mức thường của chính kênh đó; «vì sao video số 1 nhiều người xem» thì Gemini xem và phân tích ([Cho người làm YouTube](#cho-người-làm-youtube)) | 0 (phân tích: 1) |
+| `/niche` · dán link kênh kèm "ngách này còn làm tốt không" · "ngách nấu ăn cho bé còn làm được không" | So các kênh cùng ngách rồi trả lời ([Cho người làm YouTube](#cho-người-làm-youtube)) | 2 |
+| `/retention` · gửi file giữ chân của YouTube Studio · "phân tích giữ chân" | Người xem bỏ đi ở đâu; dán link video thì biết lúc đó video nói gì | 0 (xem video: 1) |
 | `/find` · "gửi tôi file hợp đồng trong Downloads" | Tìm file theo tên rồi gửi (tối đa 49 MB; không bao giờ gửi `.env`, khoá, kho mật khẩu) | 0 |
 | `/folder` · "tạo thư mục ảnh tết ngoài desktop" · "đổi tên nó thành …" · "xoá file đó" | Xem, tạo, đổi tên, chuyển, chép, bỏ vào thùng rác (hỏi trước), đọc file chữ; "nó" là file vừa nói tới | 0 |
 | `/fact` · "250 đô là nhiêu" · "hôm nay âm lịch ngày mấy" · "còn mấy ngày nữa tới tết" | Tỷ giá Vietcombank, giá coin, âm lịch, đếm ngày, số request đã dùng hôm nay | 0 |
@@ -1383,6 +1388,24 @@ Gemini xem cả hình lẫn tiếng rồi tóm tắt hoặc trả lời, kèm m�
 - Gemini xem tối đa 1 hình mỗi giây, video dài thì thưa hơn, nên có thể sót cảnh quá nhanh.
 - File nặng hơn 20 MB hoặc loại Gemini không đọc (mkv, avi…) được thu nhỏ trên máy trước khi gửi (cần `ffmpeg`); file gốc giữ nguyên.
 - Video được gửi lên Google, hình và tiếng không che được. Tắt hẳn: `HUB_VIDEO=false`. File trên máy hỏi từ Telegram thì cần mã PIN (nếu đã đặt).
+
+### Cho người làm YouTube
+
+**Ngách còn làm được không** ([niche.py](src/hub/niche.py)): dán link kênh rồi hỏi "ngách kênh này còn làm tốt không", hoặc "ngách nấu ăn cho bé cạnh tranh không". Model đặt tên ngách và từ khoá; code tìm trên YouTube, mở tối đa 20 kênh, đếm mức lượt xem thường, đang lên hay xuống, bao lâu ra một video; model bỏ kênh khác loại rồi trả lời từ các số đó (2 request, 10-20 giây). Chỉ dán link kênh, không hỏi gì: xem kênh đó đang ra sao (0 request). Hub không biết thu nhập và lượng tìm kiếm.
+
+**Video vượt trội** ([outliers.py](src/hub/outliers.py)): lượt xem của mỗi video được so với trung vị các video mới nhất của chính kênh đó, nên kênh nhỏ có một video nổ cũng được tìm thấy. Đọc trang công khai của YouTube, không cần key, 0 request.
+
+- Một kênh: "kênh @tenkenh video nào vượt trội", "kênh chíp siêu năng video nào viral", hoặc `/viral <link kênh>`. Nhiều kênh: `/viral @kenh1 @kenh2`. Thêm chữ `shorts` để xem Shorts.
+- Một chủ đề: "tìm video vượt trội ngách nấu ăn". Hub lấy tối đa 8 kênh từ kết quả tìm của YouTube, nên có thể lẫn kênh ngoài chủ đề; chỉ hiện video trong 1 năm gần đây.
+- "vì sao video số 1 nhiều người xem": Gemini xem video đó rồi phân tích (1 request).
+- Chỉ tính các video trên trang đầu của kênh (khoảng 30 video mới nhất); kênh dưới 6 video thì bỏ qua.
+
+**Giữ chân người xem** ([retention.py](src/hub/retention.py)): YouTube Studio trên máy tính → chọn video → Số liệu phân tích → Mức độ tương tác → biểu đồ giữ chân người xem → nút tải xuống.
+
+1. Gửi file đó (csv, xlsx hoặc zip) cho bot, kéo vào cửa sổ chat, hoặc để trong Downloads rồi nói "phân tích giữ chân" (0 request).
+2. Dán link video công khai: Gemini xem các đoạn người xem bỏ đi và nói lúc đó video có gì (1 request). Video chưa công khai thì gửi file phụ đề `.srt`, hub ghép lời nói vào từng đoạn (0 request).
+
+Studio ghi vị trí theo phần trăm, nên cần link, file `.srt` hoặc câu "dài 10:32" để đổi ra phút giây.
 
 ### Plugin và skill tự dùng
 

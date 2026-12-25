@@ -126,6 +126,11 @@ COMMANDS: list[Quick] = [
     Quick("folder", "<việc>", "Thư mục và file: xem có gì, tạo, đổi tên, chuyển, đọc, bỏ vào thùng rác", "folders:folder_command", private=True),
     Quick("file", "<việc>", "Gộp, tách PDF · đổi, giảm dung lượng ảnh · nén, giải nén · cắt video, tách nhạc · tìm file nặng", "filework:file_command", private=True),
     Quick("video", "<link YouTube | file> <câu hỏi>", "Xem video rồi tóm tắt, trả lời: link YouTube, file trên máy, video vừa gửi", "video:video_command", llm=True, private=True),
+    Quick("retention", "[file | xem <link YouTube>] [dài 10:32]", "Người xem bỏ video ở đâu: đọc file giữ chân của YouTube Studio; «xem»: Gemini xem lúc đó video nói gì",
+          "retention:retention_command", llm="xem", private=True),
+    Quick("viral", "<kênh | chủ đề> | xem <số>", "Video vượt trội: so với mức thường của chính kênh đó; «xem»: vì sao nhiều người xem",
+          "outliers:viral_command", llm="xem"),
+    Quick("niche", "<link kênh | ngách> [câu hỏi]", "Ngách YouTube còn làm được không: so các kênh cùng ngách rồi trả lời", "niche:niche_command", llm=True),
     Quick("youtube", "<từ khoá> | tìm <từ khoá>", "Phát video YouTube trên máy tính; «tìm»: hiện 5 video để chọn",
           "opener:youtube_quick"),
     Quick("save", "[desktop | documents | downloads] [tên file] | mở", "Lưu đoạn code vừa viết thành file trên máy",
@@ -211,7 +216,7 @@ def is_serious(command: str) -> bool:
 # Sentences for a command that calls a model: they become "/name …" so the interface runs it like a typed command
 # (turn lock, progress, cost line).
 REWRITES: list[str] = ["desktop:as_command", "automate:as_command", "library:as_command", "plugin_command:as_command"]
-CHAT_REWRITES: list[str] = ["video:as_command"]                                       # these also need to know the chat (text, ctx)
+CHAT_REWRITES: list[str] = ["retention:as_command", "niche:as_command", "outliers:as_command", "video:as_command"]      # these also need to know the chat (text, ctx)
 
 
 def as_command(text: str, ctx: Context) -> str | None:
