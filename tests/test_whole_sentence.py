@@ -101,8 +101,8 @@ def test_calling_off_a_shutdown_with_nothing_waiting(pc):
 
 @pytest.mark.parametrize("text", ["huỷ hết nhắc nhở đi", "xoá tất cả lời nhắc", "huỷ hết nhắc nhở với hẹn giờ"])
 def test_cancel_all(pc, text):
-    say("8h tối nay nhắc tôi uống thuốc")
-    say("9h tối nay nhắc tôi đổ rác")
+    say("8h tối mai nhắc tôi uống thuốc")
+    say("9h tối mai nhắc tôi đổ rác")
     if "hẹn giờ" in text:
         say("30 phút nữa tắt máy")
     reply = say(text)

@@ -59,6 +59,11 @@ def _read(text: str, now=None) -> tuple[dict, list[str]] | None:
     return None
 
 
+def script_lines() -> list:
+    from .script_jobs import lines
+    return lines()
+
+
 def _label(command: str) -> str:
     return re.sub(r"^/(?:research|fact) ", "", command).replace("/weather", "thời tiết").replace("/brief", "bản tin sáng").strip()
 
@@ -70,7 +75,7 @@ def natural(text: str, ctx, now=None) -> str | None:
         return None
     if _SHOW.fullmatch(said):
         return listing()
-    if (found := _DROP.fullmatch(said)) and ScheduleStore().list():
+    if (found := _DROP.fullmatch(said)) and (ScheduleStore().list() or script_lines()):
         return _drop(found["name"])
     if not (found := _read(text, now)):
         return None
@@ -92,16 +97,22 @@ def _drop(name: str) -> str:
     items, words = store.list(), fold(name).split()
     everything = fold(name) in {"het", "tat ca"}
     mine = [i for i in items if everything or i.id in words] or [i for i in items if all(w in fold(f"{i.command} {i.when} {_label(i.command)}") for w in words)]
+    from .script_jobs import drop
+    scripts = [] if mine else drop(name)
+    if scripts:
+        return f"✖ Đã bỏ lịch chạy: {', '.join(scripts)}. File vẫn còn nguyên."
     if not mine:
         return Reply(f"Không có lịch nào khớp «{name}».", buttons=[[(f"✖ {_label(i.command)[:32]}", f"/lich bo {i.id}")] for i in items[:6]], ok=False)
     for item in mine:
         store.remove(item.id)
-    return f"✖ Đã bỏ lịch: {', '.join(f'{_label(i.command)} ({i.when})' for i in mine)}."
+    if everything:
+        scripts += drop("het")
+    return f"✖ Đã bỏ lịch: {', '.join(f'{_label(i.command)} ({i.when})' for i in mine)}{''.join(f', {s}' for s in scripts)}."
 
 
 def listing() -> str:
     """Everything that will happen by itself."""
-    from . import until, when_done
+    from . import script_jobs, until, when_done
     from .agents.pc import watch
     from .quick import Reply
     from .reminders import _icon, store, when_text
@@ -109,6 +120,7 @@ def listing() -> str:
     jobs, waiting = ScheduleStore().list(), store().list()
     lines = [f"- 📅 {i.when}: {_label(i.command)} (lần tới {fmt_at(i.next_at)})" for i in jobs]
     lines += [f"- {_icon(i.command)} {when_text(i.rule)}: {what(i.command)}" for i in waiting]
+    lines += [line for _id, line in script_jobs.lines()]
     if until.load() or watch.load():
         lines += [f"- 👀 canh {line[2:]}" for line in when_done.listing().splitlines() if line.startswith("- ")]
     if not lines:
@@ -123,4 +135,5 @@ def lich_command(arg: str, ctx) -> str:
         return listing()
     if found := re.match(r"(?:bo|bỏ|xoa|xoá|xóa|huy|huỷ|hủy|del)\s+(.+)$", arg, re.IGNORECASE):
         return _drop(found[1])
-    return natural(arg, ctx) or "Dùng: `/lich mỗi sáng 7h gửi tôi tin công nghệ` · `/lich` xem · `/lich bo <tên>`"
+    from .script_jobs import natural as script
+    return script(arg, ctx) or natural(arg, ctx) or "Dùng: `/lich mỗi sáng 7h gửi tôi tin công nghệ` · `/lich` xem · `/lich bo <tên>`"

@@ -73,7 +73,7 @@ CAPABILITIES = """\
   `/say` và `/voice` (đọc thành tiếng), `/stop`.
 - Nhiều bước một lần: `/auto <việc>`; lưu cách làm: `/skill`.
 - Cài thêm skill từ GitHub hoặc thư mục (plugin kiểu Claude Code): `/plugin <link>`, xem trước rồi mới cài; skill hợp với yêu cầu được tự dùng. Không chạy hook, script của plugin.
-- Canh rồi báo, 0 request: "render xong thì báo tôi", "tải xong thì tắt máy", "bitcoin dưới 60k thì báo tôi" (`/canh`). Lịch tự chạy: "mỗi sáng 7h gửi tôi tin công nghệ" (`/lich`).
+- Canh rồi báo, 0 request: "render xong thì báo tôi", "tải xong thì tắt máy", "bitcoin dưới 60k thì báo tôi"; canh server hay script chạy nền: "theo dõi server.py, lỗi thì báo tôi"; canh GitHub: "theo dõi repo chủ/tên, có bản mới thì báo tôi" (`/canh`). Lịch tự chạy: "mỗi sáng 7h gửi tôi tin công nghệ" (`/lich`); script của người dùng: "mỗi ngày 8h chạy sao_luu.py" (`/script`).
 - Tỷ giá, giá coin, âm lịch, đếm ngày, số request đã dùng: hỏi thẳng, có ngay (`/fact`). Thư mục và file: tạo, đổi tên, chuyển, bỏ vào thùng rác, đọc file (`/folder`).
 - KHÔNG có: ghi chi tiêu, sổ ghi chú, đọc email, xem lịch Google, tự làm video, gom web ra Excel, theo dõi nội dung trang web. Được hỏi thì nói thẳng là không có.
 - Mỗi dự án một phiên riêng (hội thoại và bộ nhớ riêng, như Claude Code): `/project` chọn dự án hoặc thư mục, `/new` phiên mới, `/sessions` mở phiên cũ,

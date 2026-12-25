@@ -47,6 +47,8 @@ class Play:
     right: dict = field(default_factory=dict)
     prepare: Callable[[Path], None] | None = None              # files that are not text
     after: Callable[[Path], None] | None = None                # --check-tasks: what a right run leaves besides ``right``
+    before: Callable[[Path], None] | None = None               # what runs on the computer when the conversation starts
+    later: Callable[[Seen], list[str]] | None = None           # time goes on: what the hub says by itself
     restart: bool = False                                      # the program is closed and opened while it waits for a yes
     needs: tuple[str, ...] = ()
 
@@ -102,6 +104,7 @@ def load() -> object:
 # --------------------------------------------------------------------------- one conversation
 def _box_scripts(home: Path) -> None:
     """Scripts of the Task Agent run for real, in a container whose only folder is the pretended home."""
+    from .. import script_jobs
     from ..agents.code import gate, sandbox
     from ..agents.task import graph, helper
     from ..process import Done, run
@@ -125,6 +128,12 @@ def _box_scripts(home: Path) -> None:
         return Done(done.code, back(done.out), back(done.err), done.seconds)
     graph.run_script = script
 
+    def user_script(path: Path, extra: list[str]) -> Done:     # a script that runs on time: the same container
+        env = {k: v for k, v in os.environ.items() if not real._MODELS.fullmatch(k)}
+        box = sandbox.container(home, gate._image("python"), sandbox._python_in_box(["-X", "utf8", "/work/" + path.relative_to(home).as_posix(), *extra]), env, variables={"HOME": "/work"})
+        return run(box.argv, home, 120, env)
+    script_jobs._launch = user_script
+
 
 def _restart_while_waiting() -> None:
     from ..graph import build_hub
@@ -144,6 +153,8 @@ def _restart_while_waiting() -> None:
 def _ready(play: Play) -> Callable[[Path], None]:
     def go(home: Path) -> None:
         _box_scripts(home)
+        if play.before:
+            play.before(home)
         if play.restart:
             _restart_while_waiting()
         plain = real.answer
@@ -172,6 +183,8 @@ def as_task(play: Play, kept: Marks | None = None) -> Task:
                     return str(exc)
                 raise
         seen.python = python
+        if play.later and seen.boxed:
+            seen.news = play.later(seen)
         kept.update(play.marks(seen))
         return [f"{name}: {what}" for name, rows in kept.items() for _points, what, ok in rows if not ok]
     return Task(play.id, "list44", play.turns, check, project=play.project, files=play.files, prepare=play.prepare, ready=_ready(play))

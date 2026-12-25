@@ -66,8 +66,8 @@ ACTIONS: dict[str, tuple[str, str]] = {
     "remind": ("<khi nào> <việc>: đặt nhắc việc, vd /remind 17h chiều nay gọi cho mẹ. /remind (trống): xem danh sách", READ),
     "timer": ("<khi nào> <tắt video | tắt tiếng | khoá máy | tắt máy | mở …>: hẹn giờ cho máy", READ),
     "canh": ("<việc> xong thì báo tôi | tải xong thì tắt máy | bitcoin dưới 60k thì báo tôi | hết video này thì tắt máy: chờ một ứng dụng đang mở, file đang tải, video, giá coin/ngoại tệ rồi báo hoặc tắt máy. "
-             "/canh (trống): đang canh gì. /canh bo het: thôi canh", READ),
-    "lich": ("(trống): mọi lịch tự chạy, lời nhắc và việc đang canh | mỗi sáng 7h gửi tôi tin công nghệ (đặt lịch gửi tin, thời tiết, tỷ giá… mỗi ngày hoặc mỗi tuần) | bo <tên lịch>", READ),
+             "theo dõi repo chủ/tên, có bản mới thì báo tôi (GitHub) | theo dõi server.py, lỗi thì báo tôi (chương trình chạy nền). /canh (trống): đang canh gì. /canh bo het: thôi canh", READ),
+    "lich": ("(trống): mọi lịch tự chạy, lời nhắc và việc đang canh | mỗi sáng 7h gửi tôi tin công nghệ (đặt lịch gửi tin, thời tiết, tỷ giá… mỗi ngày hoặc mỗi tuần) | mỗi ngày 8h chạy <file người dùng nói tên> (script của họ) | bo <tên lịch>", READ),
     "fact": ("250 usd bằng bao nhiêu tiền việt | 15% của 2 triệu 350 là bao nhiêu | tỷ giá usd | giá bitcoin | âm lịch hôm nay | còn bao nhiêu ngày nữa tới tết | hôm nay dùng bao nhiêu request: số đúng lúc này, dùng đúng các mẫu câu này", READ),
     "weather": ("[nơi]: thời tiết 3 ngày", READ),
     "save": ("[desktop | documents | downloads] [tên file]: lưu đoạn code cuối cùng trong cuộc trò chuyện thành file trên máy "
@@ -224,6 +224,13 @@ _TOPICS = {
     "file": re.compile(r"\b(?:file|tep|anh|hinh|pdf|video|thu muc|folder|nen|zip|nhac|mp3|o [c-h]|dung luong|nang|jpg|png)\b")}
 
 
+def script_file(arg: str) -> str:
+    """The file that "/lich mỗi ngày 8h chạy x.py" would run; '' when it runs none."""
+    from .script_jobs import _PATH
+    found = _PATH.search(arg)
+    return next((g for g in found.groups() if g), "") if found else ""
+
+
 def problem(command: str, said: str, look: bool = False, asked: str | None = None) -> tuple[str, bool]:
     """(why this command is not run, whether a yes from the user is enough); ('', False) = run it.
     ``said``: all the user wrote (a link must be in it); ``asked``: their last messages (what they want now)."""
@@ -255,6 +262,10 @@ def problem(command: str, said: str, look: bool = False, asked: str | None = Non
         return "người dùng không nhờ đọc thành tiếng: hãy trả lời bằng chữ", False
     if name in {"timer", "remind"} and arg in {"huytatmay"}:
         return "", False
+    if name == "canh" and folded.startswith("chay "):
+        return "cần bạn bấm xác nhận", True
+    if name == "lich" and (file := script_file(arg)) and fold(file) not in fold(said):
+        return f"người dùng không nói tới file {file}", False       # what runs by itself is chosen by the user, never by a model or a page
     if name in _TOPICS and arg and not _TOPICS[name].search(wanted):
         return "cần bạn bấm xác nhận", True                  # nothing the user wrote is about this
     if (name == "may" and re.match(r"(?:ngu|sleep|tat|shutdown|khoi dong|restart|reboot|hibernate|khoa|lock)", folded) or name == "timer" and _POWER.search(folded) and not re.search(r"\d", folded)) \

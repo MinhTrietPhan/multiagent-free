@@ -280,13 +280,14 @@ class FakePC:
         ``home``: the folder with Desktop, Downloads…"""
         import webbrowser
 
-        from .. import desktop, find_files, folders, machine, opener, pc, playing, speakers, status, windows
+        from .. import desktop, find_files, folders, machine, opener, pc, playing, procs, speakers, status, windows
         from ..agents.code import graph as code_graph
         from ..agents.code import newproject
         from ..agents.pc import driver as pc_driver
         from ..agents.task import graph as task_graph
         from ..agents.web import driver as web_driver
         self.titles: dict[str, str] = {}
+        every, inside = procs.listing, os.path.normcase(home)
 
         def search(query: str, fetch=None):
             found = [opener.Video(f"{abs(hash((query, n))) % 10**11:011d}", f"{query} (video {n})", "Kênh thử", "10:00") for n in range(1, 6)]
@@ -328,6 +329,7 @@ class FakePC:
                      "fixed_drives": lambda: [("C:", 120.0, 480.0)]},
             find_files: {"roots": lambda: {n: [home / n] for n in ("Desktop", "Downloads", "Documents") if (home / n).is_dir()}},
             folders: {"to_bin": lambda path: self._bin(home, Path(path))},
+            procs: {"listing": lambda programs=None: [p for p in every(programs) if os.path.normcase(p.folder).startswith(inside)]},      # only what the task itself started
             newproject: {"desktop_dir": lambda: home / "Desktop"}, code_graph: {"desktop_dir": lambda: home / "Desktop"},
             pc_driver: {"Worker": no_program}, web_driver.Driver: {"_start": no_browser},
         }.items():

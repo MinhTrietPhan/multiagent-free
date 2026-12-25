@@ -31,7 +31,7 @@ const CODE_LABELS = {
   plan_branch: ["Kế hoạch dài làm trên nhánh riêng", "Duyệt một lần, các bước tự áp dụng trên nhánh hub/…"],
   plan_commits: ["Commit mỗi bước của kế hoạch", "Chỉ trên nhánh hub/…"],
   verify_draft: ["Thử bản sửa trước khi hỏi bạn", "Chạy kiểm tra trong một bản sao của dự án"],
-  adaptive_budget: ["Thêm lượt khi đang tiến triển", "Lỗi giảm dần thì được sửa thêm tối đa 2 lần"],
+  adaptive_budget: ["Thêm lượt khi đang tiến triển", "Lỗi giảm dần, hoặc qua được lỗi này tới lỗi khác, thì được sửa thêm tối đa 2 lần"],
   escalate_model: ["Đổi sang model mạnh khi bị kẹt", "Khi sửa mãi vẫn cùng một lỗi"],
   second_opinion: ["Model thứ hai đọc lại bản sửa lớn", "Tốn thêm 1 request"],
 };

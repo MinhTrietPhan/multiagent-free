@@ -51,7 +51,7 @@ from .imports import missing_imports
 from .symbols import stale_references_any
 from .commands import (ASK, AUTO, DENY, RUN_FAILURE, auto_smoke, classify_all, from_dicts, parse_command_answer,
                        probe_entry, render_command_question, run_command, to_dicts)
-from .autofix import failure_signature, lint_fixes
+from .autofix import failure_key, failure_signature, lint_fixes
 from . import plan as plans
 from .explore import error_locations, files_in_notes, find_recipes, focus_terms, save_recipe, unregistered
 from .newproject import NewProject, check_new_root, desktop_dir, detect_new_project, unique_target
@@ -84,13 +84,13 @@ RESET = {
     "checks_plan": [], "approved": False, "cancelled": False, "applied_all": [], "backup_dirs": [],
     "check_results": [], "need_repair": False, "last_errors": [], "notes": [], "done": False, "error": "",
     "new_project": False, "commands_plan": [], "command_results": [], "commands_wait": False, "retry_commands": [],
-    "approved_scope": [], "auto_applied": False, "auto_repairs": [], "group_id": "", "failure_sig": "", "stalled": "",
+    "approved_scope": [], "auto_applied": False, "auto_repairs": [], "group_id": "", "failure_sig": "", "failure_trail": [], "stalled": "",
     "plan_cmd": "", "plan": {}, "plan_feedback": "", "plan_revisions": 0, "plan_index": -1, "step_files": [],
     "step_noop": "", "step_log_start": 0, "diagnosis": {}, "diagnosis_reply": "", "repro_pending": False, "read_pending": False,
     "journal": [], "hints": [], "escalated": "", "failure_counts": [], "budget_bonus": 0, "dry_run": {}, "not_tried": "", "unseen": False,
     "review_notes": [], "talk": "",
 }
-ROUND_RESET = {"approved_scope": [], "group_id": "", "failure_sig": "", "stalled": "", "auto_applied": False}
+ROUND_RESET = {"approved_scope": [], "group_id": "", "failure_sig": "", "failure_trail": [], "stalled": "", "auto_applied": False}
 # A plan step starts like a fresh task (own request budget, repairs and passes); files changed so far stay known.
 STEP_RESET = {
     **ROUND_RESET, "round": 1, "repair_attempts": 0, "passes": 0, "llm_calls": 0, "tool_calls": 0, "feedback": "",
@@ -285,7 +285,7 @@ def previous_attempt(state) -> str:
     return "\n".join(lines) if len(lines) > 3 else ""
 
 
-ADAPTIVE_EXTRA = 2          # extra repair attempts while every repair reduces the errors
+ADAPTIVE_EXTRA = 2          # extra repair attempts while every repair helps
 ESCALATION = {"code": "code_strong", "code_strong": "code_alt"}
 
 
@@ -307,9 +307,11 @@ def error_count(results: list[dict]) -> int:
 
 
 def progressing(state) -> bool:
-    """The last attempt left fewer errors than the one before (and some are left)."""
-    counts = state.get("failure_counts") or []
-    return len(counts) >= 2 and 0 < counts[-1] < counts[-2]
+    """The last attempt left fewer errors than the one before (and some are left), or got past one: a program stops at its
+    first error, so three bugs in a row always look like "1 error". A failure that was there before is no progress."""
+    counts, trail = state.get("failure_counts") or [], state.get("failure_trail") or []
+    past_one = len(trail) >= 2 and trail[-1][0] not in [key for key, _count in trail[:-1]] and trail[-1][1] <= trail[-2][1]
+    return past_one or len(counts) >= 2 and 0 < counts[-1] < counts[-2]
 
 
 def _settings(state) -> CodeSettings:
@@ -399,8 +401,11 @@ def unasked(state, settings: CodeSettings) -> bool:
             or state.get("plan_index", -1) >= 0 and bool((state.get("plan") or {}).get("auto")))
 
 
-def note_failure(state, update: dict, text: str) -> None:
-    """Remember the failure; the same one right after a repair means the repair made no progress."""
+def note_failure(state, update: dict, text: str, failed: list[dict] | None = None) -> None:
+    """Remember the failure; the same one right after a repair means the repair made no progress.
+    ``failed``: the checks or commands that ran and failed (none for a patch that Python refused)."""
+    if failed:
+        update["failure_trail"] = [*(state.get("failure_trail") or []), [failure_key(text), error_count(failed)]]
     signature = failure_signature(text)
     attempt = state.get("repair_attempts", 0)
     if signature and attempt and signature == state.get("failure_sig"):
@@ -949,7 +954,7 @@ class CodeNodes:
                                                       f"{proposal_summary(state)}) chạy thử LỖI: " + "; ".join(
                                                           f"{r['cmd'][:50]}: {first_error_line(r.get('output', ''))}"
                                                           for r in failed[:2]))})
-                    note_failure(state, update, failures)
+                    note_failure(state, update, failures, failed)
                     progress("Bản nháp chạy thử bị lỗi: tự sửa trước khi hỏi bạn…")
                     return update
                 if UNKNOWN_LIBRARY not in (state.get("journal") or []) and not state.get("new_project") and self.can_repair(state) \
@@ -1204,7 +1209,7 @@ class CodeNodes:
             if failed:
                 failures = summarize_failures(checks)
                 locations = error_locations(root, failures)
-                note_failure(state, update, failures)
+                note_failure(state, update, failures, failed)
                 update.update({"need_repair": True, "feedback": "Kiểm tra thất bại sau khi áp dụng patch:\n" + failures,
                                "last_errors": ["Kiểm tra thất bại"],
                                "focus_lines": {rel: sorted(lines) for rel, lines in locations.items()},
@@ -1328,7 +1333,7 @@ class CodeNodes:
             failures = summarize_failures(failed)
             locations = error_locations(root, failures)
             retry = [c.text for c in commands if c.tier == AUTO]
-            note_failure(state, update, failures)
+            note_failure(state, update, failures, failed)
             update.update({"need_repair": True, "feedback": "Chạy lệnh thất bại sau khi áp dụng patch:\n" + failures,
                            "last_errors": ["Chạy lệnh thất bại"], "retry_commands": retry,
                            "focus_lines": {rel: sorted(lines) for rel, lines in locations.items()},

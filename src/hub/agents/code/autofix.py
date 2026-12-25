@@ -44,6 +44,16 @@ def failure_signature(text: str) -> str:
     return hashlib.sha1("\n".join(picked).encode("utf-8")).hexdigest()[:16] if picked else ""
 
 
+def failure_key(text: str) -> str:
+    """What stopped the program, to tell "the next error" from "the same one in other words": a crash is its message, a wrong
+    result is the test that found it (its message changes with every wrong attempt)."""
+    text = text or ""
+    tests = sorted(set(re.findall(r"^FAILED (\S+)", text, re.MULTILINE)))
+    if re.search(r"AssertionError|^E\s+assert\b", text, re.MULTILINE):
+        return "assert " + " ".join(tests or sorted(set(re.findall(r"^AssertionError.*|line \d+, in ([^\s^]+)", text, re.MULTILINE))))
+    return failure_signature(text)
+
+
 # ----------------------------------------------------------------------------- lint --fix
 def fix_command(argv: list[str], python: str) -> list[str] | None:
     """The `--fix` twin of a ruff/eslint check built by plan_checks, or None."""

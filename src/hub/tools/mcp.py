@@ -130,6 +130,16 @@ def load_mcp_servers() -> dict[str, dict]:
     return servers
 
 
+def put_in_place(tmp: Path, path: Path) -> None:
+    """os.replace that waits a moment: Windows refuses it while another program (a virus scanner, a reader) has the file open."""
+    for wait in (0.02, 0.05, 0.1, 0.2, 0.4, 0.8):
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:
+            time.sleep(wait)
+    os.replace(tmp, path)
+
+
 def _write(servers: dict[str, dict]) -> Path:
     """Entries that came from HUB_MCP_SERVERS are not copied into the file; what is in it and cannot be used is not thrown away."""
     clean = {name: _clean(name, raw) for name, raw in servers.items() if (raw or {}).get("source") != "env"}
@@ -146,7 +156,7 @@ def _write(servers: dict[str, dict]) -> Path:
     tmp.write_text(json.dumps({**data, "servers": {**clean, **unusable}}, ensure_ascii=False, indent=2), encoding="utf-8")
     if os.name != "nt":
         tmp.chmod(0o600)
-    os.replace(tmp, path)
+    put_in_place(tmp, path)
     return path
 
 

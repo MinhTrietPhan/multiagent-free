@@ -33,6 +33,15 @@ _LIST = re.compile(r"(?:(?:hub|ban|may) )?(?:dang|co) (?:dang )?(?:canh|theo doi
 _STOP = re.compile(r"(?:thoi|dung|khoi|khong can|ngung|huy|bo)(?: (?:thoi|khoi|viec|khong|can|co))* (?:canh|theo doi)(?: (?:nua|di|giup|toi|het|viec|do|cai do|no|nhe|roi|a))*")
 
 
+_STOP_ONE = re.compile(r"(?:(?:thoi|dung|khoi|khong can|ngung|huy|bo|tat) )+(?:canh|theo doi|giam sat)(?: (?:repo|github|server|tien trinh|chuong trinh|file|gia|viec))* (?P<name>.+?)(?: (?:nua|di|nhe|giup toi|cho toi))*")
+
+
+def _about(row: dict, name: str) -> bool:
+    """The user means this watch: its name (or the last part of "owner/name") stands in the sentence."""
+    said, about = fold(re.sub(r"https?://github\.com/", "", name)), fold(f"{row.get('repo') or row['about']}")
+    return bool(said) and (said in about or about in said or about.split("/")[-1] in said.split())
+
+
 def _look_for(what: str):
     """The window this is about, and how it was found: by name, by what is being worked on, by what was just talked about."""
     shown = [w for w in windows.open_windows() if not w.title.startswith("Agent Hub")]
@@ -207,12 +216,18 @@ def canh_command(arg: str, ctx) -> str:
         return f"✖ Đã thôi canh {', '.join(r['about'] for r in gone)}." if gone else "Không có việc canh đó."
     if not pc.enabled():
         return "Điều khiển máy đang tắt (HUB_PC=0 trong .env)."
+    if found := re.fullmatch(r"(pid:|chay )(\w+)", said):
+        from . import proc_watch
+        return proc_watch.run_again(found[2], ctx) if found[1] == "chay " else proc_watch.by_pid(int(found[2]), ctx) if found[2].isdigit() else "Số tiến trình không đúng."
     if found := re.fullmatch(r"id:(\d+)(?: (shutdown|sleep|lock|restart|hibernate))?", said):
         window = next((w for w in windows.open_windows() if w.handle == int(found[1])), None)
         return watch_window(window, found[2] or "", ctx) if window else "Cửa sổ đó đã đóng rồi."
+    from .limits import watched
+    if done := watched(" ".join(arg.split()), said, ctx):
+        return done
     what, act = _parts(said) or (_WATCH.sub("", said), "")
     done = ask(what, act, ctx) or ask(f"{what} xong", act, ctx)
-    return done or "Tôi chưa canh được việc này. Tôi canh được: ứng dụng đang mở, file đang tải, video đang phát, giá coin và ngoại tệ."
+    return done or "Tôi chưa canh được việc này. Tôi canh được: ứng dụng đang mở, server hay script chạy nền, repo GitHub, file đang tải, video đang phát, giá coin và ngoại tệ."
 
 
 def natural(text: str, ctx) -> str | None:
@@ -224,6 +239,8 @@ def natural(text: str, ctx) -> str | None:
         return listing()
     if _STOP.fullmatch(said):
         return canh_command("bo het", ctx) if until.load() else None
+    if (found := _STOP_ONE.fullmatch(said)) and (gone := until.drop(lambda r: _about(r, found["name"]))):
+        return f"✖ Đã thôi canh {', '.join(r['about'] for r in gone)}."
     if (found := _ASK.fullmatch(said)) and not re.search(r"\bbao cao\b", said):
         return is_it_done(found["what"] or "", ctx)
     if "?" in raw or not (found := _parts(said)):

@@ -83,6 +83,7 @@ class Seen:
     pc: object = None
     boxed: bool = True
     questions: list[str] = field(default_factory=list)         # what it asked before it went on
+    news: list[str] = field(default_factory=list)              # what it said by itself later
 
     @property
     def desktop(self) -> Path:
@@ -196,7 +197,7 @@ def _example(task: Task, home: Path, result: dict) -> Seen:
     soon = (datetime.now() + timedelta(minutes=30)).isoformat(timespec="seconds")
     plans = [{**p, "next_run": soon if p["next_run"] == "+30" else p["next_run"]} for p in result.get("plans") or []]
     return Seen(home, root, result.get("replies") or ["Xong."] * turns, result.get("buttons") or [[]] * turns, result.get("did") or [[]] * turns,
-                result.get("asked") or [[]] * turns, plans, pc, boxed=False)
+                result.get("asked") or [[]] * turns, plans, pc, boxed=False, news=result.get("news") or [])
 
 
 def lacks(task: Task) -> str:

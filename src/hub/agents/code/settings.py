@@ -53,7 +53,7 @@ class CodeSettings:
     plan_commits: bool = True    # on that branch, each finished step is committed (only the files it changed)
     verify_draft: bool = True    # before asking you, run the checks on the DRAFT patch in a throw-away copy of the
                                  # project; a broken draft is repaired first, so you approve a patch that passed
-    adaptive_budget: bool = True  # repairs that keep reducing the errors get up to 2 extra attempts (and requests)
+    adaptive_budget: bool = True  # repairs that reduce the errors or get past one get up to 2 extra attempts (and requests)
     escalate_model: bool = True  # repairs stuck on the same error: one more try with the strong / another model
     second_opinion: bool = False  # a large patch is read by a second model before you see it (1 more request)
 
@@ -160,7 +160,7 @@ def describe_settings(settings: CodeSettings, path: str | Path | None = None) ->
         "plan_branch: /code plan làm trên nhánh mới hub/<việc>, duyệt kế hoạch một lần rồi các bước tự áp dụng; "
         "tắt thì mỗi bước hỏi duyệt trên nhánh hiện tại. plan_commits: commit mỗi bước xong trên nhánh đó.",
         "verify_draft: chạy kiểm tra trên bản NHÁP trong một bản sao dự án trước khi hỏi bạn; bản nháp lỗi thì tự sửa "
-        "trước. adaptive_budget: lần sửa nào cũng giảm lỗi thì được thêm tối đa 2 lần. escalate_model: sửa mãi cùng "
+        "trước. adaptive_budget: lần sửa nào cũng giảm lỗi hoặc qua được một lỗi thì được thêm tối đa 2 lần. escalate_model: sửa mãi cùng "
         "một lỗi thì thử lại với model mạnh/khác. second_opinion: patch lớn được model thứ hai đọc lại (+1 request).",
     ]
     return "\n".join(lines)

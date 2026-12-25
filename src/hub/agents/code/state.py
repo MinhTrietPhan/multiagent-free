@@ -85,6 +85,7 @@ class CodeState(TypedDict, total=False):
     auto_repairs: list[dict]     # {by, files, added, removed, diff} for every fix applied without asking
     group_id: str           # backup id of the round's first apply: /undo rolls back the whole chain
     failure_sig: str        # normalized last failure: the same failure twice in a row stops the repairs
+    failure_trail: list[list]    # [what failed, how many errors] of every try in this round: a new error = got past the old one
     stalled: str            # why repairs stopped early (no progress)
     plan_cmd: str           # /code plan: "new" | "show" | "cancel" | "skip" | "resume" ("" = a normal task)
     plan: dict              # the plan being made or worked through (plan.py), saved in the hub's data dir

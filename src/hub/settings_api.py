@@ -102,6 +102,7 @@ ENV_FIELDS: list[tuple[str, str, str, str, str]] = [
     ("HUB_TTS", "Giọng đọc", "select:edge|off", "daily", "edge: gửi chữ cần đọc tới dịch vụ giọng nói của Microsoft"),
     ("HUB_TTS_VOICE", "Tên giọng đọc", "text", "daily", "Trống = vi-VN-HoaiMyNeural; giọng nam: vi-VN-NamMinhNeural"),
     ("HUB_WEB_STEPS", "Số request tối đa một việc của /web", "int", "daily", "Mặc định 12"),
+    ("HUB_SCRIPT_MINUTES", "Số phút tối đa một script chạy theo lịch", "int", "daily", "Mặc định 30"),
     ("HUB_PC_STEPS", "Số request tối đa một việc của /pc", "int", "daily", "Mặc định 15"),
 ]
 ENV_SECTIONS = {"model": "Model & API", "workspace": "Workspace", "privacy": "Quyền riêng tư", "research": "Research",

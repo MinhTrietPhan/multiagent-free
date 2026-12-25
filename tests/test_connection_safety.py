@@ -217,6 +217,19 @@ def test_changes_at_the_same_time_all_stay():
     assert len(load_mcp_servers()["a"]["allowed_tools"]) == 12 and len(load_mcp_servers()) == 7
 
 
+def test_a_file_that_is_open_for_a_moment_is_still_written(monkeypatch):
+    save_mcp_servers({"a": {"command": "x"}})
+    real, refused = mcp.os.replace, iter([True, True, False])
+
+    def busy(old, new):
+        if next(refused):
+            raise PermissionError(13, "đang mở")
+        return real(old, new)
+    monkeypatch.setattr(mcp.os, "replace", busy)
+    save_mcp_servers({"a": {"command": "y"}})
+    assert load_mcp_servers()["a"]["command"] == "y"
+
+
 def plugin(root, text, server="https://example.com/mcp"):
     (root / "skills" / "viet").mkdir(parents=True, exist_ok=True)
     (root / "skills" / "viet" / "SKILL.md").write_text(f"---\ndescription: d\n---\n{text}", encoding="utf-8")

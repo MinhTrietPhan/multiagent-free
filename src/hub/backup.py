@@ -29,7 +29,7 @@ from .schedules import _FileLock, fold
 
 # expenses.csv, notes.jsonl, watches.json: features that are gone; what they left is still the user's
 KEEP = ("hub.sqlite3", "telegram_sessions.sqlite3", "user_memory.md", "memory_suggestions.json", "workspaces.json", "schedules.json",
-        "reminders.json", "expenses.csv", "notes.jsonl", "watches.json", "brief.json", "alerts.json", "voice_mode.json",
+        "reminders.json", "expenses.csv", "notes.jsonl", "watches.json", "script_jobs.json", "brief.json", "alerts.json", "voice_mode.json",
         "model_choice.json", "code-agent.json", "web_saved.json", "plugins.json")
 KEEP_FOLDERS = ("skills", "exports", "code-agent/plans", "project_notes")
 EVERY = timedelta(days=7)

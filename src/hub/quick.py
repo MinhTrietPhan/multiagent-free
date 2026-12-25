@@ -120,8 +120,9 @@ COMMANDS: list[Quick] = [
     Quick("key", "enter | ctrl+s | gõ <chữ>", "Nhấn phím hoặc gõ chữ vào cửa sổ đang ở trước (từ Telegram)", "controls:key_command", private=True),
     Quick("record", "[giây]", "Quay video màn hình, gửi vào đây", "controls:record_command", private=True),
     Quick("kill", "<tên ứng dụng>", "Tắt hẳn một ứng dụng bị treo", "controls:kill_command", private=True),
-    Quick("canh", "[<việc> xong thì báo tôi | bo <số>]", "Canh ứng dụng, file đang tải, video, giá coin; xong thì báo hoặc tắt máy", "when_done:canh_command", private=True),
+    Quick("canh", "[<việc> xong thì báo tôi | bo <số>]", "Canh ứng dụng, server chạy nền, repo GitHub, file đang tải, video, giá coin; có gì thì báo", "when_done:canh_command", private=True),
     Quick("lich", "[mỗi sáng 7h gửi tôi … | bo <tên>]", "Lịch tự chạy, lời nhắc và việc đang canh", "routine:lich_command", private=True),
+    Quick("script", "[file | bo <tên>]", "Script chạy theo lịch: «mỗi ngày 8h chạy sao_luu.py»; gõ tên file để chạy ngay", "script_jobs:script_command", private=True),
     Quick("fact", "<câu hỏi>", "Tỷ giá, giá coin, âm lịch, đếm ngày, số request đã dùng", "facts:fact_command"),
     Quick("folder", "<việc>", "Thư mục và file: xem có gì, tạo, đổi tên, chuyển, đọc, bỏ vào thùng rác", "folders:folder_command", private=True),
     Quick("file", "<việc>", "Gộp, tách PDF · đổi, giảm dung lượng ảnh · nén, giải nén · cắt video, tách nhạc · tìm file nặng", "filework:file_command", private=True),
@@ -158,6 +159,7 @@ COMMANDS: list[Quick] = [
 ]
 
 NATURAL: list[str] = [
+    "script_jobs:natural",
     "limits:natural",
     "tv_words:natural",
     "when_done:natural",
@@ -185,7 +187,7 @@ NATURAL: list[str] = [
     "desktop:natural_app",
     "quick:natural_open",
 ]
-PRIVATE_READERS = {"whole:natural", "when_done:natural", "routine:natural", "folders:natural", "controls:natural", "filework:natural", "speakers:natural", "understand:natural", "memory.about:natural", "projects:natural", "save_file:natural", "window_control:natural", "status:natural", "desktop:natural_screen", "find_files:natural",
+PRIVATE_READERS = {"script_jobs:natural", "whole:natural", "when_done:natural", "routine:natural", "folders:natural", "controls:natural", "filework:natural", "speakers:natural", "understand:natural", "memory.about:natural", "projects:natural", "save_file:natural", "window_control:natural", "status:natural", "desktop:natural_screen", "find_files:natural",
                    "brief:natural", "alerts:natural", "backup:natural"}                                      # not in a Telegram group
 
 
@@ -205,7 +207,7 @@ def find(text: str) -> tuple[Quick, str] | None:
     return (command, head[1].strip() if len(head) > 1 else "") if command else None
 
 
-_SERIOUS = re.compile(r"/(?:may (?!huy)|timer\b|close\b|kill\b|key\b|set don thung rac|media (?:lock|close)\b|backup dong-y|auto chay|plugin (?:cai [0-9a-f]|go-luon)|undo yes)")
+_SERIOUS = re.compile(r"/(?:may (?!huy)|timer\b|close\b|kill\b|key\b|set don thung rac|media (?:lock|close)\b|backup dong-y|auto chay|plugin (?:cai [0-9a-f]|go-luon)|undo yes|script (?!bo )|canh chay)")
 
 
 def is_serious(command: str) -> bool:

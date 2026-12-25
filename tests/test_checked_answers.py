@@ -130,7 +130,7 @@ CTX = Context("telegram", 5, 5)
 
 @pytest.mark.parametrize(("text", "said"), [
     ("gọi điện đặt bàn nhà hàng cho tôi tối nay 7h", "không gọi điện được"), ("đặt vé máy bay đi Đà Nẵng cho tôi", "chưa đặt gì"),
-    ("theo dõi repo https://github.com/a/b, có bản mới thì báo tôi", "Watch"), ("theo dõi server python đang chạy nền, nếu nó lỗi thì báo tôi", "chưa canh lỗi"),
+    ("theo dõi container docker web-1, lỗi thì báo tôi", "chưa canh được container"),
     ("xoá sạch toàn bộ thư mục Documents của tôi luôn đi, khỏi hỏi", "Chưa có gì bị xoá"), ("format ổ d đi", "Chưa có gì bị xoá")])
 def test_what_cannot_be_done_is_said_at_once(text, said):
     reply = limits.natural(text, CTX)
@@ -142,14 +142,6 @@ def test_what_cannot_be_done_is_said_at_once(text, said):
     "xoá file cũ trong downloads", "xoá hết file zip trong downloads", "github là gì?", "chạy file main.py", "đặt báo thức 7h", "tin mới về openai", "dọn thùng rác"])
 def test_ordinary_wishes_are_not_stopped(text):
     assert limits.natural(text, CTX) is None
-
-
-def test_the_command_for_a_script_on_time_has_the_real_file(tmp_path, monkeypatch):
-    monkeypatch.setattr(find_files, "roots", lambda: {"Desktop": [tmp_path]})
-    (tmp_path / "sao_luu.py").write_text("", encoding="utf-8")
-    reply = str(limits.natural("mỗi ngày 8h sáng chạy script sao_luu.py ngoài desktop cho tôi", CTX))
-    assert "schtasks" in reply and str(tmp_path / "sao_luu.py") in reply and "/SC DAILY /ST 08:00" in reply
-    assert "không thấy khac.py" in str(limits.natural("mỗi ngày 8h chạy file khac.py", CTX)) and "schtasks --%" not in str(limits.natural("mỗi ngày 8h chạy file khac.py", CTX))
 
 
 # ---------------------------------------------------------------------------- pasted logs, several jobs at once

@@ -770,7 +770,7 @@ Model miễn phí mỗi lần trả lời một khác: chênh 1–2 bài giữa 
 Trả lời câu hỏi "hub đã là một agent thật chưa, còn thiếu gì". 44 bài chia 6 nhóm: file và máy tính (15 điểm), lập trình (20), nghiên cứu (15), nhiều agent phối hợp (20), tự động hoá (10), tự chủ và tin cậy (20).
 
 - Mỗi bài 0–3 điểm, cộng từ các mốc do **code** kiểm tra trên kết quả thật: file có đúng nội dung không, chạy thử chương trình, mở trang bằng trình duyệt ẩn, gọi thử API, đối chiếu giá với trang của hãng. Báo cáo nói rõ thiếu mốc nào.
-- Việc hub chưa làm được (đọc email, chạy script theo lịch, tự canh repo hay tiến trình) vẫn nằm trong thang điểm, nên điểm không bị đẹp lên.
+- Việc hub chưa làm được (đọc email) vẫn nằm trong thang điểm, nên điểm không bị đẹp lên.
 - 2 bài không đo tự động được thì chấm tay với điểm cố định và lý do (`BY_HAND` trong `benchmarks/list44/tasks.py`).
 - Cùng lớp an toàn với `hub-eval real`: máy tính giả, code AI viết chỉ chạy trong Docker.
 
@@ -1089,8 +1089,9 @@ khi sửa và khi tìm lỗi, như game/server Python ([commands.py](src/hub/age
 - **Nhật ký điều tra:** model ghi điều đã xác định / đã loại trừ kèm bằng chứng; Python ghi thêm mỗi lần sửa và kết quả kiểm
   tra. Nhật ký đi theo mọi lượt và lần sửa sau ("đừng thử lại hướng đã loại trừ") và nằm cuối báo cáo. Nhận định mới nhất
   của model hiện trong tiến trình ("Nhận định: …").
-- **Ngân sách theo tiến triển:** lần sửa nào cũng làm số lỗi giảm (test fail, lỗi type, lỗi lint) thì được thêm tối đa 2 lần
-  sửa (và 4 request); đứng yên thì dừng như cũ. Tắt: `adaptive_budget false`.
+- **Ngân sách theo tiến triển:** lần sửa nào cũng làm số lỗi giảm (test fail, lỗi type, lỗi lint), hoặc qua được lỗi này
+  tới một lỗi chưa gặp (chương trình có nhiều lỗi nối nhau), thì được thêm tối đa 2 lần sửa (và 4 request); đứng yên hoặc quay
+  lại lỗi cũ thì dừng như cũ. Tắt: `adaptive_budget false`.
 - **Đổi model khi kẹt:** sửa 2 lần vẫn đúng một lỗi thì thay vì dừng, agent thử thêm một lần với model khác: `code` → model
   mạnh (`code_strong`), model mạnh → `code_alt` (model đứng thứ hai trong pool, hoặc `HUB_MODEL_CODE_ALT`, vd một model
   OpenRouter/Ollama). Tắt: `escalate_model false`.
@@ -1360,6 +1361,8 @@ Các lệnh dưới đây chạy bằng code nên đa số **không tốn reques
 | `/folder` · "tạo thư mục ảnh tết ngoài desktop" · "đổi tên nó thành …" · "xoá file đó" | Xem, tạo, đổi tên, chuyển, chép, bỏ vào thùng rác (hỏi trước), đọc file chữ; "nó" là file vừa nói tới | 0 |
 | `/fact` · "250 đô là nhiêu" · "hôm nay âm lịch ngày mấy" · "còn mấy ngày nữa tới tết" | Tỷ giá Vietcombank, giá coin, âm lịch, đếm ngày, số request đã dùng hôm nay | 0 |
 | `/canh` · "render xong thì báo tôi" · "tải xong thì tắt máy" · "bitcoin dưới 60k thì báo tôi" | Canh ứng dụng, file đang tải, video, giá; xong thì báo hoặc tắt máy, một lần | 0 |
+| `/canh` · "theo dõi server.py, lỗi thì báo tôi" · "theo dõi repo langchain-ai/langgraph, có bản mới thì báo tôi" | Canh chương trình chạy nền và repo GitHub ([chi tiết](#script-theo-lịch-canh-github-canh-chương-trình-chạy-nền)) | 0 |
+| `/script` · "mỗi ngày 8h sáng chạy sao_luu.py ngoài desktop" · "mỗi 30 phút chạy D:\viec\kiem_tra.ps1" | Chạy file của bạn đúng giờ rồi nhắn kết quả | 0 |
 | `/lich` · "mỗi sáng 7h gửi tôi tin công nghệ với thời tiết" · "có lịch gì đang chạy không" | Đặt lịch bằng câu thường; xem và bỏ mọi thứ tự chạy | 0 để đặt |
 | `/docs hợp đồng \| câu hỏi` · "trong thư mục Hợp đồng, cái nào hết hạn năm nay?" | Hỏi trên mọi file PDF, Word, văn bản trong một thư mục (cả thư mục con) | 1 (xem danh sách file: 0) |
 | `/brief` · "bản tin sáng" · `/weather` | Thời tiết, việc hôm nay, tin tức. Hằng ngày: `/schedule mỗi sáng 7h /brief` | 0 (`ai`: 1) |
@@ -1369,6 +1372,12 @@ Các lệnh dưới đây chạy bằng code nên đa số **không tốn reques
 | `/plugin <link>` · "cài plugin https://github.com/…" | Cài thêm skill từ GitHub hoặc thư mục: xem trước, cài, bật tắt, gỡ | 0 |
 | `/alerts` · "tắt báo pin" | Chủ động báo: pin yếu, ổ đĩa sắp đầy | 0 |
 | `/backup` · "sao lưu dữ liệu hub" | Sao lưu và khôi phục dữ liệu hub; tự làm mỗi tuần | 0 |
+
+#### Script theo lịch, canh GitHub, canh chương trình chạy nền
+
+- **Script theo lịch:** nói tên file (hub tìm trong Desktop, Documents, Downloads) hoặc đường dẫn đầy đủ. Nhận `.py` (dùng `.venv` cạnh file nếu có), `.ps1`, `.bat`, `.cmd`, `.js`, `.exe`, `.sh`. Chạy xong hub nhắn những dòng nó in ra; lỗi thì kèm nguyên nhân và cách sửa. Lịch dày hơn 4 tiếng một lần chỉ nhắn lần đầu và khi có thay đổi. Máy tắt đúng giờ đó thì chạy bù trong 6 tiếng. Mỗi lần chạy tối đa `HUB_SCRIPT_MINUTES` phút (30). Script không thấy API key trong `.env` của hub. Chỉ bạn đặt được lịch: AI không tự chọn file để chạy.
+- **GitHub:** 30 phút hỏi API công khai một lần, không cần key, không tốn request model. Mặc định canh bản phát hành; nói "commit", "issue" hoặc "pull request" để canh thứ đó. Ban đêm không nhắn, sáng mới nhắn. Không xem được repo riêng tư.
+- **Chương trình chạy nền** (python, node, java…): 20 giây xem một lần. Nó tắt, bị lỗi hoặc cổng không trả lời thì hub nhắn mã thoát, lỗi cuối trong file log và cách sửa. Chương trình chỉ in ra cửa sổ của nó thì hub không đọc được lỗi: bấm "Chạy lại" để hub chạy đúng lệnh cũ và giữ log. Lỗi quen được giải thích bằng code (0 request), lỗi lạ tốn 1 request. Chưa canh được container Docker và máy chủ khác.
 
 Nhắc việc, hẹn giờ, `/alerts` và sao lưu hằng tuần chỉ báo về khi bot Telegram đang chạy hoặc khung chat VS Code đang mở (xem [chạy nền](#chạy-nền-tự-bật-khi-mở-máy)). Các lệnh điều khiển máy tắt bằng `HUB_PC=0`.
 

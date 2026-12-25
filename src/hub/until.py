@@ -4,6 +4,8 @@
     window    a program is done: its title stops telling how far it is, it says "xong" / "done", or it closes
     download  nothing is coming into the Downloads folder any more, and the files are there
     price     a coin or a currency is under or over a limit
+    process   a program without a window ends, or its port does not answer any more (hub.proc_watch)
+    github    a repository has something new; stays until the user drops it (hub.repo_watch)
 
 ``hub.background`` calls ``due()`` every few seconds; each row says when it is worth looking again, so a film of two hours
 costs a handful of looks. A row that did its work, or whose subject is gone, removes itself.
@@ -265,7 +267,19 @@ def _finish(row: dict, what: str):
     return Reply(f"✅ {what}\n{done}", buttons=getattr(done, "buttons", []))
 
 
-LOOKS = {"video": _video, "window": _window, "download": _download, "price": _price}
+def _process(row: dict, now: datetime):
+    from .proc_watch import look
+    return look(row, now)
+
+
+def _github(row: dict, now: datetime):
+    from .repo_watch import look
+    return look(row, now)
+
+
+LOOKS = {"video": _video, "window": _window, "download": _download, "price": _price, "process": _process, "github": _github}
+STAYS = {"process", "github"}                          # news does not end them; ``row["over"]`` does
+DAYS = {"price": 30, "process": 90, "github": 3650}
 
 
 # --------------------------------------------------------------------------- looking (hub.background)
@@ -286,16 +300,18 @@ def due(now: datetime | None = None) -> list:
         row = next((r for r in load() if r["id"] == claimed["id"]), None)       # the one before may have changed it
         if row is None or row["title" if "title" in row else "id"] != claimed["title" if "title" in row else "id"]:
             continue
-        over = now - datetime.fromisoformat(row["since"]) > (LONGEST if row["kind"] != "price" else timedelta(days=30))
+        days = DAYS.get(row["kind"], 0)
+        over = now - datetime.fromisoformat(row["since"]) > (timedelta(days=days) if days else LONGEST)
         try:
             news = LOOKS[row["kind"]](row, now)
         except Exception as exc:
             row["failed"] = row.get("failed", 0) + 1
             news = f"⚠️ Tôi thôi canh {row['about']}: {type(exc).__name__}: {exc}" if row["failed"] >= 5 else None
         if news is None and over:
-            news = "" if row["kind"] == "video" else f"👀 Đã canh {row['about']} {'30 ngày' if row['kind'] == 'price' else '24 giờ'} mà chưa thấy nên tôi thôi."
+            news = "" if row["kind"] == "video" else f"👀 Đã canh {row['about']} {f'{days} ngày' if days else '24 giờ'} mà chưa thấy nên tôi thôi."
+        keep = news is None or row["kind"] in STAYS and not (row.get("over") or over or row.get("failed", 0) >= 5)
         with _lock():
-            _save([row if r["id"] == row["id"] else r for r in load() if news is None or r["id"] != row["id"]])
+            _save([row if r["id"] == row["id"] else r for r in load() if keep or r["id"] != row["id"]])
         if news:
             out.append(news)
     return out

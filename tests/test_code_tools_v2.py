@@ -317,6 +317,43 @@ def test_error_counts_and_adaptive_budget():
     assert off.max_repair_attempts == plain.max_repair_attempts
 
 
+def test_getting_past_one_error_is_progress():
+    past = lambda *trail: code_graph.progressing({"failure_trail": [list(t) for t in trail]})  # noqa: E731
+    assert past(("KeyError", 1), ("TypeError", 1)) and past(("a", 3), ("b", 1))
+    assert not past(("a", 1)) and not past(("a", 1), ("a", 1))
+    assert not past(("a", 1), ("b", 1), ("a", 1))                    # back at an old error: going in circles
+    assert not past(("a", 1), ("b", 4))                              # it got worse
+
+
+def test_a_wrong_result_in_other_words_is_the_same_failure():
+    from hub.agents.code.autofix import failure_key
+    pytest_says = "E       assert {!r} == 'c'\nFAILED tests/test_a.py::test_x - AssertionError"
+    assert failure_key(pytest_says.format("a")) == failure_key(pytest_says.format("b"))
+    assert failure_key(pytest_says.format("a")) != failure_key(pytest_says.format("a").replace("test_x", "test_y"))
+    crash = "Traceback (most recent call last):\n  File \"app.py\", line 6, in <module>\n{}"
+    assert failure_key(crash.format("KeyError: 'row'")) != failure_key(crash.format("TypeError: unsupported operand type(s)"))
+
+
+CHAIN = """rows = [1, "2", 3]
+first = {"a": 1}["b"]
+second = sum(rows)
+third = undefined_later
+fourth = [][0]
+print("ok")
+"""
+
+
+def test_a_chain_of_bugs_is_repaired_to_its_end(project, tmp_path):
+    """Each run shows one bug; after the usual 2 repairs there is still one left."""
+    write_settings(tmp_path, verify_draft=False, escalate_model=False)
+    (project / "app.py").write_text("print('ok')\n", encoding="utf-8")
+    edit = lambda old, new: {"path": "app.py", "action": "modify", "old_str": old, "new_str": new}  # noqa: E731
+    start = {**proposal({"path": "app.py", "action": "replace", "content": CHAIN.replace("third = undefined_later\n", "")}), "commands": ["python app.py"]}
+    llm = FakeLLM([start, proposal(edit('{"a": 1}["b"]', "1")), proposal(edit('"2"', "2")), proposal(edit("[][0]", "4"))])
+    reply, _ = run_pages(make_app(llm, tmp_path), "viết lại app.py rồi chạy python app.py", ["y"] * 4)
+    assert llm.calls == 4 and "hoàn tất" in reply, reply
+
+
 def test_stuck_repairs_switch_to_another_model(project, tmp_path):
     write_settings(tmp_path, verify_draft=False, model_strategy="cheap", max_repair_attempts=1)
     llm = FakeLLM([proposal(BREAK_ADD), proposal(modify("return a - b", "return a - b + 0")),
