@@ -39,7 +39,7 @@ def _last_user_text(state) -> str:
 def _text(response) -> str:
     content = getattr(response, "content", response)
     if isinstance(content, list):
-        content = "\n".join(b if isinstance(b, str) else b.get("text", "") for b in content)
+        content = "".join(b if isinstance(b, str) else b.get("text", "") for b in content)
     return str(content or "")
 
 

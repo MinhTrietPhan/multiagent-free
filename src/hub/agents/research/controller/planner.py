@@ -215,7 +215,7 @@ def _text(content) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "\n".join(
+        return "".join(                  # the parts of one answer: a line break between them breaks the JSON
             block if isinstance(block, str) else block.get("text", "")
             for block in content
         )
@@ -232,7 +232,7 @@ def _json_payload(raw: str) -> dict:
         if start == -1 or end <= start:
             raise ValueError("no JSON object in planner response")
         text = text[start:end + 1]
-    data = json.loads(text)
+    data = json.loads(text, strict=False)
     if not isinstance(data, dict):
         raise ValueError("planner response is not an object")
     return data

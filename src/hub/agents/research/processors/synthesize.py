@@ -59,7 +59,7 @@ def _text(content) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "\n".join(
+        return "".join(                  # the parts of one answer: a line break between them breaks the JSON
             block if isinstance(block, str) else block.get("text", "")
             for block in content
         )
@@ -433,7 +433,8 @@ class ArticleSummarizer:
         if deep:
             article_chars, input_chars = int(article_chars * 1.5), int(input_chars * 1.5)
         if question_like:                       # two pages are read whole, ten pages each in part
-            article_chars = max(article_chars, min(12000, input_chars // len(candidates)))
+            share = input_chars // len(candidates)
+            article_chars = max(article_chars, min(12000, share)) if share > article_chars + 600 else max(800, share - 600)      # the last page must still fit
         try:
             prompt = build_prompt(query, candidates, limit=limit, article_chars=article_chars,
                                   input_chars=input_chars, deep=deep, intent=intent,

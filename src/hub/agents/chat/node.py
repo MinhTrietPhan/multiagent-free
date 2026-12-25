@@ -99,7 +99,7 @@ def _text(content) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "\n".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in content).strip()
+        return "".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in content).strip()
     return str(content)
 
 

@@ -202,7 +202,7 @@ def _message(prompt: str, images: list[ImageInput]):
 def _text(response) -> str:
     content = getattr(response, "content", response)
     if isinstance(content, list):
-        content = "\n".join(b if isinstance(b, str) else str(b.get("text", "")) for b in content if b)
+        content = "".join(b if isinstance(b, str) else str(b.get("text", "")) for b in content if b)
     return str(content or "").strip()
 
 

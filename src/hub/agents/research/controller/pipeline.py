@@ -28,7 +28,7 @@ from urllib.parse import urlparse
 
 from ..collectors.fetch import fetch_page
 from ..collectors.sites import is_temporary
-from ..collectors.packages import homes
+from ..collectors.packages import homes, instead
 from ..collectors.search import WebSearchClient
 from ..processors.deduplicate import (
     canonical_url,
@@ -43,7 +43,7 @@ from ..processors.stories import (
     rank_stories,
     representative_rows,
 )
-from ..processors.synthesize import ArticleSummarizer, SummaryItem
+from ..processors.synthesize import ANSWER_SOURCES, ArticleSummarizer, SummaryItem
 from ..ranking.engine import coverage, query_terms, rank_articles, rank_search_rows, tokens
 from ..reporting.formatter import _debug, format_compact, format_report, format_sources
 from ..state import Article, ResearchState
@@ -60,6 +60,7 @@ from .policy import (
     deadline_passed,
     evidence_sufficient,
     finalize_evidence,
+    sites_to_read,
     usable_articles,
 )
 from .reader import ResearchReader, candidate_links
@@ -351,6 +352,8 @@ class ResearchPipeline:
         elif state.intent == "verify":
             candidates = [f"{term_query} chính thức", f"{term_query} fact check"]
             candidates += [f"{term_query} site:{domain}" for domain in plan.domains[:2]]
+        elif state.wishes.sites:            # as many different websites as there are: each keyword on its own, never one website
+            candidates = [*(k for k in plan.keywords if " " in k), " ".join(plan.keywords[:4]), term_query, f"{term_query} {time.strftime('%Y')}"]
         else:
             candidates = [" ".join(plan.keywords[:6])]
             candidates += [f"{term_query} site:{domain}" for domain in plan.domains[:3]]
@@ -523,6 +526,10 @@ class ResearchPipeline:
             if article.via == PLANNED and article.fetch_error:         # a guessed address that is not there: no page was spent
                 state.fetch_failures += [failure] if failure and failure["category"] != "not_found" else []
                 state.seen_urls.add(article.url)
+                other = instead(article.url) if article.url in state.makers else ""
+                if other and other not in state.seen_urls and other not in state.makers:         # their documentation refuses: their repository says it too
+                    state.makers.append(other)
+                    state.follow_urls.append({"url": other, "title": "", "snippet": "", "via": PLANNED})
                 continue
             if state.wishes.official and state.plan and article.asked_from != article.source and is_official(article.asked_from, state.plan.domains):
                 state.plan.domains.append(article.source)              # their own page sent us there (ai.google.dev → aistudio.google.com)
@@ -589,12 +596,15 @@ class ResearchPipeline:
         if not pages:
             return
         links = candidate_links(pages, terms, state.seen_urls, state.blocked_domains)
+        rules, options = _what_to_note(state, pages), {}
+        if rules and _accepts(self.reader.read, "wishes"):
+            options["wishes"] = rules
         budget = (f"{max(0, state.max_search_rounds - state.search_rounds)} lượt tìm, "
                   f"{max(0, state.max_pages - state.fetched_count)} trang")
         report(f"Đọc {len(pages)} trang và ghi chú…")
         try:
             verdict = self.reader.read(state.question or state.query, state.intent, pages, state.notes,
-                                       list(state.queries_tried), links, budget, terms)
+                                       list(state.queries_tried), links, budget, terms, **options)
         except Exception as exc:
             # Quota or a broken answer: stop reading, the deterministic rules take over.
             state.warnings.append(f"Bước đọc lỗi: {type(exc).__name__}")
@@ -604,6 +614,7 @@ class ResearchPipeline:
         state.llm_calls += 1
         state.gap_checked = True
         state.notes.extend(verdict.notes)
+        state.read_pages.update(number - 1 for number, _article in pages)
         state.reader_done = bool(verdict.enough)
         state.missing = verdict.missing
         for query in verdict.queries:
@@ -633,6 +644,8 @@ class ResearchPipeline:
         self._read(state, terms)
 
     def _should_stop(self, state: ResearchState) -> tuple[bool, str]:
+        if len(state.makers) >= 2 and not state.search_rounds:
+            return False, ""                        # each library praises itself: one look at what others say of them
         if state.reader_done and usable_articles(state):
             if (state.wishes.sites or state.wishes.official) and not evidence_sufficient(state)[0]:
                 return False, ""                    # the reader does not count websites
@@ -669,10 +682,16 @@ class ResearchPipeline:
             seen: set[str] = set()
             ranked = [a for a in sorted(ranked, key=lambda a: (not notes.get(a.url), -a.final_score))
                       if len((a.content or "").strip()) >= MIN_CONTENT_CHARS and not (site(a.source) in seen or seen.add(site(a.source)))]
-            limit = wishes.sites
+            limit = sites_to_read(state)
         rules = ""
+        own = [a for a in ranked if by_the_makers(a.url, state.makers) and len((a.content or "").strip()) >= MIN_CONTENT_CHARS]
+        if own and not wishes.sites:                # what a library can do is said by its own pages, a blog only adds to them
+            others = sorted((a for a in ranked if a not in own), key=lambda a: (not notes.get(a.url), -a.final_score))
+            ranked = [*own, *others[:max(3, ANSWER_SOURCES - len(own))]]
+            rules += ("- Trang của CHÍNH các thư viện đã đọc: " + ", ".join(dict.fromkeys(a.source + (urlparse(a.url).path if a.source in SHARED_HOSTS else "") for a in own)) + ". Điều gì các trang đó có nói (tính năng, kiểu đồng bộ hay "
+                      "bất đồng bộ, giao thức, phiên bản) thì PHẢI gắn [i] của trang đó, mỗi thư viện ít nhất một lần; trang so sánh của người khác chỉ dùng cho điều trang chính thức không nói.\n")
         if wishes.sites:
-            rules = (f"- Người dùng cần tổng hợp từ {wishes.sites} website: answer dùng ý của MỌI trang đúng chủ đề ở trên, mỗi trang ít nhất một ý có [i], tối đa 450 từ, "
+            rules = (f"- Người dùng cần tổng hợp từ {wishes.sites} website: answer dùng ý của MỌI trang đúng chủ đề ở trên, ít nhất {wishes.sites} trang khác nhau, mỗi trang ít nhất một ý có [i], tối đa 450 từ, "
                      "gộp ý giống nhau thành một dòng có nhiều [i].\n")
         if wishes.official:
             own = [a.source for a in ranked if is_official(a.source, state.plan.domains) and len((a.content or "").strip()) >= MIN_CONTENT_CHARS]
@@ -727,7 +746,7 @@ class ResearchPipeline:
             max_reflections=DEEP_READER_CALLS[intent] if deep else reader_calls,
         )
         if wishes.sites:                            # room for the pages that turn out blocked or off the topic
-            state.max_pages = max(state.max_pages, wishes.sites * 2)
+            state.max_pages = max(state.max_pages, wishes.sites * 2 + 4)
             state.pages_per_round = max(state.pages_per_round, 6)
             state.max_search_rounds += 2
             deadline *= 1.4
@@ -735,6 +754,7 @@ class ResearchPipeline:
             state.max_search_rounds += 1
         if intent == "answer" and not lite:
             own = homes(query, plan.keywords)                         # the pages the makers of these libraries registered
+            state.makers = list(own)
             if own:
                 plan.domains = list(dict.fromkeys([*(_host(u) for u in own), *plan.domains]))
             known = [*own, *(u for u in dict.fromkeys(plan.pages) if u not in own and (not wishes.official or is_official(u, plan.domains)))]
@@ -756,12 +776,13 @@ class ResearchPipeline:
         # Relevance: the user's own topic words gate what is fetched; the planner's bilingual keywords
         # let an English page answer a Vietnamese question. A follow-up ("thế còn giá của nó?") has no
         # topic words of its own, so the standalone question stands in for it.
-        own = query_terms(query)
+        own = [t for t in query_terms(query) if not (wishes.sites and (t in ABOUT_SOURCES or t.isdigit()))]
         if not own or (history and looks_like_follow_up(query)):
             own = query_terms(state.question)
         state.core_terms = own
         state.extra_terms = [term for term in query_terms(" ".join(plan.keywords)) if term not in own]
-        terms = list(dict.fromkeys(own + query_terms(state.question) + state.extra_terms))[:24]
+        asked_for = [t for t in query_terms(state.question) if not (wishes.sites and t in ABOUT_SOURCES)]
+        terms = list(dict.fromkeys(own + asked_for + state.extra_terms))[:24]
         state.terms = terms
 
         while not deadline_passed(state):
@@ -777,6 +798,8 @@ class ResearchPipeline:
                 if rows:
                     report(f"Mở {len(rows)} link nguồn gốc…")
                     self._fetch_many(state, rows)
+                    if state.makers and (state.follow_urls or len(state.makers) >= 2 and not state.search_rounds):
+                        continue                    # more is on its way: read it all at once, readings are few
                     self._after_fetch(state, plan, terms)
                 continue
             if state.search_rounds >= state.max_search_rounds:
@@ -788,11 +811,11 @@ class ResearchPipeline:
                 break
             report(f"Tìm kiếm vòng {state.search_rounds + 1}: “{next_query[:60]}”")
             self._search(state, next_query)
-            if state.search_rounds == 1 and intent != "digest":
+            if (state.search_rounds == 1 or wishes.sites) and intent != "digest":
                 # Questions and claims: widen the first round with the second planned angle
                 # (often the other language), one extra search in the same round.
                 second = self._next_query(state, plan, terms)
-                if second and second in plan.queries:
+                if second and (second in plan.queries or wishes.sites):
                     self._search(state, second, new_round=False)
             selected = self._select_urls(state, terms, plan)
             if not selected:
@@ -827,6 +850,7 @@ class ResearchPipeline:
         items, dropped = self._summarize(state, ranked)
         state.answer = str(getattr(self.summarizer, "answer", "") or "")
         if state.answer:
+            state.answer += _more_sites(state, items, dropped)
             state.answer += _kept_wishes(state, items)
         if error := getattr(self.summarizer, "error", ""):
             state.warnings.append(f"Bước viết câu trả lời lỗi: {error}")
@@ -837,6 +861,56 @@ class ResearchPipeline:
             if hits:
                 state.actions.append(f"CACHE: {hits} lần dùng lại ({type(client).__name__})")
         return state, items, dropped
+
+
+ABOUT_SOURCES = {"tong", "hop", "web", "website", "websites", "site", "sites", "trang", "mang", "trich", "tung", "nguon", "uy", "tin", "sources", "different"}         # how, not what
+SHARED_HOSTS = {"github.com", "gitlab.com", "pypi.org", "npmjs.com"}
+
+
+def by_the_makers(url: str, makers: list[str]) -> bool:
+    """Is this page one the library's own makers registered (or another page of the same documentation)?"""
+    host, path = _host(url), urlparse(url).path.rstrip("/").casefold()
+    for home in makers:
+        root = urlparse(home).path.rstrip("/").casefold()
+        if host == _host(home) and (host not in SHARED_HOSTS or path == root or path.startswith(root + "/")):
+            return True
+    return False
+
+
+def _what_to_note(state: ResearchState, pages: list[tuple[int, Article]]) -> str:
+    if state.wishes.sites:
+        return (f"- Người dùng cần {state.wishes.sites} website khác nhau: ghi ÍT NHẤT MỘT ý của MỖI trang nói về chủ đề, kể cả khi trùng ý với trang khác (viết bằng tiếng của câu hỏi); "
+                "trang lạc đề thì không ghi gì.\n")
+    own = [number for number, article in pages if by_the_makers(article.url, state.makers)]
+    if own:
+        return "- Trang " + ", ".join(f"[{n}]" for n in own) + " là trang của CHÍNH thư viện: ghi ít nhất một ý của MỖI trang đó, ưu tiên hơn trang so sánh của người khác.\n"
+    return ""
+
+
+def _more_sites(state: ResearchState, items: list[SummaryItem], dropped: list[dict]) -> str:
+    """"Từ 10 website" and the answer cites six: what the reader noted on the others is added, a line and a link each (0 requests).
+
+    Only facts taken from the page itself; a page the answer called off the subject or an advertisement stays out.
+    """
+    if not state.wishes.sites:
+        return ""
+    cited = {int(n) for n in re.findall(r"\[(\d{1,2})\]", state.answer)}
+    used = {site(item.domain or item.url) for number, item in enumerate(items, 1) if number in cited}
+    refused = {row.get("url") for row in dropped if row.get("reason") not in {"duplicate", "thin"}}
+    lines = []
+    for note in state.notes:
+        if len(used) >= state.wishes.sites:
+            break
+        article = state.articles[note.article] if 0 <= note.article < len(state.articles) else None
+        if article is None or not article.source or site(article.source) in used or article.url in refused:
+            continue
+        number = next((n for n, item in enumerate(items, 1) if item.url == article.url), 0)
+        if not number:
+            items.append(SummaryItem(url=article.url, headline=article.title, summary=note.fact, domain=article.source, published_at=article.published_at))
+            number = len(items)
+        used.add(site(article.source))
+        lines.append(f"- {note.fact.rstrip('.')} [{number}]")
+    return "\n\nCác trang khác cũng nói:\n" + "\n".join(lines) if lines else ""
 
 
 def _kept_wishes(state: ResearchState, items: list[SummaryItem]) -> str:

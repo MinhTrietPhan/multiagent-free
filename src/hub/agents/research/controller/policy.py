@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import time
+from urllib.parse import urlparse
 
 from ..processors.deduplicate import independent_source_count, same_story
 from ..state import Article, ResearchState
@@ -59,6 +60,22 @@ def min_items(state: ResearchState) -> int:
 ANSWER_MIN_PAGES = 3
 
 
+def sites_on_subject(state: ResearchState) -> set[str]:
+    """The websites that really say something about the question. A front page, an empty page and a page on something else
+    ("tác dụng của cà phê" for a question about sleep) are not one of the ten the user asked for."""
+    noted = {note.article for note in state.notes}
+    pages = [(i, a) for i, a in enumerate(state.articles)
+             if a.source and not a.fetch_error and len((a.content or "").strip()) >= MIN_CONTENT_CHARS and (urlparse(a.url).path or "/") != "/"]
+    best = max((a.relevance_score for _i, a in pages), default=0)
+    return {site(a.source) for i, a in pages
+            if i in noted or i not in state.read_pages and a.relevance_score >= best * 0.6}
+
+
+def sites_to_read(state: ResearchState) -> int:
+    """More than were asked for: some turn out to repeat the others when the answer is written."""
+    return state.wishes.sites + max(2, state.wishes.sites // 3)
+
+
 def evidence_sufficient(state: ResearchState) -> tuple[bool, str]:
     """Intent-aware stop rule: a digest needs breadth, a verify needs independence,
     an answer needs a few good pages from more than one site."""
@@ -67,8 +84,8 @@ def evidence_sufficient(state: ResearchState) -> tuple[bool, str]:
         return False, ""
     if state.intent == "answer":
         domains = {article.source for article in usable if article.source}
-        if state.wishes.sites and len({site(d) for d in domains}) < state.wishes.sites:
-            return False, ""                                         # "từ 10 website": not before there are ten
+        if state.wishes.sites and len(sites_on_subject(state)) < sites_to_read(state):
+            return False, ""                                         # "từ 10 website": not before there are ten that say something
         if state.wishes.official and state.plan and state.plan.domains and not any(is_official(d, state.plan.domains) for d in domains):
             return False, ""
         if len(usable) >= ANSWER_MIN_PAGES and len(domains) >= 2:

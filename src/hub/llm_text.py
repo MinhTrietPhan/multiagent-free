@@ -5,7 +5,7 @@ from __future__ import annotations
 def text_of(response) -> str:
     content = getattr(response, "content", response)
     if isinstance(content, list):
-        content = "\n".join(b if isinstance(b, str) else b.get("text", "") for b in content if isinstance(b, (str, dict)))
+        content = "".join(b if isinstance(b, str) else b.get("text", "") for b in content if isinstance(b, (str, dict)))
     return str(content or "").strip()
 
 

@@ -24,7 +24,7 @@ from ..ranking.engine import coverage, tokens
 from ..state import Article, Note
 
 _JSON_BLOCK = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
-READ_CHARS = 3000            # per page shown to the reader
+MIN_READ_CHARS = 1200        # per page shown to the reader, when many are read at once
 READ_TOTAL_CHARS = 24000
 MAX_NOTES_PER_ROUND = 14
 MAX_LINK_CHOICES = 12
@@ -50,7 +50,7 @@ def _text(content) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "\n".join(block if isinstance(block, str) else block.get("text", "") for block in content)
+        return "".join(block if isinstance(block, str) else block.get("text", "") for block in content)
     return str(content)
 
 
@@ -94,13 +94,17 @@ def candidate_links(articles: list[tuple[int, Article]], terms: list[str], seen:
     return [row for _score, row in scored[:limit]]
 
 
+def _most_notes(pages: list) -> int:
+    return max(MAX_NOTES_PER_ROUND, 2 * len(pages))
+
+
 def build_prompt(question: str, intent: str, pages: list[tuple[int, Article]], notes: list[Note],
-                 tried: list[str], links: list[dict], budget: str, terms: list[str]) -> str:
+                 tried: list[str], links: list[dict], budget: str, terms: list[str], wishes: str = "") -> str:
     note_lines = [f"- [{note.article + 1}] {note.fact}" for note in notes[-40:]]
     blocks: list[str] = []
     used = 0
     for number, article in pages:
-        body = key_sentences(article.content, terms, max(READ_CHARS, min(9000, READ_TOTAL_CHARS // len(pages))))
+        body = key_sentences(article.content, terms, min(9000, max(MIN_READ_CHARS, READ_TOTAL_CHARS // len(pages) - 250)))      # every page is shown, also when there are many
         via = " (mở từ link trong trang khác)" if article.via else ""
         block = f"[{number}] {article.source or '?'} | {(article.published_at or '?')[:10]} | {article.title}{via}\n{body}\n"
         if used + len(block) > READ_TOTAL_CHARS and blocks:
@@ -125,9 +129,10 @@ def build_prompt(question: str, intent: str, pages: list[tuple[int, Article]], n
         '{"notes": [{"n": 1, "fact": "..."}], "enough": false, "missing": "...", '
         '"queries": ["..."], "follow": ["L1"]}\n'
         "Quy tắc:\n"
-        f"- notes: tối đa {MAX_NOTES_PER_ROUND} ý MỚI giúp trả lời câu hỏi, mỗi ý một sự kiện/số liệu/khẳng định cụ thể, "
+        f"- notes: tối đa {_most_notes(pages)} ý MỚI giúp trả lời câu hỏi, mỗi ý một sự kiện/số liệu/khẳng định cụ thể, "
         "giữ nguyên con số, đơn vị, tên, ngày, phiên bản; n = số trang chứa ý đó. Nguồn mâu thuẫn thì ghi cả hai phía. "
         "Số liệu phải kèm ngày/khoảng thời gian của nó. Giá trị 0 hay trống trong bảng là thiếu dữ liệu, bỏ. Bỏ quảng cáo, lạc đề, điều đã có trong ghi chú.\n"
+        + wishes +
         "- enough = true chỉ khi ghi chú (cũ + mới) đã đủ để trả lời đầy đủ và chính xác mọi phần của câu hỏi, "
         "ĐÚNG phạm vi được hỏi (thời gian, nơi, đối tượng), lấy từ ít nhất 2 trang nói trực tiếp về chủ đề. "
         "Hỏi về cả tháng/cả năm mà mới có số của một ngày, hỏi tên cụ thể mà mới có lời khuyên chung: CHƯA đủ"
@@ -150,9 +155,9 @@ class ResearchReader:
         return llm_enabled(self.enabled)
 
     def read(self, question: str, intent: str, pages: list[tuple[int, Article]], notes: list[Note],
-             tried: list[str], links: list[dict], budget: str, terms: list[str]) -> ReaderVerdict:
+             tried: list[str], links: list[dict], budget: str, terms: list[str], wishes: str = "") -> ReaderVerdict:
         """``pages`` are (1-based article number, article). Raises on LLM/JSON errors."""
-        prompt = build_prompt(question, intent, pages, notes, tried, links, budget, terms)
+        prompt = build_prompt(question, intent, pages, notes, tried, links, budget, terms, wishes)
         response = self.llm_factory("research").invoke(prompt)
         data = _payload(_text(getattr(response, "content", response)))
         numbers = {number for number, _article in pages} | {note.article + 1 for note in notes}
@@ -173,7 +178,7 @@ class ResearchReader:
                 continue
             known.add(fact.casefold())
             verdict.notes.append(Note(fact=fact, article=number - 1))
-            if len(verdict.notes) >= MAX_NOTES_PER_ROUND:
+            if len(verdict.notes) >= _most_notes(pages):
                 break
         tried_folded = {query.casefold() for query in tried}
         for raw in data.get("queries") or []:

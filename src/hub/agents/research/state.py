@@ -76,6 +76,8 @@ class ResearchState:
     max_reflections: int = 0
     reader_done: bool = False             # the reader judged the question answered
     missing: str = ""                     # what the reader said is still missing
+    read_pages: set[int] = field(default_factory=set)      # articles the reader was shown
+    makers: list[str] = field(default_factory=list)         # the pages the makers of the named libraries registered
     read_upto: int = 0                    # articles[:read_upto] were already shown to the reader
     answer: str = ""                      # cited synthesis, citations as [n] of the report items
     llm_calls: int = 0

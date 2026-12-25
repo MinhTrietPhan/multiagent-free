@@ -9,12 +9,13 @@ from hub.agents.research import keep, link, node, repo, wishes
 from hub.agents.research.collectors import fetch, sites
 from hub.agents.research.collectors.search import WebSearchClient
 from hub.agents.research.controller import planner
-from hub.agents.research.controller.pipeline import PLANNED, ResearchPipeline, _kept_wishes
+from hub.agents.research.controller.pipeline import PLANNED, ResearchPipeline, _kept_wishes, _more_sites, _what_to_note, by_the_makers
 from hub.agents.research.controller.planner import ResearchPlan
-from hub.agents.research.controller.policy import evidence_sufficient
-from hub.agents.research.controller.reader import ResearchReader
+from hub.agents.research.controller.policy import evidence_sufficient, sites_on_subject, sites_to_read
+from hub.agents.research.controller.reader import ReaderVerdict, ResearchReader
+from hub.agents.research.controller.reader import build_prompt as reading
 from hub.agents.research.processors.synthesize import ArticleSummarizer, SummaryItem, key_sentences
-from hub.agents.research.state import Article, ResearchState
+from hub.agents.research.state import Article, Note, ResearchState
 from hub.agents.research.wishes import Wishes
 
 
@@ -108,6 +109,77 @@ def test_not_enough_before_the_wish_is_met():
         return evidence_sufficient(state)[0]
     several = ["a.com", "b.com", "c.com", "d.com"]
     assert enough(several) and not enough(several, sites=5) and not enough(several, official=True) and enough([*several, "docs.hang.com"], official=True)
+
+
+# ---------------------------------------------------------------------------- ten websites that say something
+def about_sleep(hosts, **more):
+    state = ResearchState(query="ngủ")
+    state.intent, state.wishes, state.plan = "answer", Wishes(sites=more.get("sites", 3)), ResearchPlan(queries=["ngủ"], intent="answer")
+    state.articles = [Article(title=f"ngủ {h}", url=f"https://{h}", source=h.split("/")[0], content="ngủ đủ giấc rất tốt. " * 60, relevance_score=60) for h in hosts]
+    return state
+
+
+def test_front_pages_empty_pages_and_other_subjects_are_not_counted():
+    state = about_sleep(["a.com/x", "b.com/", "c.com/x", "d.com/x", "vi.a.com/y"])
+    state.articles[2].fetch_error, state.articles[3].relevance_score = "HTTP 403", 20
+    assert sites_on_subject(state) == {"a.com"}
+    state.notes = [Note(fact="ngủ giúp nhớ lâu", article=3)]                    # few of the words, but the reader took a fact from it
+    assert sites_on_subject(state) == {"a.com", "d.com"}
+    state.read_pages = {0, 3, 4}                                                 # read, and nothing in it was about the question
+    assert sites_on_subject(state) == {"d.com"}
+
+
+def test_a_few_more_websites_than_asked_for_are_read():
+    assert sites_to_read(about_sleep([], sites=10)) == 13 and sites_to_read(about_sleep([], sites=3)) == 5
+    assert not evidence_sufficient(about_sleep([f"s{n}.com/x" for n in range(4)]))[0]
+    assert evidence_sufficient(about_sleep([f"s{n}.com/x" for n in range(5)]))[0]
+
+
+def test_the_search_goes_on_when_the_first_pages_are_about_something_else():
+    class Reader:
+        def available(self):
+            return True
+
+        def read(self, _question, _intent, pages, *_a, wishes="", **_k):
+            told.append(wishes)
+            return ReaderVerdict(notes=[Note(fact=f"ý của {a.source}", article=n - 1) for n, a in pages if "lac" not in a.source], enough=True)
+
+    class Rounds(Searcher):
+        def search(self, query):
+            asked.append(query)
+            return [{"url": f"https://{h}/bai", "title": f"ngủ đủ giấc {h}", "snippet": "ngủ đủ giấc"} for h in hosts[len(asked) - 1:][:1][0]] if len(asked) <= len(hosts) else []
+    told, asked = [], []
+    hosts = [["lac1.com", "lac2.com", "lac3.com"], ["a.com"], ["b.com", "c.com"], ["d.com", "e.com"]]
+    plan = ResearchPlan(queries=["ngủ đủ giấc", "lợi ích ngủ đủ"], intent="answer", origin="test", recency_days=0, keywords=["giấc ngủ", "sleep benefits"])
+    pipeline = ResearchPipeline(searcher=Rounds([]), fetcher=lambda url: (f"Ngủ đủ giấc tốt, theo {url}. " * 30, url, None),
+                                planner=SimpleNamespace(plan=lambda q: plan), summarizer=ArticleSummarizer(enabled=False), reader=Reader())
+    state, _items, _dropped = pipeline.run("tổng hợp từ 3 website khác nhau về ngủ đủ giấc")
+    assert {"a.com", "b.com", "c.com", "d.com", "e.com"} <= {a.source for a in state.articles} and "ÍT NHẤT MỘT ý của MỖI trang" in told[0]
+    assert not any("site:" in q or "website" in q for q in asked[2:])            # one keyword at a time, never inside one website
+    assert "website" not in state.terms and "tong" not in state.terms
+
+
+def test_websites_the_answer_left_out_are_added_with_their_own_fact():
+    state = about_sleep(["a.com/x", "b.com/x", "c.com/x", "d.com/x"], sites=3)
+    state.answer = "Ngủ giúp nhớ lâu [1]."
+    state.notes = [Note(fact="ý của a", article=0), Note(fact="mua gối ở đây", article=1), Note(fact="Giảm nguy cơ tim mạch.", article=2), Note(fact="ý khác của c", article=2)]
+    items = [SummaryItem(url="https://a.com/x", headline="a", summary="", domain="a.com")]
+    said = _more_sites(state, items, [{"url": "https://b.com/x", "reason": "clickbait"}])
+    assert "- Giảm nguy cơ tim mạch [2]" in said and "gối" not in said and "ý khác" not in said and items[1].url == "https://c.com/x"
+    state.answer += said
+    assert "tôi chỉ dùng được 2" in _kept_wishes(state, items)                    # d.com said nothing: still told as missing
+    state.wishes = Wishes()
+    assert _more_sites(state, items, []) == ""
+
+
+def test_every_page_reaches_the_reader_and_the_answer():
+    pages = [(n + 1, Article(title=f"trang {n}", url=f"https://s{n}.com/x", source=f"s{n}.com", content="Ngủ đủ giấc rất tốt cho sức khoẻ. " * 400)) for n in range(14)]
+    prompt = reading("ngủ", "answer", pages, [], [], [], "", ["ngu"])
+    assert "[14] s13.com" in prompt and "tối đa 28 ý" in prompt
+    seen = []
+    model = SimpleNamespace(invoke=lambda text: seen.append(text) or AIMessage('{"answer": "a [1]", "items": []}'))
+    ArticleSummarizer(llm_factory=lambda _k: model, enabled=True).summarize("ngủ", [a for _n, a in pages], limit=12, intent="answer")
+    assert "[14] s13.com" in seen[0]
 
 
 # ---------------------------------------------------------------------------- pages
@@ -236,7 +308,7 @@ def test_a_function_is_not_a_missing_file():
 # ---------------------------------------------------------------------------- libraries: their registry knows where they live
 def registry(url):
     pages = {"requests": {"info": {"project_urls": {"Documentation": "https://requests.example.org/docs", "Source": "https://github.com/x"}}},
-             "httpx": {"info": {"project_urls": None, "home_page": "https://httpx.example.org/"}}, "tron": {"info": {}}}
+             "httpx": {"info": {"project_urls": None, "home_page": "https://httpx.example.org/"}}, "tron": {"info": {}}, "speedy": {"info": {}}}
     name = url.split("/pypi/")[-1].split("/")[0] if "pypi" in url else ""
     if "npmjs" in url:
         return SimpleNamespace(json=lambda: {"homepage": "https://axios.example.org"})
@@ -256,6 +328,78 @@ def test_the_registry_gives_the_makers_own_pages(monkeypatch):
     assert packages.homes("tác dụng của ngủ", ["ngủ"], get=registry) == []
     monkeypatch.setenv("HUB_RESEARCH_PACKAGES", "false")
     assert packages.homes(question, words, get=registry) == []
+
+
+@pytest.mark.parametrize(("text", "names"), [
+    ("so sánh 3 thư viện python requests, httpx và aiohttp, lập bảng", ["requests", "httpx", "aiohttp"]), ("so sanh thu vien python requests, httpx va aiohttp, lap bang", ["requests", "httpx", "aiohttp"]),
+    ("compare the libraries requests and httpx for speed, memory and stability", ["requests", "httpx"]), ("so sánh framework python fastapi, flask, và django", ["fastapi", "flask", "django"]),
+    ("so sánh thư viện python để đọc excel, pdf và csv", []), ("so sánh python và java", []), ("thư viện python nào đẹp, dễ dùng và nhanh", []), ("tin mới về requests, httpx", [])])
+def test_library_names_are_read_without_a_plan(text, names):
+    from hub.agents.research.collectors import packages
+    assert packages.listed(text) == names
+
+
+def test_a_word_that_happens_to_be_a_package_is_not_opened(monkeypatch):
+    from hub.agents.research.collectors import packages
+    monkeypatch.setenv("HUB_RESEARCH_PACKAGES", "true")
+    assert packages.homes("so sánh thư viện requests, speedy", [], get=registry) == ["https://requests.example.org/docs"]
+    links = {"Docs: Changelog": "https://docs.x.org/changes", "Docs: RTD": "https://docs.x.org", "GitHub: repo": "git+https://github.com/x/y.git", "Homepage": "https://github.com/x/y"}
+    assert packages._home("x", False, lambda _u: SimpleNamespace(json=lambda: {"info": {"project_urls": links}})) == "https://docs.x.org"
+    assert packages.instead("https://docs.x.org") == "https://github.com/x/y" and packages.instead("https://khac.org") == ""
+
+
+def test_documentation_that_refuses_gives_way_to_the_makers_repository(monkeypatch):
+    own = ["https://a.example.org/docs", "https://b.example.org/docs"]
+    monkeypatch.setattr("hub.agents.research.controller.pipeline.homes", lambda *_a: own)
+    monkeypatch.setattr("hub.agents.research.controller.pipeline.instead", lambda url: "https://github.com/x/a" if "a.example" in url else "")
+    plan = ResearchPlan(queries=["thư viện a b"], intent="answer", origin="test", recency_days=0)
+    state, _items, opened = research("so sánh thư viện ngủ a và b", plan, ["blog.com"], dead=["a.example.org"])
+    assert opened[:3] == [*own, "https://github.com/x/a"] and "https://blog.com/bai" in opened                # and one look at what others say
+    assert by_the_makers("https://github.com/x/a/", state.makers) and not by_the_makers("https://github.com/khac/a", state.makers)
+    assert by_the_makers("https://b.example.org/en/stable/", state.makers) and own == ["https://a.example.org/docs", "https://b.example.org/docs"]
+
+
+def test_the_libraries_own_pages_and_the_others_are_read_in_one_request(monkeypatch):
+    monkeypatch.setattr("hub.agents.research.controller.pipeline.homes", lambda *_a: ["https://a.example.org/docs", "https://b.example.org/docs"])
+    monkeypatch.setattr("hub.agents.research.controller.pipeline.instead", lambda url: "https://github.com/x/a" if "a.example" in url else "")
+    read = []
+
+    def page(url):
+        if "a.example" in url:
+            raise fetch.FetchError("bận", category="rate_limited")
+        return f"thư viện ngủ theo {url}. " * 30, url, None
+
+    def reader(_q, _i, pages, *_a, **_k):
+        read.append([a.source for _n, a in pages])
+        return ReaderVerdict(notes=[Note(fact=f"ý {a.source}", article=n - 1) for n, a in pages], enough=True)
+    plan = ResearchPlan(queries=["thư viện ngủ"], intent="answer", origin="test", recency_days=0)
+    pipeline = ResearchPipeline(searcher=Searcher(["blog.com"]), fetcher=page, planner=SimpleNamespace(plan=lambda q: plan),
+                                summarizer=ArticleSummarizer(enabled=False), reader=SimpleNamespace(read=reader, available=lambda: True))
+    pipeline.run("so sánh thư viện ngủ a và b")
+    assert read == [["b.example.org", "github.com", "blog.com"]]
+
+
+def test_the_answer_is_told_whose_pages_these_are(monkeypatch):
+    seen = []
+    monkeypatch.setattr("hub.agents.research.controller.pipeline.homes", lambda *_a: ["https://a.example.org/docs", "https://github.com/x/b"])
+    model = SimpleNamespace(invoke=lambda text: seen.append(text) or AIMessage('{"answer": "a [1]", "items": []}'))
+    plan = ResearchPlan(queries=["thư viện a b"], intent="answer", origin="test", recency_days=0)
+    pipeline = ResearchPipeline(searcher=Searcher([f"blog{n}.com" for n in range(9)]), fetcher=lambda url: (f"thư viện a b theo {url}. " * 30, url, None),
+                                planner=SimpleNamespace(plan=lambda q: plan), summarizer=ArticleSummarizer(llm_factory=lambda _k: model, enabled=True), reader=ResearchReader(enabled=False))
+    state, _items, _dropped = pipeline.run("so sánh thư viện a và b")
+    told = seen[-1].split("Trang của CHÍNH các thư viện đã đọc: ")[1].split(". Điều gì")[0]
+    assert set(told.split(", ")) == {"a.example.org", "github.com/x/b"}
+    assert "[1], [2]" in _what_to_note(state, list(enumerate(state.articles, 1))) and _what_to_note(ResearchState(query="x"), []) == ""
+
+
+def test_an_answer_in_two_parts_is_one_text():
+    from hub.agents.chat.node import _text as chat
+    from hub.agents.research.controller import reader
+    from hub.agents.research.processors import synthesize
+    from hub.llm_text import text_of
+    parts = [{"type": "text", "text": '{"question": "so sánh'}, {"type": "text", "text": ' 3 thư viện", "queries": ["x y z"]}'}]
+    assert planner._json_payload(planner._text(parts))["question"] == "so sánh 3 thư viện"
+    assert {f(parts) for f in (planner._text, reader._text, synthesize._text, chat)} == {parts[0]["text"] + parts[1]["text"]} == {text_of(AIMessage(parts))}
 
 
 def test_those_pages_are_opened_first(monkeypatch):
