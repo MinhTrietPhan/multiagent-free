@@ -12,6 +12,7 @@ import time
 
 from ..processors.deduplicate import independent_source_count, same_story
 from ..state import Article, ResearchState
+from ..wishes import is_official, site
 
 MIN_CONTENT_CHARS = 200
 VERIFY_MIN_CHARS = 800
@@ -66,6 +67,10 @@ def evidence_sufficient(state: ResearchState) -> tuple[bool, str]:
         return False, ""
     if state.intent == "answer":
         domains = {article.source for article in usable if article.source}
+        if state.wishes.sites and len({site(d) for d in domains}) < state.wishes.sites:
+            return False, ""                                         # "từ 10 website": not before there are ten
+        if state.wishes.official and state.plan and state.plan.domains and not any(is_official(d, state.plan.domains) for d in domains):
+            return False, ""
         if len(usable) >= ANSWER_MIN_PAGES and len(domains) >= 2:
             return True, f"đủ {len(usable)} trang liên quan từ {len(domains)} nguồn"
         return False, ""

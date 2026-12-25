@@ -41,7 +41,7 @@ Tìm code (code_search.py, trên máy, 0 request): chunk theo hàm/class -> tác
 
 Research Agent
   -> Planner (Python cho tin tức ngắn; Gemini cho câu hỏi/kiểm chứng/câu hỏi tiếp: câu hỏi độc lập, truy vấn, từ khoá 2 thứ tiếng)
-  -> vòng: Search (Brave/Tavily nếu có key, DDGS, Wikipedia, Hacker News, Stack Overflow, Google News RSS, RSS báo Việt)
+  -> vòng: Search (Brave/Tavily nếu có key, DDGS, Wikipedia, Hacker News, Stack Overflow, GitHub, Google News RSS, RSS báo Việt)
            -> Select -> Fetch (HTML, bảng, PDF, link ra; Playwright cho trang JS) -> Rank (có cache)
            -> Reader (Gemini: ghi chú theo trang, đủ chưa, còn thiếu gì, truy vấn mới, link cần mở)
   -> Evidence policy (sàn Python: digest ≥5 câu chuyện, verify ≥2 nguồn độc lập, answer ≥3 trang từ ≥2 site)
@@ -765,6 +765,23 @@ hub-eval real --check-tasks               # kiểm tra chính các bài đo (0 r
 
 Model miễn phí mỗi lần trả lời một khác: chênh 1–2 bài giữa hai lần đo chưa nói lên điều gì; dùng `--repeat 3` khi cần chắc.
 
+### Chấm hub theo 44 bài, thang 100 (`hub-eval 44`)
+
+Trả lời câu hỏi "hub đã là một agent thật chưa, còn thiếu gì". 44 bài chia 6 nhóm: file và máy tính (15 điểm), lập trình (20), nghiên cứu (15), nhiều agent phối hợp (20), tự động hoá (10), tự chủ và tin cậy (20).
+
+- Mỗi bài 0–3 điểm, cộng từ các mốc do **code** kiểm tra trên kết quả thật: file có đúng nội dung không, chạy thử chương trình, mở trang bằng trình duyệt ẩn, gọi thử API, đối chiếu giá với trang của hãng. Báo cáo nói rõ thiếu mốc nào.
+- Việc hub chưa làm được (đọc email, chạy script theo lịch, tự canh repo hay tiến trình) vẫn nằm trong thang điểm, nên điểm không bị đẹp lên.
+- 2 bài không đo tự động được thì chấm tay với điểm cố định và lý do (`BY_HAND` trong `benchmarks/list44/tasks.py`).
+- Cùng lớp an toàn với `hub-eval real`: máy tính giả, code AI viết chỉ chạy trong Docker.
+
+```powershell
+hub-eval 44                               # đo đủ (khoảng 50–80 request); ghi vào benchmarks/list44/scores.jsonl
+hub-eval 44 --resume                      # hết lượt model giữa chừng: đo tiếp
+hub-eval 44 --only gia-api,sua-bug        # vài cuộc trò chuyện (không ghi điểm)
+hub-eval 44 --history                     # điểm các lần trước (0 request)
+hub-eval 44 --check-tasks                 # kiểm tra chính các bài đo (0 request)
+```
+
 ## Code Agent
 
 Code Agent thao tác trực tiếp trên source code của một dự án theo yêu cầu bằng ngôn ngữ tự nhiên. Nguyên tắc: **Python xử lý tối đa, Gemini chỉ suy luận phần cần thiết.**
@@ -1009,7 +1026,7 @@ Số lần gọi thường gặp:
   còn lỗi thì vào vòng tự sửa như bình thường.
   - Không thấy lỗi và bạn không mô tả hiện tượng: agent báo đã kiểm tra những gì và hỏi hiện tượng cụ thể, **không gọi model**,
     không bịa patch. Có mô tả hiện tượng (vd "rắn đi xuyên tường"): model tìm lỗi logic; không chắc thì hỏi lại chứ không bị ép sửa.
-  - `/code kiểm tra lỗi, chỉ báo thôi`: chỉ liệt kê lỗi, không sửa (0 request). `/run kiểm tra lỗi` cũng cho cùng báo cáo.
+  - `/code kiểm tra lỗi, chỉ báo thôi`: chỉ liệt kê lỗi, không sửa (0 request khi kiểm tra đã thấy lỗi; không thấy thì đọc code một lần để tìm lỗi logic, 1 request, mỗi lỗi kèm `file:dòng`). `/run kiểm tra lỗi` cũng cho cùng báo cáo.
 - **Lỗi logic (chạy được nhưng làm sai), vd "tại sao rắn đi xuyên tường":**
   - **Chơi thử game bằng phím giả** ([game_probe.py](src/hub/agents/code/game_probe.py), 0 request): game pygame chạy trên
     màn hình ảo, Python bấm phím hợp với mô tả (sang phải, lên, cách…) rồi ở mỗi khung hình (tối đa 2 lần/giây) ghi lại
@@ -1153,8 +1170,12 @@ Research chạy như một người tra cứu: **lập kế hoạch → tìm →
   - **Brave / Tavily**: có `BRAVE_API_KEY` / `TAVILY_API_KEY` thì tự dùng trước. **Nên đặt một trong hai**: DuckDuckGo (`ddgs`) hay trả link hỏng hoặc rỗng.
   - `ddgs` (web + news, vùng theo ngôn ngữ câu hỏi), **Wikipedia** và **Hacker News** (API miễn phí, chỉ cho câu hỏi; tắt bằng `HUB_RESEARCH_WIKI/HN=false`).
   - **Stack Overflow** (API miễn phí, không cần key, 300 lượt/ngày): chỉ cho câu hỏi lập trình và thông báo lỗi, kể cả hỏi bằng tiếng Việt (chỉ các từ kỹ thuật được gửi đi, vd `pydantic v2 dict`). Trang SO chặn bot (403) nên câu hỏi, câu trả lời được chấp nhận và các câu trả lời nhiều điểm nhất được đọc qua API. Tắt bằng `HUB_RESEARCH_SO=false`. Hữu ích khi DDGS trả rỗng (thường gặp với câu kỹ thuật) và cho công cụ `research` của Code Agent.
+  - **GitHub** (không cần key): câu hỏi về framework, thư viện thì lấy danh sách repo nhiều sao nhất. Tắt bằng `HUB_RESEARCH_GITHUB=false`.
+  - **PyPI và npm** (không cần key): câu hỏi nêu tên thư viện thì lấy địa chỉ tài liệu chính thức ở đó và đọc trước tiên. Chỉ tên thư viện được gửi đi. Tắt bằng `HUB_RESEARCH_PACKAGES=false`.
   - RSS báo Việt chỉ nhận bài trùng đủ từ khoá (1 từ với câu 1–2 từ, 2 từ với câu 3–4 từ, nửa số từ với câu dài hơn), để câu hỏi kỹ thuật không bị trả về tin không liên quan.
   - **Google News RSS** (`when:Nd` theo độ mới) và **RSS báo Việt**: dùng cho tin tức; câu hỏi chỉ dùng khi web có quá ít kết quả.
+- **Yêu cầu về nguồn được giữ và được đếm bằng code** ([wishes.py](src/hub/agents/research/wishes.py)): «lấy nguồn chính thức» thì ưu tiên trang của chính hãng; «từ 10 website khác nhau» thì mỗi website một trang. Không đạt thì cuối câu trả lời có dòng ⚠️ nói rõ thiếu gì.
+- **Lưu thành file**: thêm «rồi lưu ra file word» (hoặc excel, md, txt) vào câu hỏi; mặc định để trong Documents.
 - **Lọc trước khi tải**: kết quả phải chứa từ chủ đề của chính câu hỏi, hoặc ≥2 từ khoá của planner. Một từ chung chung như "python" không đủ để kéo bài lạc đề vào.
 - **Fetch**: chỉ HTTP(S), chặn localhost/IP nội bộ, giới hạn redirect, timeout, 2 MB/trang.
   - Trafilatura trích nội dung **giữ bảng** (markdown). **PDF** đọc bằng pypdf (≤15 MB, 60 trang). Lưu tới 150 link ra của mỗi trang để bước đọc chọn mở tiếp.
@@ -1165,7 +1186,7 @@ Research chạy như một người tra cứu: **lập kế hoạch → tìm →
     | Trang | Đọc được gì |
     |---|---|
     | YouTube (`watch`, `youtu.be`, `shorts`) | Gemini [xem thẳng video](#xem-video). Không xem được (riêng tư, hết hạn mức) thì đọc tiêu đề, kênh, độ dài, ngày đăng, lượt xem, mô tả đầy đủ và nói rõ điều đó |
-    | GitHub | Repo (mô tả, sao, ngôn ngữ, README), issue/PR kèm bình luận, file (`blob/…`) |
+    | GitHub | Repo (mô tả, sao, ngôn ngữ, README), issue/PR kèm bình luận, file (`blob/…`). Hỏi về cấu trúc, kiến trúc, ưu nhược điểm thì đọc cây file và các file code chính (1 request, [repo.py](src/hub/agents/research/repo.py)) |
     | X / Twitter | Nội dung bài đăng, tác giả, ngày (qua oEmbed; trả lời cần đăng nhập) |
     | Reddit | Bài và bình luận nổi bật (qua `.json`); Reddit chặn nhiều mạng khi chưa đăng nhập, khi đó hub báo rõ |
     | Stack Overflow | Câu hỏi và các câu trả lời tốt nhất (qua API) |
@@ -1510,7 +1531,7 @@ Giống Claude Code: chọn thư mục dự án, rồi mọi câu bạn nhắn �
 - Vẫn có thể khai sẵn trong `.env` (tuỳ chọn), cách nhau bằng dấu `;`:
 
 ```dotenv
-HUB_WORKSPACE_ROOTS=D:\Trietdeptrai;D:\Projects
+HUB_WORKSPACE_ROOTS=D:\Code;D:\Projects
 HUB_PROJECT_SCAN_DEPTH=4
 ```
 

@@ -772,7 +772,7 @@ def test_agent_written_test_runs_even_when_project_has_no_tests_dir(tmp_path, mo
 
 def test_missing_third_party_module_is_an_environment_problem_not_a_patch_bug(project, tmp_path):
     (project / "requirements.txt").write_text("torch-not-installed-xyz\n")      # a real library of the project, not installed here
-    bad_env = {"path": "tests/test_torchy.py", "action": "create", "content": "import torch_not_installed_xyz\n\n\ndef test_x():\n    assert True\n"}
+    bad_env = {"path": "tests/test_torchy.py", "action": "create", "content": "import torch_not_installed_xyz\n\n\ndef test_x():\n    assert torch_not_installed_xyz.one() == 1\n"}
     llm = FakeLLM([proposal(bad_env)])
     reply, _ = run(make_app(llm, tmp_path), "thêm test", ["y"])
     assert llm.calls == 1                                                    # no wasted repair round

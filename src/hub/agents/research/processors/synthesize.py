@@ -88,6 +88,33 @@ def first_sentences(text: str, count: int = 2, max_chars: int = 420) -> str:
     return summary
 
 
+TABLE_CHARS = 1500
+
+
+def _whole_tables(units: list[str]) -> list[str]:
+    """A short table stays one piece, with the few words above it: "Standard" and "Batch" are all that tell two price tables apart."""
+    out: list[str] = []
+    table: list[str] = []
+
+    def close() -> None:
+        if not table:
+            return
+        if sum(map(len, table)) > TABLE_CHARS:
+            out.extend(table)
+        else:
+            caption = [out.pop()] if len(out) > 1 and len(out[-1]) < 60 and not out[-1].startswith(("|", "#")) else []
+            out.append("\n".join(caption + table))
+        table.clear()
+    for unit in units:
+        if unit.startswith("|"):
+            table.append(unit)
+        else:
+            close()
+            out.append(unit)
+    close()
+    return out
+
+
 def key_sentences(text: str, terms: list[str], max_chars: int = DEFAULT_ARTICLE_CHARS) -> str:
     """Extractive compression: the lead sentence + the sentences that mention the query, in order.
 
@@ -107,7 +134,7 @@ def key_sentences(text: str, terms: list[str], max_chars: int = DEFAULT_ARTICLE_
                 units.append(" ".join(line.split()))
             else:
                 units += [s.strip() for s in _SENTENCE_SPLIT.split(" ".join(line.split())) if s.strip()]
-        sentences = units
+        sentences = _whole_tables(units)
     else:
         sentences = [s.strip() for s in _SENTENCE_SPLIT.split(clean) if s.strip()]
     if not sentences:
@@ -125,6 +152,13 @@ def key_sentences(text: str, terms: list[str], max_chars: int = DEFAULT_ARTICLE_
 
     chosen = {0}
     used = len(sentences[0]) + 1
+    under: dict[int, int] = {}                 # table row → the heading above it: "$1.50" says nothing without the model's name
+    heading = -1
+    for index, sentence in enumerate(sentences):
+        if sentence.startswith("#"):
+            heading = index
+        elif "|" in sentence and heading > 0:
+            under[index] = heading
     ranked = sorted(range(1, len(sentences)), key=lambda i: (-score(sentences[i]), i))
     for index in ranked:
         if score(sentences[index]) <= 0 and len(chosen) >= 3:
@@ -134,7 +168,10 @@ def key_sentences(text: str, terms: list[str], max_chars: int = DEFAULT_ARTICLE_
             continue
         chosen.add(index)
         used += size
-    joiner = "\n" if any(s.startswith("|") for s in sentences) else " "
+        if (title := under.get(index, 0)) and title not in chosen:
+            chosen.add(title)
+            used += len(sentences[title]) + 1
+    joiner = "\n" if any("|" in s for s in sentences) else " "
     return joiner.join(sentences[i] for i in sorted(chosen))[:max_chars]
 
 
@@ -215,6 +252,9 @@ _ANSWER_RULES = {
         "  + Hỏi một con số/một sự việc: 1-3 câu. Hỏi \"những … nào\"/liệt kê: danh sách tên cụ thể, mỗi mục một dòng "
         "kèm số liệu đáng giá nhất. Hướng dẫn: các bước đánh số. So sánh: khác biệt chính rồi một câu nên chọn gì khi nào. "
         "Bảng chỉ dùng khi có từ 3 dòng và 3 cột số liệu trở lên.\n"
+        "  + Liệt kê các thứ thuộc một loại (framework, thư viện, sách, quán…): từng mục phải ĐÚNG loại được hỏi và đủ số lượng. Framework, thư viện là thứ để người lập trình "
+        "dựng phần mềm; ứng dụng, chatbot, bộ kỹ năng hay plugin cho công cụ khác, khoá học, danh sách, tên model thì không phải: bỏ, kể cả khi trang web xếp chung hay tên có chữ framework; đọc mô tả của từng mục rồi mới chọn. Hỏi «phổ biến» thì xếp theo số liệu (sao GitHub, lượt tải) nếu có.\n"
+        "  + Bảng: mỗi dòng có ít nhất một [i]. Ô nào các trang không nói rõ thì ghi «không rõ», KHÔNG tự điền.\n"
         "  + CHỈ trả lời điều được hỏi. Không thêm mục người dùng không hỏi (bối cảnh, yếu tố ảnh hưởng, lưu ý, nên tránh, "
         "lời khuyên, kết luận), không tiêu đề nếu chỉ có một phần.\n"
         "  + ĐÚNG PHẠM VI: thời gian, nơi chốn, đối tượng của dữ liệu phải khớp câu hỏi. Số liệu của một ngày KHÔNG trả lời được "
@@ -247,7 +287,7 @@ def word_limit(asked: str, deep: bool = False) -> int:
 def build_prompt(query: str, articles: list[Article], *, limit: int,
                  article_chars: int, input_chars: int, deep: bool = False,
                  intent: str = "digest", notes: dict[str, list[str]] | None = None,
-                 missing: str = "", asked: str = "", about: str = "") -> str:
+                 missing: str = "", asked: str = "", about: str = "", wishes: str = "") -> str:
     """Articles are numbered; the model answers with the number, never with a URL.
 
     URLs (Google News links are ~200 chars) cost tokens both ways and could be copied wrong;
@@ -295,7 +335,7 @@ def build_prompt(query: str, articles: list[Article], *, limit: int,
         '"why": "...", "confidence": "high|medium|low"}], '
         '"dropped": [[2, "duplicate|clickbait|off-topic|thin"]]}\n'
         "Quy tắc:\n"
-        + rules
+        + rules + wishes
         + "- Viết bằng ngôn ngữ của câu hỏi (mặc định tiếng Việt).\n"
         "- i là số của trang trong danh sách trên (không viết URL); trích dẫn trong answer dạng [1][3].\n"
         + ("- Trừ trường hợp kiến thức chung nói trên, chỉ" if intent == "answer" else "- Chỉ") + " dùng thông tin trong các trang"
@@ -370,7 +410,7 @@ class ArticleSummarizer:
     def summarize(self, query: str, articles: list[Article], limit: int | None = None,
                   deep: bool = False, intent: str = "digest",
                   notes: dict[str, list[str]] | None = None,
-                  missing: str = "", asked: str = "", about: str = "") -> tuple[list[SummaryItem], list[dict]]:
+                  missing: str = "", asked: str = "", about: str = "", wishes: str = "") -> tuple[list[SummaryItem], list[dict]]:
         """Items + dropped list; ``self.answer`` holds the cited answer/overview (empty without an LLM)."""
         self.answer = ""
         self.used_llm = False
@@ -392,10 +432,12 @@ class ArticleSummarizer:
                                ANSWER_INPUT_CHARS if question_like else DEFAULT_INPUT_CHARS, 2000, 120000)
         if deep:
             article_chars, input_chars = int(article_chars * 1.5), int(input_chars * 1.5)
+        if question_like:                       # two pages are read whole, ten pages each in part
+            article_chars = max(article_chars, min(12000, input_chars // len(candidates)))
         try:
             prompt = build_prompt(query, candidates, limit=limit, article_chars=article_chars,
                                   input_chars=input_chars, deep=deep, intent=intent,
-                                  notes=notes, missing=missing, asked=asked, about=about)
+                                  notes=notes, missing=missing, asked=asked, about=about, wishes=wishes)
             llm = self.llm_factory("research")
             with draft.showing(draft.field("answer")):
                 response = llm.invoke(prompt)

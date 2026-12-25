@@ -21,12 +21,14 @@ from __future__ import annotations
 
 import inspect
 import os
+import re
 import time
 from collections import Counter
 from urllib.parse import urlparse
 
 from ..collectors.fetch import fetch_page
 from ..collectors.sites import is_temporary
+from ..collectors.packages import homes
 from ..collectors.search import WebSearchClient
 from ..processors.deduplicate import (
     canonical_url,
@@ -45,6 +47,8 @@ from ..processors.synthesize import ArticleSummarizer, SummaryItem
 from ..ranking.engine import coverage, query_terms, rank_articles, rank_search_rows, tokens
 from ..reporting.formatter import _debug, format_compact, format_report, format_sources
 from ..state import Article, ResearchState
+from ..wishes import Wishes, is_official, site
+from ..wishes import read as read_wishes
 from ....cancel import Pool
 from ....faults import swallowed
 from ....progress import report
@@ -62,6 +66,7 @@ from .reader import ResearchReader, candidate_links
 
 MIN_CONTENT_CHARS = 200
 MAX_FOLLOW_PER_ROUND = 3
+PLANNED = "trang bộ lập kế hoạch biết"      # Article.via of a page nobody searched for
 
 # Budget on top of HUB_RESEARCH_MAX_SEARCH_ROUNDS / HUB_RESEARCH_MAX_PAGES (a news digest uses the base).
 #            extra rounds, extra pages, reader calls, deadline factor
@@ -371,13 +376,20 @@ class ResearchPipeline:
             return []
         rows = [row for row in state.pending_urls if row.get("url") not in state.seen_urls]
         ranked = rank_search_rows(rows, terms, plan.recency_days, plan.domains)
+        if state.wishes.official:                   # the makers' own pages first, whatever the titles promise
+            ranked = sorted(ranked, key=lambda row: not is_official(publisher_host(row) or "", plan.domains))
         titles = [article.title for article in state.articles]
         chosen: list[dict] = []
         per_domain: Counter[str] = Counter()
+        taken = {site(a.source) for a in state.articles if a.source and len(a.content.strip()) >= MIN_CONTENT_CHARS} if state.wishes.sites else set()
         for row in ranked:
             if len(chosen) >= limit:
                 break
             host = publisher_host(row)
+            if state.wishes.sites and host:         # "từ 10 website khác nhau": one page of each
+                if site(host) in taken:
+                    continue
+                taken.add(site(host))
             if (not host or host in state.blocked_domains
                     or per_domain[host] >= self.max_per_domain):
                 continue
@@ -439,7 +451,8 @@ class ResearchPipeline:
 
     def _take_follow(self, state: ResearchState) -> list[dict]:
         """Links the reader asked to open, within the page budget."""
-        limit = min(MAX_FOLLOW_PER_ROUND, state.max_pages - state.fetched_count)
+        planned = bool(state.follow_urls) and state.follow_urls[0].get("via") == PLANNED
+        limit = min(len(state.follow_urls) if planned else MAX_FOLLOW_PER_ROUND, state.max_pages - state.fetched_count)
         rows: list[dict] = []
         while state.follow_urls and len(rows) < max(0, limit):
             row = state.follow_urls.pop(0)
@@ -473,6 +486,7 @@ class ResearchPipeline:
             article.content = text[: self.content_chars]
             article.url = final_url
             article.source = _host(final_url) or domain
+            article.asked_from = domain
             article.links = links
             if published:
                 article.published_at = published
@@ -506,6 +520,12 @@ class ResearchPipeline:
             with Pool(max_workers=workers) as pool:
                 results = list(pool.map(self._fetch_one, rows))
         for article, warnings, failure in results:
+            if article.via == PLANNED and article.fetch_error:         # a guessed address that is not there: no page was spent
+                state.fetch_failures += [failure] if failure and failure["category"] != "not_found" else []
+                state.seen_urls.add(article.url)
+                continue
+            if state.wishes.official and state.plan and article.asked_from != article.source and is_official(article.asked_from, state.plan.domains):
+                state.plan.domains.append(article.source)              # their own page sent us there (ai.google.dev → aistudio.google.com)
             state.articles.append(article)
             state.fetched_count += 1
             state.seen_urls.add(article.url)
@@ -592,6 +612,8 @@ class ResearchPipeline:
         queued = {row.get("url") for row in state.follow_urls}
         for link in verdict.follow:
             url = canonical_url(link.get("url", ""))
+            if state.wishes.sites and site(url) in {site(a.source) for a in state.articles if a.source}:
+                continue                            # another page of a website that is already counted
             if url and url not in state.seen_urls and url not in queued:
                 state.follow_urls.append({"url": url, "title": link.get("text", ""), "snippet": "",
                                           "via": link.get("parent", "")})
@@ -612,6 +634,8 @@ class ResearchPipeline:
 
     def _should_stop(self, state: ResearchState) -> tuple[bool, str]:
         if state.reader_done and usable_articles(state):
+            if (state.wishes.sites or state.wishes.official) and not evidence_sufficient(state)[0]:
+                return False, ""                    # the reader does not count websites
             # A question or claim needs facts from two pages before "enough" is believed; with
             # one source the reader keeps looking while it still has rounds.
             noted_pages = {note.article for note in state.notes}
@@ -625,8 +649,10 @@ class ResearchPipeline:
         return False, ""
 
     # -- run --------------------------------------------------------------
-    def _plan(self, query: str, deep: bool, history: str) -> ResearchPlan:
+    def _plan(self, query: str, deep: bool, history: str, wishes: Wishes = Wishes()) -> ResearchPlan:
         kwargs = {}
+        if wishes != Wishes() and _accepts(self.planner.plan, "wishes"):
+            kwargs["wishes"] = wishes
         if deep and _accepts(self.planner.plan, "force_llm"):
             kwargs["force_llm"] = True
         if history and _accepts(self.planner.plan, "history"):
@@ -638,11 +664,33 @@ class ResearchPipeline:
         for note in state.notes:
             if 0 <= note.article < len(state.articles):
                 notes.setdefault(state.articles[note.article].url, []).append(note.fact)
-        options = {"deep": state.deep, "intent": state.intent, "notes": notes, "missing": state.missing,
+        wishes, limit = state.wishes, None
+        if wishes.sites:                            # one page of each website, the best ones, as many as were asked for
+            seen: set[str] = set()
+            ranked = [a for a in sorted(ranked, key=lambda a: (not notes.get(a.url), -a.final_score))
+                      if len((a.content or "").strip()) >= MIN_CONTENT_CHARS and not (site(a.source) in seen or seen.add(site(a.source)))]
+            limit = wishes.sites
+        rules = ""
+        if wishes.sites:
+            rules = (f"- Người dùng cần tổng hợp từ {wishes.sites} website: answer dùng ý của MỌI trang đúng chủ đề ở trên, mỗi trang ít nhất một ý có [i], tối đa 450 từ, "
+                     "gộp ý giống nhau thành một dòng có nhiều [i].\n")
+        if wishes.official:
+            own = [a.source for a in ranked if is_official(a.source, state.plan.domains) and len((a.content or "").strip()) >= MIN_CONTENT_CHARS]
+            if own:                                 # with their own pages at hand nobody else is quoted
+                ranked = [a for a in ranked if a.source in own]
+            rules += ("- Người dùng cần NGUỒN CHÍNH THỨC. Trang chính thức đã đọc: " + (", ".join(dict.fromkeys(own)) or "không có trang nào") + ". Số liệu phải lấy từ các trang đó. "
+                      "Điều chỉ có ở trang khác thì ghi rõ «(không phải nguồn chính thức)» ngay sau ý đó, và nói đối tượng nào chưa có số liệu chính thức.\n")
+        options = {"limit": limit, "wishes": rules, "deep": state.deep, "intent": state.intent, "notes": notes, "missing": state.missing,
                    "asked": state.asked, "about": state.about}
         kwargs = {key: value for key, value in options.items()
                   if _accepts(self.summarizer.summarize, key) and (value or key == "deep")}
-        return self.summarizer.summarize(state.question or state.query, ranked, **kwargs)
+        found = self.summarizer.summarize(state.question or state.query, ranked, **kwargs)
+        said = str(getattr(self.summarizer, "answer", "") or "")
+        if state.intent == "answer" and len(state.notes) >= 3 and said and not re.search(r"\[\d", said) and len(said) < 400 and re.search(r"(?i)chưa tìm|không tìm|không có thông tin", said):
+            state.llm_calls += 1                    # "chưa tìm được" over pages the reader took facts from: ask once more
+            found = self.summarizer.summarize(state.question or state.query, ranked, **{**kwargs, "wishes": rules + (
+                "- Các ghi chú ở trên ĐÃ có dữ liệu cho câu hỏi: trả lời bằng chúng, phần nào thiếu thì nói riêng phần đó.\n")} if "wishes" in kwargs or _accepts(self.summarizer.summarize, "wishes") else kwargs)
+        return found
 
     def run(self, query: str, deep: bool = False, history: str = "",
             lite: bool = False, asked: str = "", about: str = "") -> tuple[ResearchState, list[SummaryItem], list[dict]]:
@@ -650,7 +698,13 @@ class ResearchPipeline:
         Python plan, one reading step, fewer pages: at most 2 LLM requests."""
         query = " ".join((query or "").split())
         report("Lập kế hoạch tìm kiếm…")
-        plan = lite_plan(query, getattr(self.planner, "language", "vi")) if lite else self._plan(query, deep, history)
+        wishes = Wishes() if lite else read_wishes(asked or query)
+        plan = lite_plan(query, getattr(self.planner, "language", "vi")) if lite else self._plan(query, deep, history, wishes)
+        if wishes.sites and plan.intent == "digest":
+            plan.intent = "answer"                  # "tổng hợp từ 10 website về …" is a question, not the news
+        if wishes.official and plan.domains:
+            words = " ".join(plan.keywords[:4]) or _content_words(query)
+            plan.queries = [*(f"{words} site:{d}" for d in plan.domains[:3]), *plan.queries]
         intent = plan.intent if plan.intent in INTENT_BUDGETS else "answer"
         extra_rounds, extra_pages, reader_calls, factor = INTENT_BUDGETS[intent]
         if lite:
@@ -663,6 +717,7 @@ class ResearchPipeline:
             question=plan.question or query,
             history=history,
             asked=" ".join((asked or query).split()),
+            wishes=wishes,
             about=about,
             max_search_rounds=self.max_rounds + extra_rounds + (self.deep_extra_rounds if deep else 0),
             max_pages=max(2, self.max_pages + extra_pages + (self.deep_extra_pages if deep else 0)),
@@ -671,6 +726,21 @@ class ResearchPipeline:
             deep=deep,
             max_reflections=DEEP_READER_CALLS[intent] if deep else reader_calls,
         )
+        if wishes.sites:                            # room for the pages that turn out blocked or off the topic
+            state.max_pages = max(state.max_pages, wishes.sites * 2)
+            state.pages_per_round = max(state.pages_per_round, 6)
+            state.max_search_rounds += 2
+            deadline *= 1.4
+        if wishes.official:
+            state.max_search_rounds += 1
+        if intent == "answer" and not lite:
+            own = homes(query, plan.keywords)                         # the pages the makers of these libraries registered
+            if own:
+                plan.domains = list(dict.fromkeys([*(_host(u) for u in own), *plan.domains]))
+            known = [*own, *(u for u in dict.fromkeys(plan.pages) if u not in own and (not wishes.official or is_official(u, plan.domains)))]
+            named = [t for t in query_terms(query) if len(t) >= 4]     # "httpx" → python-httpx.org: its front page says what it is
+            known += [] if own else [f"https://{d}/" for d in plan.domains if any(t in d for t in named) and d not in {_host(u) for u in known}]
+            state.follow_urls = [{"url": url, "title": "", "snippet": "", "via": PLANNED} for url in known]
         state.llm_calls = 1 if plan.origin == "llm" else 0
         state.deadline_at = time.time() + deadline
         if plan.note:
@@ -756,6 +826,8 @@ class ResearchPipeline:
         report("Tổng hợp câu trả lời…" if intent != "digest" else f"Tóm tắt {min(len(ranked), 10)} bài…")
         items, dropped = self._summarize(state, ranked)
         state.answer = str(getattr(self.summarizer, "answer", "") or "")
+        if state.answer:
+            state.answer += _kept_wishes(state, items)
         if error := getattr(self.summarizer, "error", ""):
             state.warnings.append(f"Bước viết câu trả lời lỗi: {error}")
         if getattr(self.summarizer, "used_llm", False):
@@ -765,6 +837,22 @@ class ResearchPipeline:
             if hits:
                 state.actions.append(f"CACHE: {hits} lần dùng lại ({type(client).__name__})")
         return state, items, dropped
+
+
+def _kept_wishes(state: ResearchState, items: list[SummaryItem]) -> str:
+    """What the user asked of the sources and did not get, counted by code: the model does not grade itself."""
+    cited = {int(n) for n in re.findall(r"\[(\d{1,2})\]", state.answer)}
+    used = [item for number, item in enumerate(items, 1) if number in cited]
+    said = ""
+    if state.wishes.sites and (count := len({site(i.domain or i.url) for i in used})) < state.wishes.sites:
+        said += f"\n\n⚠️ Bạn cần {state.wishes.sites} website, tôi chỉ dùng được {count}: các trang khác bị chặn, trùng ý hoặc lạc đề."
+    if state.wishes.official and state.plan and used:
+        others = [i.domain for i in used if not is_official(i.domain or i.url, state.plan.domains)]
+        if len(others) == len(used):
+            said += "\n\n⚠️ Chưa đọc được trang chính thức nào cho câu này, các số trên lấy từ trang khác: kiểm tra lại trước khi dùng."
+        elif others:
+            said += f"\n\n⚠️ Không phải nguồn chính thức: {', '.join(dict.fromkeys(others))}."
+    return said
 
 
 def lite_plan(query: str, language: str = "vi") -> ResearchPlan:

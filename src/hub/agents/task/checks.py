@@ -8,9 +8,12 @@ This is a net for mistakes, not a wall against somebody clever: the approval sta
 from __future__ import annotations
 
 import ast
+import builtins
 import importlib.util
 import re
 import sys
+
+from ...schedules import fold
 
 _ANY = [
     (r"\b(?:Remove-Item|rmdir|Clear-Content|Clear-RecycleBin|Format-Volume|Clear-Disk|Remove-Partition|diskpart|cipher\s+/w|sdelete)\b", "xoá hẳn (dùng trash của viec để bỏ vào thùng rác)"),
@@ -71,6 +74,97 @@ def missing(code: str) -> list[str]:
     names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     names |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module and not n.level}
     return sorted(n for n in names - {"viec", "__main__"} if n not in sys.stdlib_module_names and importlib.util.find_spec(n) is None)
+
+
+def undefined(tree: ast.AST) -> list[str]:
+    """Names the script uses and never makes: "sys.exit(1)" without "import sys" would only fail on the user's screen."""
+    made, used = set(dir(builtins)) | {"__file__", "__name__", "__doc__"}, []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if any(a.name == "*" for a in node.names):
+                return []
+            made |= {(a.asname or a.name).split(".")[0] for a in node.names}
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            made.add(node.name)
+        elif isinstance(node, ast.arg):
+            made.add(node.arg)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            made.add(node.name)
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            made.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            made.add(node.rest)
+        elif isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Load):
+                used.append(node.id)
+            else:
+                made.add(node.id)
+    return list(dict.fromkeys(n for n in used if n not in made))
+
+
+def _zero(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and type(node.value) in (int, float) and node.value == 0
+
+
+def _never_counted(tree: ast.AST) -> list[str]:
+    """Totals that start at 0, are shown to the user, and that nothing ever adds to."""
+    zero, changed, shown = set(), set(), set()
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            blank = _zero(node.value) or isinstance(node.value, ast.Dict) and node.value.values and all(map(_zero, node.value.values))
+            (zero if blank else changed).add(node.targets[0].id)
+        elif isinstance(node, ast.Name):
+            up = parents.get(node)
+            if isinstance(node.ctx, ast.Store):
+                if not isinstance(up, ast.Assign) or len(up.targets) != 1:           # a loop, a tuple, "+=": it gets values
+                    changed.add(node.id)
+            elif isinstance(up, ast.Subscript) and isinstance(up.ctx, ast.Store) or isinstance(up, ast.Attribute):
+                changed.add(node.id)                                                 # total["x"] = …, total.update(…)
+            elif isinstance(up, ast.Subscript):
+                shown.add(node.id)
+            elif isinstance(up, (ast.FormattedValue, ast.List, ast.Tuple)) or isinstance(up, ast.Call) and node in up.args:
+                name = up.func.id if isinstance(up, ast.Call) and isinstance(up.func, ast.Name) else ""
+                (changed if isinstance(up, ast.Call) and name not in {"print", "str", "round", "format", "int", "float"} else shown).add(node.id)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            changed |= set(node.names)
+    return sorted((zero - changed) & shown)
+
+
+_READS = re.compile(r"\bopen\(|\.read(?:_text|_bytes|lines?)?\(|read_excel\(|\bDocument\(\s*[^)\s]|PdfReader\(|load_workbook\(|DictReader|csv\.reader|read_csv|json\.load|\bGet-Content\b|Import-Csv")
+# the request is about what is IN the files, not about their names, sizes or dates
+_CONTENT = re.compile(r"\b(?:doc|tong hop|tom tat|bao cao tong|rut ra|trich)\b.*\b(?:file|tep|tai lieu|bao cao|thu muc|folder|hoa don)\b|\bnoi dung (?:cua |cac |trong |tung )*(?:file|tep)")
+_OUTSIDE = re.compile(r"\b(?:ten (?:file|tep|cac file)|danh sach (?:file|tep|cac file)|dung luong|kich thuoc|bao nhieu file)\b")
+
+
+def about_content(request: str) -> bool:
+    said = " ".join(fold(request).casefold().split())
+    return bool(_CONTENT.search(said)) and not _OUTSIDE.search(said)
+
+
+def hollow(code: str, request: str) -> list[str]:
+    """A script that would run without an error and still give the user nothing true. For Python only."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []                                                                    # refusals says so
+    found = []
+    if names := undefined(tree):
+        found.append(f"dùng tên chưa khai báo hoặc chưa import: {', '.join(names[:5])}")
+    if names := _never_counted(tree):
+        found.append(f"biến {', '.join(names[:5])} luôn bằng 0 mà vẫn đưa cho người dùng: đọc số thật trong file rồi mới tính")
+    if about_content(request) and not _READS.search(code):
+        found.append("người dùng cần nội dung bên trong file nhưng script không hề đọc file nào")
+    return found
+
+
+_FIGURE = re.compile(r"[:=|]\s*(-?\d[\d.,]*)(?![\d/:\-])")
+
+
+def all_zero(text: str) -> bool:
+    """Every figure the result gives is 0: "Doanh thu: 0, Chi phí: 0, Lợi nhuận: 0" is not a report."""
+    figures = [re.sub(r"\D", "", x) for x in _FIGURE.findall(text)]
+    return len(figures) >= 2 and not any(f.strip("0") for f in figures)
 
 
 def refusals(language: str, code: str) -> list[str]:

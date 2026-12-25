@@ -49,6 +49,7 @@ _REPORT_ONLY = re.compile(r"chỉ (?:báo|xem|kiểm tra|liệt kê|tìm)|(?:đ�
 _FILLER = set("""kiểm tra xem tìm check soát rà debug chẩn đoán giúp tôi mình em anh chị bạn cho với hộ code mã nguồn
 game dự án project chương trình app ứng dụng hiện tại này đang của trong toàn bộ hết các những lỗi bug sai vấn đề gì ở
 đâu chỗ nào có không ko bị tại sao vì sao thế là đi nhé nha ạ à chỉ báo liệt kê đừng sửa chưa cần the and file
+review đánh giá logic nói rõ và nằm với đọc nguyên nhân từng
 thôi luôn nào hãy trước rồi giùm dùm mọi""".split())
 
 
@@ -58,6 +59,14 @@ def wants_diagnosis(text: str) -> bool:
 
 def report_only(text: str) -> bool:
     return bool(_REPORT_ONLY.search(text or ""))
+
+
+_FIX = re.compile(r"\b(?:sửa|sua|fix|vá|khắc phục|khac phuc)\b", re.IGNORECASE)
+
+
+def wants_fix(text: str) -> bool:
+    """"tìm lỗi rồi sửa luôn": more than a list of what is wrong."""
+    return bool(_FIX.search(text or "")) and not report_only(text)
 
 
 def symptom(text: str) -> str:

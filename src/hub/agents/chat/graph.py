@@ -39,7 +39,7 @@ from ...schedules import fold
 from ...skills import SkillRegistry, use
 from ..qa.history import render_history
 from . import rework
-from .node import SYSTEM, _last_user_text, _text, capabilities
+from .node import SYSTEM, _last_user_text, _text, capabilities, tidy
 
 MAX_ROUNDS = 3
 MAX_CALLS_PER_ROUND = 3
@@ -318,6 +318,15 @@ def _allowed(server: str, tool: str) -> bool:
     return tool in ((load_mcp_servers().get(server) or {}).get("allowed_tools") or [])
 
 
+def _agent_line(commands: list[str], targets, said: str) -> tuple[str, str]:
+    """(command, its text) when the model wrote an agent as a command. "/task …" among other lines: that agent gets the whole request."""
+    if len(commands) == 1:
+        name, _, rest = commands[0][1:].partition(" ")
+        return name, rest
+    names = [c[1:].split(" ")[0] for c in commands]
+    return next(((n, said) for n in names if n in _WITH_TASK and n in targets), ("", ""))
+
+
 def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, checkpointer=None):
     if tools_provider is None:
         def tools_provider():
@@ -406,7 +415,7 @@ def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, chec
         target, task = parse_handoff_block(reply, targets) if targets else ("", "")
         if ctx is not None and targets and not target:      # "/research …" inside a ```do block: that agent's work
             _kind, commands = hands.parse(reply)
-            name, _, rest = (commands[0][1:] if len(commands) == 1 else "").partition(" ")
+            name, rest = _agent_line(commands, targets, _last_user_text(state))
             if name in targets:
                 target, task = name, rest.strip()[:500] if name in _WITH_TASK else ""
             elif name == "file" and "task" in targets and rest.strip():
@@ -440,7 +449,7 @@ def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, chec
             failed = [{"server": "?", "tool": "?", "arguments": {}, "result": f"LỖI: {p}", "ok": False} for p in problems]
             return {"mcp_pending": calls, "mcp_log": log + failed, "mcp_round": rounds + (0 if calls else 1),
                     "mcp_next": "approve" if calls else "think"}
-        answer = _BLOCK.sub("", reply).strip() or "(Model trả lời rỗng, bạn hỏi lại giúp nhé.)"
+        answer = tidy(_last_user_text(state), _BLOCK.sub("", reply)).strip() or "(Model trả lời rỗng, bạn hỏi lại giúp nhé.)"
         used = [f"{i['server']} · {i['tool']}" for i in log if i.get("ok")]
         if used:
             answer += "\n\n_Đã dùng tool MCP: " + ", ".join(dict.fromkeys(used)) + "_"

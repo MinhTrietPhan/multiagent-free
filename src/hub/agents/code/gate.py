@@ -235,6 +235,24 @@ def boxed_process(argv: list[str], cwd: Path, timeout: float, env: dict[str, str
     return Done(NOT_RUN, why, seconds)
 
 
+def new_library(root: Path, why: str, request: str) -> str:
+    """The library a draft could not run without, when neither the project nor the user ever spoke of it."""
+    from ...project_files import iter_project_files
+    from .commands import _imports
+    from .tools import _pyproject_text
+
+    found = re.search(r"thiếu thư viện ([\w.-]+)", why or "")
+    name = found.group(1).split(".")[0].casefold() if found else ""
+    if not name or name in request.casefold():
+        return ""
+    declared = _pyproject_text(root)
+    for file in [*root.glob("requirements*.txt"), *root.glob("requirements/*.txt")]:
+        with contextlib.suppress(OSError):
+            declared += file.read_text(encoding="utf-8", errors="replace")
+    used = any(name == i.split(".")[0].casefold() for path in iter_project_files(root, max_files=1000) if path.suffix == ".py" for i in _imports(path))
+    return "" if used or name in declared.casefold() else name
+
+
 def _under(arg: str, folder: Path) -> bool:
     try:
         return Path(arg).is_absolute() and Path(arg).resolve().is_relative_to(folder)

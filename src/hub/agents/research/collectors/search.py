@@ -31,6 +31,7 @@ from urllib.parse import urlencode, urlparse
 
 from ..processors.deduplicate import canonical_url
 from ..ranking.engine import query_terms
+from .sites import github_search_url
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -40,9 +41,10 @@ BOT_USER_AGENT = "AgentHubResearch/1.0 (personal research assistant; python-requ
 RSS_URL = "https://news.google.com/rss/search"
 BRAVE_URL = "https://api.search.brave.com/res/v1/web/search"
 TAVILY_URL = "https://api.tavily.com/search"
-KNOWN_BACKENDS = {"brave", "tavily", "ddgs", "wiki", "hn", "so", "rss", "vnrss"}
+KNOWN_BACKENDS = {"brave", "tavily", "ddgs", "wiki", "hn", "so", "github", "rss", "vnrss"}
 NEWS_ONLY_BACKENDS = {"rss", "vnrss"}
-ANSWER_ONLY_BACKENDS = {"wiki", "hn", "so"}
+ANSWER_ONLY_BACKENDS = {"wiki", "hn", "so", "github"}
+_OPEN_SOURCE = re.compile(r"\b(?:frameworks?|librar(?:y|ies)|sdks?|repos?|github|open[- ]source|packages?|starters?|boilerplates?|thư viện|mã nguồn mở)\b", re.I)
 HN_URL = "https://hn.algolia.com/api/v1/search"
 SO_URL = "https://api.stackexchange.com/2.3/search/advanced"
 # Words that make a question a programming one (with code-like tokens: snake_case, f(), a.b, v2, ERR_X).
@@ -277,7 +279,7 @@ class WebSearchClient:
                 if part.strip()
             ]
             configured = [b for b in api_backends() if b not in configured] + configured
-            for name in ("wiki", "hn", "so"):   # free, keyless APIs: on unless turned off
+            for name in ("wiki", "hn", "so", "github"):   # free, keyless APIs: on unless turned off
                 flag = os.getenv(f"HUB_RESEARCH_{name.upper()}", "true").strip().lower()
                 if name not in configured and flag not in {"0", "false", "no", "off"}:
                     configured.append(name)
@@ -399,6 +401,13 @@ class WebSearchClient:
                 "backend": "so",
             })
         return results
+
+    def _search_github(self, query: str) -> list[dict]:
+        """One page: GitHub's own list, most stars first. Only for questions about software to build with."""
+        if not _OPEN_SOURCE.search(query) or not (url := github_search_url(english_terms(re.sub(r"\bsite:\S+", " ", query)))):
+            return []
+        words = english_terms(query)
+        return [{"url": url, "title": f"GitHub: {words}, nhiều sao nhất", "snippet": f"Danh sách repo {words} trên GitHub kèm số sao", "published_at": None, "backend": "github"}]
 
     def _search_wiki(self, query: str) -> list[dict]:
         """Wikipedia search API: Vietnamese and/or English depending on the question."""
@@ -535,6 +544,8 @@ class WebSearchClient:
             return [] if is_vietnamese(query) else self._search_hn(query, recency_days)
         if backend == "so":
             return self._search_so(query)
+        if backend == "github":
+            return self._search_github(query)
         if backend == "rss":
             return self._search_rss(query, recency_days)
         return self._search_vnrss(query)

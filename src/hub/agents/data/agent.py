@@ -124,6 +124,33 @@ def _saved_to(columns: list, rows: list, name: str) -> AIMessage:
     return AIMessage(content=f"📊 Đã lưu {len(rows)} dòng vào {path.name} (thư mục {path.parent.name}).", name="data", additional_kwargs={"hub_reply": {"files": [str(path)], "buttons": []}})
 
 
+# what is said around the question once the file is known: "đọc file … ngoài desktop, thống kê doanh thu theo khu vực"
+_AROUND = re.compile(r"^(?:(?:hay|ban|giup|giup toi|cho toi|mo|doc|xem|lay|trong|tu|voi|file|tep|bang|excel|nay)[ ,:]+)+(?=\S)|\b(?:(?:ngoai|o|tren|trong|nam|tai)(?: (?:thu muc|folder|man hinh))?) (?:desktop|documents|downloads|tai lieu|man hinh chinh)\b")
+_TWO = re.compile(r"^(?P<what>.+?) (?P<one>theo (?:tung )?.+?) va (?P<two>theo (?:tung )?.+)$")
+
+
+def the_question(question: str) -> tuple[list[str], bool]:
+    """(the questions about the table alone, save the answer as Excel too): places and "đọc file" say nothing about the numbers."""
+    text = " ".join(question.split()).strip(" ,.:;")
+    plain = dq.fold(text)
+    if len(plain) != len(text):
+        return [question], False
+    save = export.THEN.search(plain)
+    if save:
+        text, plain = text[:save.start()].strip(" ,"), plain[:save.start()].strip(" ,")
+    for _ in range(4):
+        around = _AROUND.search(plain)
+        if not around:
+            break
+        text = f"{text[:around.start()].rstrip(' ,')} {text[around.end():].lstrip(' ,')}".strip()
+        text = " ".join(text.split())
+        plain = dq.fold(text)
+    if two := _TWO.match(plain):
+        what = text[:two.end("what")]
+        return [f"{what} {text[two.start('one'):two.end('one')]}", f"{what} {text[two.start('two'):two.end('two')]}"], bool(save)
+    return [text], bool(save)
+
+
 def load_cached(path: Path, sheet: str) -> Table:
     stat = path.stat()
     key = (str(path.resolve()).casefold(), stat.st_mtime_ns, stat.st_size, sheet.casefold())
@@ -196,6 +223,14 @@ def build_data_node(llm_factory=None):
         if folded in OVERVIEW:
             return reply(overview(table) + "\n\n_0 request · hỏi tiếp: `/data <câu hỏi>`_", dataset)
 
+        parts, save = the_question(question)
+        if len(parts) > 1 and all(dq.rule_query(table, p) for p in parts):       # "theo sản phẩm và theo khu vực": two tables, not one of both
+            told = [(dq.rule_query(table, p), dq.execute(table, dq.rule_query(table, p))) for p in parts]
+            dataset["result"] = {"title": dq.describe(told[-1][0])[:60], "columns": list(told[-1][1][0]), "rows": [[export.plain(v) for v in row] for row in told[-1][1][1][:2000]]}
+            return reply("\n\n".join(dq.render(table, spec, *found) for spec, found in told) + "\n\n_0 request (Python hiểu câu hỏi)_", dataset)
+        question = question if len(parts) > 1 else parts[0]
+        if dq.fold(question).strip(" ?.!") in OVERVIEW and not save:
+            return reply(overview(table) + "\n\n_0 request · hỏi tiếp: `/data <câu hỏi>`_", dataset)
         spec, requests = dq.rule_query(table, question), 0
         if spec is None:
             if not llm_enabled():
@@ -222,6 +257,9 @@ def build_data_node(llm_factory=None):
             text += f"\n\nBiểu đồ: {saved}" if saved else "\n\n(Không vẽ được biểu đồ: kết quả không có nhóm nào.)"
         cost = ("0 request (Python hiểu câu hỏi)" if not requests else
                 f"1 request: Gemini chỉ thấy tên cột, kiểu và ≤{samples()} giá trị mẫu mỗi cột, không thấy các dòng")
+        if save:
+            saved = _saved_to(columns, [[export.plain(v) for v in row] for row in rows], f"{path.stem} - {dataset['result']['title']}")
+            return {"messages": [AIMessage(content=f"{text}\n\n{saved.content}\n\n_{cost}_", name="data", additional_kwargs=saved.additional_kwargs)], "active_dataset": dataset}
         return reply(f"{text}\n\n_{cost}_", dataset)
 
     return node

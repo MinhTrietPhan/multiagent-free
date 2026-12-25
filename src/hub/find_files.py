@@ -30,7 +30,11 @@ _PLACES = {"downloads": "Downloads", "download": "Downloads", "tai ve": "Downloa
            "tai lieu": "Documents", "pictures": "Pictures", "thu muc anh": "Pictures", "videos": "Videos"}
 _KINDS = {"pdf": {".pdf"}, "word": {".doc", ".docx"}, "excel": {".xls", ".xlsx", ".xlsm", ".csv"},
           "powerpoint": {".ppt", ".pptx"}, "anh": {".jpg", ".jpeg", ".png", ".webp", ".heic", ".gif"},
-          "hinh": {".jpg", ".jpeg", ".png", ".webp", ".heic", ".gif"}, "video": {".mp4", ".mov", ".mkv", ".avi", ".webm"}}
+          "hinh": {".jpg", ".jpeg", ".png", ".webp", ".heic", ".gif"}, "video": {".mp4", ".mov", ".mkv", ".avi", ".webm"},
+          "python": {".py", ".ipynb"}, "javascript": {".js", ".mjs", ".jsx"}, "typescript": {".ts", ".tsx"}, "java": {".java"}, "html": {".html", ".htm"}, "css": {".css"},
+          "json": {".json"}, "csv": {".csv"}, "txt": {".txt"}, "zip": {".zip", ".rar", ".7z"}, "nhac": {".mp3", ".wav", ".flac", ".m4a"}, "mp3": {".mp3"}, "mp4": {".mp4"},
+          "jpg": {".jpg", ".jpeg"}, "png": {".png"}, "docx": {".docx"}, "xlsx": {".xlsx"}, "pptx": {".pptx"}}
+MAX_LISTED = 40                            # "tìm tất cả …": every one is told, the first ones have a button
 _SHELL_NAMES = {"Desktop": "Desktop", "Personal": "Documents", "My Pictures": "Pictures", "My Video": "Videos",
                 "{374DE290-123F-4565-9164-39C4925E467B}": "Downloads"}
 
@@ -87,10 +91,10 @@ def _walk(root: Path, deadline: float, budget: list[int]):
             continue
 
 
-def search(words: list[str], *, place: str = "", kinds: set[str] | None = None, where=None) -> list[Path]:
-    """Newest first; every word must be in the (folded) file name."""
+def search(words: list[str], *, place: str = "", kinds: set[str] | None = None, where=None, folder: Path | None = None) -> list[Path]:
+    """Newest first; every word must be in the (folded) file name. ``folder``: only in there."""
     places = where or roots()
-    folders = places.get(place) if place else [p for paths in places.values() for p in paths]
+    folders = [folder] if folder else places.get(place) if place else [p for paths in places.values() for p in paths]
     deadline, budget = time.monotonic() + MAX_SECONDS, [MAX_ENTRIES]
     found: dict[Path, float] = {}
     for folder in folders or []:
@@ -105,7 +109,19 @@ def search(words: list[str], *, place: str = "", kinds: set[str] | None = None, 
 
 _NOISE = re.compile(r"\b(?:hay|ban|giup|gium|ho|gui|lay|tim|cho|toi|minh|em|anh ay|cai|file|tep|tai lieu|giay to|trong|o|tu|"
                     r"thu muc|may tinh|tren may|may|cua|len|qua|telegram|voi|di|nhe|nha|ten|la|co|nao|day|xem|ve|moi nhat|"
-                    r"vua tai|gan day|gan nhat|latest)\b")
+                    r"vua tai|gan day|gan nhat|latest|liet ke|tat ca|toan bo|moi|cac|nhung|het|ngoai|ben|dang|dau|bao nhieu|danh sach|folder|kiem|duoi|loai|dinh dang|anh ay|nhe)\b")
+
+
+def _without_folder(query: str) -> tuple[str, Path | None]:
+    """"file python trong thư mục DuAn ngoài desktop" → ("file python trong  ngoài desktop", …/Desktop/DuAn)"""
+    if not re.search(r"\b(?:thu muc|folder)\b", fold(query)):
+        return query, None
+    from .folders import mentioned
+    folder = mentioned(query)
+    if folder is None or folder in [p for paths in roots().values() for p in paths]:
+        return query, None
+    name = r"\s+".join(map(re.escape, fold(folder.name).split()))
+    return re.sub(rf"\b(?:trong |o )?(?:thu muc|folder) (?:ten |la |co ten )*[\"'«“]?{name}[\"'»”]?", " ", " ".join(fold(query).split()), count=1), folder
 
 
 def parse(query: str) -> dict:
@@ -173,43 +189,52 @@ def find_command(arg: str, ctx, where=None, send: bool = False) -> str:
             return "Danh sách đó đã cũ, hãy tìm lại bằng /find."
     if re.match(r"[\"“]?(?:[A-Za-z]:[\\/]|/\w)", arg) and (path := Path(arg.strip("\"“” "))).is_file():
         return f"Từ chối gửi {path.name}: tên file giống file bí mật." if is_secret_path(path.relative_to(path.anchor)) else _send(path, ctx)
-    wanted = parse(arg)
+    rest, folder = _without_folder(arg) if where is None else (arg, None)
+    wanted = parse(rest)
     if not wanted["words"] and not wanted["newest"] and not wanted["kinds"]:
         return "Dùng: `/find <tên file> [trong downloads | desktop | documents]`, ví dụ `/find hợp đồng pdf`."
-    found = search(wanted["words"], place=wanted["place"], kinds=wanted["kinds"], where=where)
+    found = search(wanted["words"], place=wanted["place"], kinds=wanted["kinds"], where=where, folder=folder)
     if not found:
-        places = wanted["place"] or ", ".join(where or roots())
+        places = str(folder) if folder else wanted["place"] or ", ".join(where or roots())
         return f"Không thấy file nào khớp «{arg}» (đã tìm trong {places}; thêm thư mục bằng HUB_FILE_ROOTS)."
     if send and (len(found) == 1 or wanted["newest"]):
         return _send(found[0], ctx)
     token, shown = uuid.uuid4().hex[:6], found[:MAX_RESULTS]
     _list_file().write_text(json.dumps({"id": token, "files": [str(p) for p in shown]}, ensure_ascii=False), encoding="utf-8")
-    more = f" (hiện {len(shown)} file mới nhất)" if len(found) > len(shown) else ""
-    lines = [f"🔎 {len(found)} file khớp{more}:", *(f"{i}. {_line(p)}" for i, p in enumerate(shown, 1))]
+    told = found[:MAX_LISTED] if _EVERY.search(fold(arg)) else shown
+    more = f" (hiện {len(told)} file mới nhất)" if len(found) > len(told) else ""
+    lines = [f"🔎 {len(found)} file khớp{more}" + (f" trong {folder}" if folder else "") + ":", *(f"{i}. {_line(p)}" for i, p in enumerate(told, 1))]
     buttons = [[(f"{i}. {p.name}"[:40], f"/find gui {i} {token}")] for i, p in enumerate(shown, 1)]
     return Reply("\n".join(lines), buttons=buttons if ctx.shows_buttons else [])
 
 
+_EVERY = re.compile(r"\b(?:tat ca|toan bo|het|liet ke|danh sach|cac|nhung|moi file)\b")
 _ASK = re.compile(r"^(?:(?:hay|ban|giup toi) )?(?:gui|lay)(?: (?:giup|gium|ho))?(?: cho)? (?:toi|minh|em|anh|chi)\b.*"
                   r"\b(?:file|tep|anh chup|pdf|word|excel|powerpoint)\b")
-_LOOK = re.compile(r"^(?:(?:hay|ban|giup toi) )?(?:gui|lay|tim)\b.*\b(?:file|tep|pdf|word|excel|anh|video)\b")
+_LOOK = re.compile(r"^(?:(?:hay|ban|giup toi) )?(?:gui|lay|tim|liet ke|kiem)\b.*\b(?:file|tep|pdf|word|excel|anh|video|nhac)\b")
 # "tìm file báo cáo tháng 11": a document, wherever it is; "tìm file xử lý đăng nhập" is about code
 _PAPER = re.compile(r"\b(?:bao cao|hop dong|hoa don|bang (?:luong|diem|gia)|bao gia|don (?:xin|hang)|giay (?:to|phep|khai sinh)|cv|so yeu|ho so|bai (?:tap|giang|viet|thuyet trinh)"
                     r"|luan van|do an|tai lieu|sach|de thi|de cuong|thoi khoa bieu|lich hoc|danh sach|ke hoach|anh|hinh|video|nhac|excel|word|powerpoint|pdf|slide)\b")
 _CODE = re.compile(r"\b(?:du an|project|source|code|repo|ham|class|module|git|commit|diff)\b|\.(?:py|js|ts|java|cpp|go|rs)\b")
 
 
+_THEN = re.compile(r"\b(?:roi|sau do|va) (?:doc|tom tat|tong hop|gop|xoa|chuyen|nen|doi|sua|lam|viet|tinh|in|dem|copy|chep|bo|gui email)\b")       # more than a search
+
+
 def natural(text: str, ctx) -> str | None:
     folded = " ".join(fold(text or "").split()).strip(" .!")
-    if "?" in text or len(folded) > 140 or _CODE.search(folded):
+    if "?" in text or len(folded) > 140:
+        return None
+    rest, folder = _without_folder(text)
+    if folder is None and _CODE.search(folded) or _THEN.search(folded):
         return None
     from .agents.task.words import wants_task
     if wants_task(text):                                              # "tìm ảnh trùng nhau trong pictures rồi bỏ bớt": work, not a search
         return None
-    wanted = parse(text)
-    if not (_ASK.match(folded) or _LOOK.match(folded) and (wanted["place"] or re.search(r"\btren may\b|\bmay tinh\b", folded)
+    wanted = parse(rest)
+    if not (_ASK.match(folded) or _LOOK.match(folded) and (wanted["place"] or folder or re.search(r"\btren may\b|\bmay tinh\b", folded)
                                                                 or not (ctx.extra or {}).get("bound") and _PAPER.search(folded))):
         return None
-    if not wanted["words"] and not wanted["newest"]:
+    if not wanted["words"] and not wanted["newest"] and not (wanted["kinds"] and (wanted["place"] or folder)):
         return None
     return find_command(text, ctx, send=folded.startswith("gui") or " gui " in f" {folded} " or "lay" in folded.split()[:3])

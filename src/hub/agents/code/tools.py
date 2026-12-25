@@ -1221,7 +1221,7 @@ def run_checks(root: Path, commands: list[list[str]], timeout: int, budget: Tool
             results.append({"cmd": label, "ok": True, "skipped": True, "output": "Bỏ qua: công cụ chưa được cài trong môi trường project."})
         elif (done.returncode != 0 and (m := re.search(r"No module named '([\w.]+)'", output))
               and not _is_project_module(root, m.group(1))):
-            results.append({"cmd": label, "ok": True, "skipped": True,
+            results.append({"cmd": label, "ok": True, "skipped": True, "note": f"chưa chạy: thiếu thư viện {m.group(1)}",
                             "output": f"Bỏ qua: Python đang dùng ({py}) thiếu module '{m.group(1)}', không phải lỗi patch. "
                                       "Đặt interpreter của dự án bằng: /code config python_path <đường dẫn python.exe>"})
         elif done.returncode == 5 and "pytest" in label:

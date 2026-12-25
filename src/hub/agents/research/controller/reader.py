@@ -100,7 +100,7 @@ def build_prompt(question: str, intent: str, pages: list[tuple[int, Article]], n
     blocks: list[str] = []
     used = 0
     for number, article in pages:
-        body = key_sentences(article.content, terms, READ_CHARS)
+        body = key_sentences(article.content, terms, max(READ_CHARS, min(9000, READ_TOTAL_CHARS // len(pages))))
         via = " (mở từ link trong trang khác)" if article.via else ""
         block = f"[{number}] {article.source or '?'} | {(article.published_at or '?')[:10]} | {article.title}{via}\n{body}\n"
         if used + len(block) > READ_TOTAL_CHARS and blocks:

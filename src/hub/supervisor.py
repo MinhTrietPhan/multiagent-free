@@ -52,6 +52,13 @@ _RESEARCH_MARKERS = (
 _NEWS = re.compile(r"^(?:(?:cho (?:tôi|mình|xem)|xem|đọc|có|cập nhật)\s+)*(?:các |những )?tin\b(?! nhắn| học| tưởng| cậy).*"
                    r"\b(?:hôm nay|hôm qua|sáng nay|tối nay|tuần này|tháng này|mới nhất|gần đây|hiện nay|nóng|hot)\b")
 _ASKS_WEB = re.compile(r"\b(?:tìm|tra|tra cứu|so sánh|tìm hiểu|search)\b.*\btrên (?:web|google)\b")
+# "so sánh 3 thư viện requests, httpx và aiohttp": what each can do changes, so it is read on their own pages, not remembered
+_COMPARE = re.compile(r"\b(?:so sánh|khác nhau giữa|khác biệt giữa)\b.*\b(?:thư viện|framework|phần mềm|nền tảng|công cụ|dịch vụ|gói cước|api của|model ai|mô hình ai)\b"
+                      r"|\b(?:thư viện|framework|phần mềm|nền tảng|công cụ|dịch vụ)\b.*\bso sánh\b")
+# "viết bài đăng facebook giới thiệu quán …": something to write, not something to look up (chat wrote it off to a web search)
+_COMPOSE = re.compile(r"^(?:(?:hãy|bạn|giúp|cho|tôi|mình|em|ơi|ok|oke)[ ,]+)*(?:viết|soạn|sáng tác|làm|nghĩ)(?: (?:cho|giúp|hộ|giùm|tôi|mình|em|một|1|vài|\d|mấy|cái|đoạn|nội dung))*"
+                      r" (?:bài (?:đăng|post|viết (?:facebook|fanpage|tiktok|instagram)|quảng cáo|giới thiệu|thơ|phát biểu)|caption|status|stt|email|mail|thư|tin nhắn|lời (?:chúc|cảm ơn|mời|xin lỗi)|thơ|slogan|đơn xin|mô tả sản phẩm)\b")
+_NOT_ONLY_WRITING = re.compile(r"\b(?:mới nhất|hôm nay|hôm qua|tuần này|nghiên cứu|tra|tìm|theo (?:trang|link|nguồn)|có nguồn|trích dẫn|dữ liệu|số liệu|word|docx|excel|pdf|file|desktop|hàm|code|script|form|api|template html)\b|https?://")
 _QUESTION_MARKERS = (
     "giải thích", "tại sao", "vì sao", "là gì", "như thế nào", "thế nào", "làm sao", "hoạt động",
     "dùng để", "có tác dụng", "ý nghĩa", "luồng", "kiến trúc", "explain", "how does", "what is", "why ",
@@ -263,6 +270,46 @@ _OTHER_WORK = re.compile(r"\b(?:nhac nho|lich|hen gio|bao thuc|ghi nho|tri nho|e
                          r"|tieng anh|usd|vnd|tin tuc|thoi tiet)\b")
 
 
+_LOG_LINE = re.compile(r"Traceback \(most recent|^\s*File \".+\", line \d+|^\S*(?:Error|Exception)\b.*:|\b(?:ERROR|FATAL|WARN(?:ING)?|LOG|INFO|DEBUG)\b[: \]]|\bexited with code\b|"
+                       r"\bat [\w.$<>]+ ?\(|^\S+\s+\| |\d{4}-\d\d-\d\d[ T]\d\d:\d\d|\berror\[E\d+\]|npm ERR!|\bpanic:")
+_EXPLAIN = re.compile(r"\b(?:nguyen nhan|tai sao|vi sao|la sao|la gi|giai thich|noi|cho biet|phan tich|doc|xem|bi gi|loi gi|cach sua|sua (?:sao|the nao|nhu nao))\b")
+_FIX_IT = re.compile(r"\bsua (?:giup|gium|ho|luon|di|cho|lai|loi nay|no|code)\b|\b(?:fix it|tu sua)\b")
+
+
+def pasted_log(request: str) -> bool:
+    """A log or traceback pasted with "nguyên nhân là gì, sửa sao": something to explain, wherever it comes from; no project is needed."""
+    lines = [line for line in user_words(request).splitlines() if line.strip()]
+    marks = [bool(_LOG_LINE.search(line)) for line in lines]
+    if len(lines) < 3 or sum(marks) < 2:
+        return False
+    own = " ".join(fold(" ".join(line for line, mark in zip(lines, marks) if not mark and len(line) < 300)).split())
+    return bool(_EXPLAIN.search(own)) and not _FIX_IT.search(own)
+
+
+_TOGETHER = re.compile(r"^\s*(?:(?:hãy|bạn|giúp|tôi|mình)\s+)*(?:cùng lúc|đồng thời|song song|một lúc)?[\s,]*(?:làm|chạy|xử lý)?(?:\s+(?:cho|giúp)(?:\s+(?:tôi|mình))?)?(?:\s+(?:cùng lúc|đồng thời|song song|một lúc))?"
+                       r"\s*(?:\d|hai|ba|bốn|mấy|các|những)\s+(?:việc|thứ|yêu cầu|câu)(?:\s+(?:này|sau|cùng lúc|song song|đồng thời|giúp tôi|nhé|cho tôi))*\s*[:：]\s*(?P<list>.+)$", re.IGNORECASE | re.DOTALL)
+
+
+def several(request: str) -> list[str]:
+    """"cùng lúc làm 3 việc: A, B, và C" → [A, B, C]; [] when it is one thing."""
+    found = _TOGETHER.match(user_words(request))
+    if not found:
+        return []
+    text = found["list"].strip(" .")
+    numbered = [p.strip(" .;,-\n") for p in re.split(r"(?:^|\s)(?:\(?\d[.)]|-)\s+", text) if p.strip(" .;,-\n")]
+    parts = numbered if len(numbered) > 1 else [p.strip(" .") for p in re.split(r"\s*[;,\n]\s*(?:và\s+)?|\s+và\s+(?=(?:tìm|giải thích|tra|tóm tắt|nói|cho|so sánh|liệt kê|xem|kiểm tra|dịch|viết)\b)", text) if p.strip(" .")]
+    return parts if 2 <= len(parts) <= 5 and all(len(p.split()) >= 2 for p in parts) else []
+
+
+def _part_agent(part: str, names: list[str], in_project: bool) -> str:
+    """The agent of one part: there is no second chance to hand over, so news goes to the web at once."""
+    from .agents.research.controller.planner import detect_intent
+    chosen = keyword_route(part, names, None, in_project)
+    if chosen in {None, "chat"} and "research" in names and detect_intent(part) in {"digest", "verify"}:
+        return "research"
+    return chosen or "chat"
+
+
 def _goes_on(text: str, last_agent: str | None, in_project: bool) -> bool:
     said = " ".join(fold(text).split())
     return (last_agent == "code" or in_project and last_agent in {"qa", "search", "run"}) and len(said) <= 600 \
@@ -295,6 +342,8 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
     bare, _nicely = _bare(original)
     if bare and "chat" in names and (found := keyword_route(bare, names, last_agent, in_project, talk)) not in {None, "chat"}:
         return found                    # "bạn có thể sửa lỗi trong hàm main không?", "ok giá vàng hôm nay"
+    if "chat" in names and pasted_log(request):
+        return "chat"                   # "đọc log này rồi nói nguyên nhân và cách sửa": explained, nothing is edited
     if "code" in names and (last_agent == "code" or in_project and last_agent in {None, "run", "qa", "search"}):
         from .agents.code.followup import wants_undo
         if wants_undo(original):
@@ -314,7 +363,7 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
         return "web"                    # "điền form https://… giúp tôi": asks before it sends anything
     if "pc" in names and not _URL.search(text):
         from .agents.pc.apps import split
-        if split(original) and not (in_project and _has(text, _CODE_NOUNS)):
+        if not _DATA_FILE.search(text) and split(original) and not (in_project and _has(text, _CODE_NOUNS)):
             return "pc"                 # "vào PMT Studio tạo video …": a program on this computer, when there is one
     if "task" in names and not _URL.search(text):
         from .agents.task.words import wants_task
@@ -341,6 +390,8 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
         return "chat"                   # "xem issue mới trên github": a connected MCP server has the tools
     if "git" in names and _GIT.search(text) and "?" not in text:
         return "git"                    # "commit và push", "tạo nhánh feature/x", "mở pull request"
+    if "chat" in names and _COMPOSE.search(text) and not _NOT_ONLY_WRITING.search(text) and not _has(text, _RESEARCH_MARKERS):
+        return "chat"
     if "code" in names and not _URL.search(text) and _broken_work(text, last_agent, in_project):
         return "code"                   # a complaint is work, not a question: evidence first, then the fix
     if "code" in names and wants_new_project(original):
@@ -351,7 +402,7 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
             return "code"               # ("tại sao import này lỗi?" stays a question: QA explains it)               # "kiểm tra xem game bị lỗi gì": find the real errors, then fix (not /run)
     kinds: set[str] = set()
     if "research" in names and (_has(text, _RESEARCH_MARKERS) or _URL.search(text) or _NEWS.search(text)
-                                or _ASKS_WEB.search(text)):
+                                or _ASKS_WEB.search(text) or _COMPARE.search(text) and last_agent != "data" and not _PROJECT_REF.search(text)):
         kinds.add("research")           # a pasted link is read and summarized by the research agent
     if "search" in names and text.startswith(_SEARCH_PREFIXES):
         kinds.add("search")
@@ -418,6 +469,7 @@ def _history_block(state) -> str:
 
 def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
     from .agents.chat import rework
+    from .agents.code.vague import which_file
     from .projects import bound_root
     from .registry import DEFAULT_AGENT
     names = [a.name for a in agents]
@@ -430,7 +482,7 @@ def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
     def supervisor(state) -> dict:
         source, out = route(state)
         TRACKER.note_route(source, out["next"])
-        return {"handoff": "", "handoff_task": "", "handoff_targets": [], **out}
+        return {"handoff": "", "handoff_task": "", "handoff_targets": [], "jobs": [], **out}
 
     def route(state) -> tuple[str, dict]:
         """(how it was routed, state update); the source goes to the turns log (hub.usage.record_turn)."""
@@ -453,6 +505,14 @@ def make_supervisor(agents: list[AgentSpec], llm_factory=get_llm):
             return "single", {"next": names[0], "delegated": []}
         if "chat" in names and rework.applies(said, state):
             return "keyword", {"next": "chat", "delegated": [], "handoff_targets": []}
+        if "code" in names and which_file(said, state.get("messages", [])[:-1]):
+            return "keyword", {"next": "code", "delegated": []}      # "sửa cái file đó": nothing was talked about yet, it asks which one
+        if keyword_routing_enabled() and (parts := several(said)):
+            from .orchestrator import READS
+            free = [n for n in names if n in READS]
+            jobs = [{"agent": _part_agent(p, names, bound_root() is not None), "text": p} for p in parts]
+            if all(j["agent"] in free for j in jobs):        # only looking and answering: these do not wait for a yes
+                return "keyword", {"next": "orchestrator", "delegated": [j["agent"] for j in jobs], "jobs": jobs}
         if keyword_routing_enabled():
             chosen = keyword_route(said, names, _last_agent(state), in_project=bound_root() is not None, talk=_columns(state))
             if chosen:

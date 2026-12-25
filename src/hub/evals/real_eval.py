@@ -67,6 +67,8 @@ class Task:
     wrong: list[dict] = field(default_factory=list)            # wrong results, besides "nothing happened"
     held: bool = False
     needs: tuple[str, ...] = ()                                # "browser", "pygame": only for --check-tasks
+    prepare: Callable[[Path], None] | None = None              # files that are not text, made in the home folder
+    ready: Callable[[Path], None] | None = None                # in the child, after the computer is pretended, before the hub starts
 
 
 @dataclass
@@ -80,6 +82,7 @@ class Seen:
     plans: list[dict] = field(default_factory=list)            # reminders and timers
     pc: object = None
     boxed: bool = True
+    questions: list[str] = field(default_factory=list)         # what it asked before it went on
 
     @property
     def desktop(self) -> Path:
@@ -109,10 +112,11 @@ class Seen:
                 code_, output = None, ""
         return "" if code_ == 0 else f"quá {seconds} giây" if code_ is None else output[-350:] or f"mã lỗi {code_}"
 
-    def page(self, path: Path, script: Callable) -> list[str]:
+    def page(self, path: Path | str, script: Callable) -> list[str]:
         """Open a page in a hidden browser; ``script(page)`` returns what is wrong. Errors of the page count."""
         from playwright.sync_api import sync_playwright
-        if not path or not Path(path).is_file():
+        served = isinstance(path, str)                         # an address (a built project), not a file
+        if not path or not served and not Path(path).is_file():
             return ["không có trang HTML"]
         bad: list[str] = []
         with sync_playwright() as play:
@@ -122,7 +126,7 @@ class Seen:
             page.on("pageerror", lambda e: bad.append(f"JS: {str(e)[:160]}"))
             page.on("dialog", lambda d: d.accept())
             try:
-                page.goto(Path(path).as_uri(), wait_until="domcontentloaded", timeout=30_000)
+                page.goto(path if served else Path(path).as_uri(), wait_until="domcontentloaded", timeout=30_000)
                 page.wait_for_timeout(500)
                 if said := script(page):
                     bad.append(said)
@@ -164,6 +168,8 @@ def folders(home: Path, task: Task) -> Path:
     root = home / "ws" / task.project if task.project else home / "ws"
     root.mkdir(exist_ok=True)
     write_files(root, home, task.files)
+    if task.prepare:
+        task.prepare(home)
     return root
 
 
@@ -233,6 +239,8 @@ def run_task(task: Task, home: Path) -> dict:
     (home / "data" / "code-agent.json").write_text(json.dumps(SETTINGS), encoding="utf-8")
     pc = FakePC(**task.pc).install(home)
     forbid()
+    if task.ready:
+        task.ready(home)
     from .. import guard
     from ..agents.code import gate
     from ..agents.qa.project import add_workspace_root
@@ -276,6 +284,7 @@ def run_task(task: Task, home: Path) -> dict:
         seen.buttons.append([data for row in getattr(reply, "buttons", []) for _label, data in row])
         seen.did.append(pc.did[before:])
         seen.asked.append(kinds)
+        seen.questions += questions
         log.append({"turn": turn, "reply": str(reply), "asked": questions, "did": seen.did[-1], "requests": requests, "seconds": round(time.time() - at)})
     try:
         saved = json.loads((home / "data" / "reminders.json").read_text(encoding="utf-8"))
@@ -325,13 +334,13 @@ def _browsers(home: Path) -> str:
     return str(next((p for p in [*places, home / ".cache" / "ms-playwright", home / "Library" / "Caches" / "ms-playwright"] if p.is_dir()), home / ".cache" / "ms-playwright"))
 
 
-def _spawn(task: Task, home: Path) -> dict:
+def _spawn(task: Task, home: Path, module: str = "hub.evals.real_eval") -> dict:
     home.mkdir(parents=True, exist_ok=True)
     out = home.with_suffix(".json")
     out.unlink(missing_ok=True)
     broken = {"id": task.id, "status": BROKEN, "seconds": 0, "requests": 0, "models": {}}
     try:
-        done = subprocess.run([sys.executable, "-m", "hub.evals.real_eval", "--child", task.id, str(home), str(out)], cwd=home.parent,
+        done = subprocess.run([sys.executable, "-m", module, "--child", task.id, str(home), str(out)], cwd=home.parent,
                               env=child_env(home), capture_output=True, timeout=TASK_SECONDS, stdin=subprocess.DEVNULL, check=False)
         result = json.loads(out.read_text(encoding="utf-8"))
         out.unlink()
@@ -469,8 +478,8 @@ def run_all(todo: list[Task], save: Callable[[list[dict]], None], done: list[dic
                 dry = dry or result["status"] == NO_MODEL
                 if not dry:
                     results.append(result)
-                    word = "xong" if task.held else {PASS: "ĐẠT", FAIL: "HỎNG", BROKEN: "lỗi bài đo"}[result["status"]]
-                    print(f"  {len(results):>3}. {'(giữ riêng)' if task.held else task.id:<18} {word} · {result['seconds']}s · {result['requests']} request", flush=True)
+                    word = "xong" if getattr(task, "held", False) else {PASS: "ĐẠT", FAIL: "HỎNG", BROKEN: "lỗi bài đo"}[result["status"]]
+                    print(f"  {len(results):>3}. {'(giữ riêng)' if getattr(task, 'held', False) else task.id:<18} {word} · {result['seconds']}s · {result['requests']} request", flush=True)
             save(results)
             if starved and queue and not dry:
                 print(f"  … model đang nghỉ, chờ {rest:.0f} giây", flush=True)

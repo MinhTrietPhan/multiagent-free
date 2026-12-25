@@ -14,7 +14,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, quote_plus, urlparse
 
 from ....progress import report
 from .fetch import BOT_USER_AGENT, USER_AGENT, FetchError, fetch_html
@@ -264,7 +264,13 @@ def read_github(url: str, *, api=_gh, readme=None, file=None) -> tuple[str, str,
         return None
     kind, owner, name = target[0], target[1], target[2]
     if kind == "repo":
-        repo = api(f"/repos/{owner}/{name}")
+        try:
+            repo = api(f"/repos/{owner}/{name}")
+        except FetchError as exc:
+            if exc.category == "not_found":
+                raise
+            text = (file or _raw_file)(owner, name, "HEAD", "README.md")          # the hourly limit of the API: the README is not behind it
+            return f"Repo GitHub: {owner}/{name}\n\nREADME:\n{_clip(text, MAX_README)}", f"https://github.com/{owner}/{name}", None
         lines = [f"Repo GitHub: {repo.get('full_name', f'{owner}/{name}')}"]
         facts = [("Mô tả", repo.get("description") or ""), ("Ngôn ngữ", repo.get("language") or ""),
                  ("Sao", _number(repo.get("stargazers_count"))), ("Fork", _number(repo.get("forks_count"))),
@@ -301,6 +307,30 @@ def read_github(url: str, *, api=_gh, readme=None, file=None) -> tuple[str, str,
     ref, path = target[3], target[4]
     text = (file or _raw_file)(owner, name, ref, path)
     return f"File {path} trong {owner}/{name} ({ref}):\n\n{_clip(text, MAX_README)}", url, None
+
+
+_REPO_WORDS = re.compile(r"\b(?:top|best|popular|most|leading|comparison|compare|vs|versus|review|reviews|list|of|for|the|and|with|in|github|open|source|repo|repos|repository|tools?|202\d|site)\b|[^\w\s+#.-]")
+
+
+def github_search_url(words: str) -> str:
+    """The page of GitHub's own search for these words, most stars first ("" = nothing left to look for)."""
+    left = _REPO_WORDS.sub(" ", words.casefold()).split()
+    kept = " ".join(dict.fromkeys(w[:-1] if len(w) > 4 and w.endswith("s") and not w.endswith("ss") else w for w in left))
+    return f"https://github.com/search?q={quote_plus(kept)}&type=repositories&s=stars&o=desc" if kept else ""
+
+
+def read_github_search(url: str, *, api=_gh) -> tuple[str, str, str | None] | None:
+    """Repositories found by GitHub itself, with their stars: what "phổ biến nhất" can be measured by."""
+    parsed = urlparse(url or "")
+    words = parse_qs(parsed.query).get("q", [""])[0]
+    if (parsed.hostname or "").lower() not in {"github.com", "www.github.com"} or parsed.path.rstrip("/") != "/search" or not words:
+        return None
+    rows = [r for r in api("/search/repositories", params={"q": words, "sort": "stars", "per_page": 15}).get("items") or [] if not r.get("archived")]
+    if not rows:
+        raise FetchError("GitHub không có repo nào khớp", category="not_found")
+    lines = [f"Các repo GitHub khớp «{words}», nhiều sao nhất trước (số liệu lấy lúc này từ GitHub):"]
+    lines += [f"{n}. {r.get('full_name')}: {_number(r.get('stargazers_count'))} sao, {r.get('language') or 'không rõ ngôn ngữ'}, cập nhật {(r.get('pushed_at') or '')[:10]}. {_clip(r.get('description') or '', 220)}" for n, r in enumerate(rows, 1)]
+    return "\n".join(lines), url, None
 
 
 def _raw_readme(owner: str, name: str) -> str:
@@ -637,7 +667,7 @@ def read_paper(url: str, *, get_json=None, fulltext=None, openalex=None) -> tupl
 
 
 # ----------------------------------------------------------------------------- dispatch
-READERS = (read_youtube, read_github, read_x, read_reddit, read_paper)
+READERS = (read_youtube, read_github_search, read_github, read_x, read_reddit, read_paper)
 
 
 def is_known_site(url: str) -> bool:

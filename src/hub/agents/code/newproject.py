@@ -16,6 +16,7 @@ from pathlib import Path
 _FILLERS = r"(?:cho|tôi|toi|mình|minh|em|anh|bạn|giúp|giup|hộ|dùm|một|1|cái|ra|thử|nhanh|luôn|a|an|me|new|mới|simple)"
 _THINGS = (r"(?P<thing>dự\s+án|du\s+an|project|ứng\s+dụng|app|game|trò\s+chơi|website|trang\s+web|web\s*app|"
            r"trang\s+html|web\s*page|landing\s*page|"
+           r"giao\s+diện(?:\s+(?:web|bằng|với))?\s+(?:react|vue|svelte|angular|next\.?js|html)|"
            r"công\s+cụ|tool|chương\s+trình|phần\s+mềm|thư\s+mục|folder)")
 _INTENT = re.compile(
     r"(?<!\w)(?:tạo|code|viết|làm|build|xây\s+dựng|xây|dựng|create|make|lập\s+trình|scaffold|khởi\s+tạo)"
@@ -144,6 +145,10 @@ def _intent(text: str) -> re.Match | None:
     if not match or _EXISTING_REF.search(text) or _FILE_NAME.search(text):
         return None
     thing = match.group("thing").casefold()
+    if thing.startswith("giao"):                      # "tạo giao diện React …" while a project is open: a part of it
+        from ...projects import bound_root
+        if bound_root():
+            return None
     if thing.startswith(("thư", "folder")) and not (_DESKTOP.search(text) or _WIN_PATH.search(text)):
         return None                                   # "tạo thư mục utils" inside the current project
     return match
@@ -151,14 +156,18 @@ def _intent(text: str) -> re.Match | None:
 
 def wants_new_project(text: str) -> bool:
     """Cheap check for the router (no disk scan): does the message ask to build a new project?"""
-    return _intent(" ".join((text or "").split())) is not None
+    from .vague import as_page
+    return bool(as_page(text)) or _intent(" ".join((text or "").split())) is not None
 
 
 def detect_new_project(text: str, known_projects: list[Path] | None = None) -> NewProject | None:
     """A NewProject when the message asks to build a new project, else None (= work on an existing one)."""
     from ..qa.project import _extract_project_hint, _match_projects, discover_projects, mentioned_projects
 
+    from .vague import as_page
+
     text = " ".join((text or "").split())
+    text = as_page(text) or text
     match = _intent(text)
     if not match:
         return None

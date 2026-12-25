@@ -20,6 +20,7 @@ def _isolate_hub_env(monkeypatch, tmp_path_factory):
     for name in ("GROQ_API_KEY", "OPENROUTER_API_KEY", "HUB_FALLBACK"):      # the developer's keys would add models to every pool
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HUB_SANDBOX", "host")                 # the developer's Docker must not run the tests' commands; test_gate.py has the other modes
+    monkeypatch.setenv("HUB_RESEARCH_PACKAGES", "false")      # no question of a test goes to PyPI
     monkeypatch.setenv("HUB_DATA_DIR", str(tmp_path_factory.mktemp("hub-data")))
     monkeypatch.setenv("HUB_BACKUP_DIR", str(tmp_path_factory.mktemp("hub-backup")))
     monkeypatch.setattr("hub.background.SLOW", [])            # a thread that outlives its test would see the real data folder

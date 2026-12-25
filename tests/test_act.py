@@ -176,3 +176,9 @@ def test_power_is_never_the_models_own_decision(done):
             assert not result.ran and result.buttons == [[("✅ Đồng ý", command)]]
     assert act.problem("/may tắt", "tắt máy đi") == ("", False) and act.problem("/may ngủ", "tắt máy đi")[1]       # that act only
     assert act.problem("/may huỷ", "thôi đừng tắt máy nữa") == ("", False) and act.problem("/may khoá", "khoá máy lại") == ("", False)
+
+
+def test_an_agent_among_other_commands_gets_the_whole_request(done):
+    """"/task …" next to "/folder …" was answered with "không có lệnh /task"."""
+    message = ask(ScriptedLLM("```do\n/research giá vàng\n/folder đọc cái đó\n```"), "cái đó bây giờ bao nhiêu rồi nhỉ")
+    assert message.name == "research" and message.content == "tra: cái đó bây giờ bao nhiêu rồi nhỉ" and not done.ran

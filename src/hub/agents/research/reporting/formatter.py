@@ -221,7 +221,7 @@ def format_compact(state: ResearchState, items: list[SummaryItem], linked: bool 
         cited = [int(n) for n in dict.fromkeys(_CITED.findall(answer)) if 0 < int(n) <= len(items)]
         if not cited:                        # nothing in the answer comes from these pages: do not dress it up with them
             return answer
-        shown = cited[:LINE_SITES]
+        shown = cited[:max(LINE_SITES, state.wishes.sites)]
         names = [_link(f"{n} {items[n - 1].domain or 'link'}", items[n - 1].url, linked) for n in shown]
         rest = len(items) - len(shown)
         return f"{answer}\n\nNguồn: " + " · ".join(names) + (f" · +{rest}" if rest else "")

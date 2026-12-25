@@ -20,9 +20,9 @@ from ... import draft, video
 from ...faults import swallowed
 from ...model_router import get_llm
 from ...progress import report
-from . import howto
+from . import howto, repo
 from .collectors.fetch import PASTE_TIP, describe_failure, fetch_page, validate_public_url
-from .collectors.sites import is_known_site, youtube_id
+from .collectors.sites import github_target, is_known_site, youtube_id
 from .controller.pipeline import CachedFetcher
 from .controller.planner import llm_enabled
 from .processors.synthesize import _text, first_sentences, key_sentences
@@ -76,8 +76,15 @@ def summarize_link(text: str, *, fetcher=None, llm_factory=None, enabled: bool |
     try:
         validator(url)
     except ValueError as exc:
+        if "không tìm thấy trang" in str(exc):
+            return f"Không mở được link này: {exc}."
         return (f"Không mở link này: {exc}. Chỉ đọc được trang công khai; web app chạy trên máy bạn "
                 "(localhost) thì dùng /browse.")
+    if llm_enabled(enabled) and repo.wants_code(url, question):          # the code itself, not only the README
+        try:
+            return f"## 🔗 {'/'.join(github_target(url)[1:3])}\n\n{repo.analyse(url, question, (llm_factory or get_llm)('research'))}\n\n{url}"
+        except Exception:                                                # GitHub's hourly limit, no quota: what the page says is left
+            swallowed()
     fetch = fetcher or CachedFetcher(fetch_page, _cache_ttl())
     report(f"Tải trang {_domain(url)}…")
     guide = guide or howto.guide

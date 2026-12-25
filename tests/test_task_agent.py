@@ -296,8 +296,55 @@ def test_the_build_of_a_file_is_told_not_its_contents(monkeypatch, tmp_path):
     assert "Cấu trúc file" not in model.prompts[0]
 
 
+@pytest.mark.parametrize("code,why", [
+    ("from pathlib import Path\nif not Path('a').exists():\n    sys.exit(1)", "sys"),
+    ("from pathlib import Path\ndoanh_thu = 0\nfor p in Path('a').iterdir():\n    chu = p.read_text()\nprint(f'Doanh thu: {doanh_thu}')", "doanh_thu"),
+    ("tong = {'thu': 0, 'chi': 0}\nchu = open('a').read()\nprint(tong['thu'])", "tong"),
+    ("from pathlib import Path\nfor p in Path('a').iterdir():\n    print(p.name)", "không hề đọc")])
+def test_a_script_that_would_say_nothing_true_goes_back(code, why):
+    assert any(why in w for w in checks.hollow(code, "đọc các file trong thư mục báo cáo rồi làm báo cáo tổng hợp"))
+
+
+@pytest.mark.parametrize("code", [
+    "import re, sys\ntong = 0\nfor dong in open('a'):\n    tong += int(dong)\nprint(tong)\nsys.exit(0)",
+    "dem = {'a': 0}\nfor dong in open('a'):\n    dem['a'] += 1\nprint(dem['a'])",
+    "loi = 0\ndef lam():\n    global loi\n    loi = loi + 1\nlam()\nchu = open('a').read()\nprint(loi)",
+    "try:\n    x = [y for y in open('a')]\nexcept OSError as sai:\n    print(sai)\nwith open('b') as f:\n    print(f.read(), __file__)\nprint((lambda z: z)(1))"])
+def test_an_honest_script_passes(code):
+    assert checks.hollow(code, "đọc các file trong thư mục báo cáo rồi làm báo cáo tổng hợp") == []
+
+
+def test_names_and_sizes_need_no_reading():
+    assert checks.hollow("import os\nprint(os.listdir('a'))", "tổng hợp danh sách file trong thư mục ảnh ra một bảng") == []
+
+
+def test_a_report_full_of_zeros_is_not_done(tmp_path):
+    docx = pytest.importorskip("docx")
+    made = docx.Document()
+    for line in ("Báo cáo quý 1", "Doanh thu: 0", "Chi phí: 0 triệu"):
+        made.add_paragraph(line)
+    made.save(tmp_path / "bao cao.docx")
+    model, code = Model(plan(), plan("print(open('a').read())")), "print(open('b').read())"
+    model.plans[0]["code"] = code
+    app, _ran, _r = start(model, Done(0, f"Đã tạo báo cáo\nFILE: {tmp_path / 'bao cao.docx'}", "", 1), Done(0, "Doanh thu: 600\nLãi: 0", "", 1),
+                          text="/task đọc các file trong thư mục báo cáo rồi làm báo cáo tổng hợp")
+    again = app.invoke(Command(resume="y"), CONFIG)
+    assert "đều là 0" in model.prompts[1] and "bao cao.docx" in model.prompts[1]
+    assert "__interrupt__" in again and app.invoke(Command(resume="y"), CONFIG)["messages"][-1].content.startswith("✅")
+
+
+def test_the_files_of_the_folder_are_described_with_the_words_the_request_has(monkeypatch, tmp_path):
+    monkeypatch.setattr("hub.find_files.roots", lambda: {"Desktop": [tmp_path]})
+    (tmp_path / "Bao cao").mkdir()
+    (tmp_path / "Bao cao" / "t1.txt").write_text("Doanh thu: 1250 triệu\nKhách: Nguyễn Văn Mẫu\nTiền điện: 77\n", encoding="utf-8")
+    model = Model(plan("print(open('a').read())"))
+    start(model, text="/task đọc các file trong thư mục Bao cao ngoài desktop, cộng tiền điện")
+    assert "Doanh thu: 9999" in model.prompts[0] and "Tiền điện: 99" in model.prompts[0]
+    assert "Nguyễn" not in model.prompts[0] and "1250" not in model.prompts[0]
+
+
 @pytest.mark.parametrize("said,mark", [("File diem.docx không có bảng dữ liệu.", "ℹ️"), ("Đã đổi tên 0 file, không tìm thấy ảnh", "ℹ️"), ("Đã chuyển 3 file. Không có lỗi.", "✅"),
                                        ("Đã tạo file Excel tại: D:\\x.xlsx", "✅"), ("Không thấy a.txt\nĐã đổi tên 12 file", "✅")])
 def test_no_green_tick_when_nothing_was_done(said, mark):
-    app, _ran, _r = start(Model(plan("from viec import move\nmove(a, b)")), Done(0, said, "", 1))
+    app, _ran, _r = start(Model(plan("from viec import move\nmove('a', 'b')")), Done(0, said, "", 1))
     assert app.invoke(Command(resume="y"), CONFIG)["messages"][-1].content.startswith(mark)

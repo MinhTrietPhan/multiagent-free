@@ -302,7 +302,7 @@ _CHART = re.compile(r"\b(?:bieu do|ve|chart|plot|graph|do thi)\b")
 _TOP = re.compile(r"\btop\s*(\d{1,3})\b|\b(\d{1,3})\s+\S+.*\b(?:cao nhat|lon nhat|nhieu nhat|thap nhat|nho nhat|it nhat)")
 _FILLERS = frozenset("""cho toi minh em biet xem hay giup nhe nha di voi a vay the tinh hien ra la cua cac nhung cai moi tung theo trong file
     bang du lieu nay day co duoc nao gi va tat ca toan bo dong cong ket qua ban please show me what is the of in all by per each and with how many
-    rows a an number highest lowest most least""".split())
+    rows a an number highest lowest most least thong ke phan tich so lieu""".split())
 _DIMENSIONS = {"ngày", "tháng", "quý", "năm", "thứ", "ngay", "thang", "quy", "nam", "day", "month", "quarter", "year", "weekday"}
 _PARTS = {"ngay": "day", "thang": "month", "quy": "quarter", "nam": "year", "thu": "weekday", "day": "day",
           "month": "month", "quarter": "quarter", "year": "year", "weekday": "weekday"}
@@ -380,6 +380,9 @@ def rule_query(table: Table, question: str) -> Query | None:
         return None                                             # "bao nhiêu đơn đã giao": a condition
     count = Metric(column=things[0], agg="nunique") if things else Metric(agg="count")       # "bao nhiêu khách hàng": not rows
     numbers = by_number + [c for _, c in mentioned if not _dimension(table, c) and c not in by_number]
+    if groups and not agg and not numbers and re.search(r"\bthong ke\b", blanked):       # "thống kê theo khu vực": what there is to add up
+        adds = [c for c in table.columns if table.types[c] == NUMBER and not _dimension(table, c)][:3]
+        return Query(group_by=groups, metrics=[*(Metric(column=c, agg="sum") for c in adds), Metric(agg="count")], limit=50) if adds else None
     if by_number and not groups and not top and len(numbers) > 1:
         return None                                             # "doanh thu theo số lượng": group or rank? the model decides
     rank = top or agg in {"max", "min"} or bool(by_number)

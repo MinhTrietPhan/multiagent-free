@@ -107,7 +107,7 @@ def validate_public_url(url: str) -> str:
         # With an explicit proxy, DNS may be resolved by the proxy itself.
         if getproxies():
             return url
-        raise ValueError(f"Could not resolve host: {host}") from exc
+        raise ValueError(f"không tìm thấy trang {host}: link sai, hoặc trang không còn, hoặc máy đang mất mạng") from exc
     if not addresses:
         raise ValueError("Host did not resolve")
     for address in addresses:
@@ -133,10 +133,13 @@ def _retry_delay(response, attempt: int) -> float:
     return min(0.75 * (2**attempt), 3.0)
 
 
+MAX_REDIRECTS = 6                        # a page that first asks "are you signed in" takes five
+
+
 def fetch_html(
     url: str,
     timeout: int = 12,
-    max_redirects: int = 3,
+    max_redirects: int = MAX_REDIRECTS,
     max_attempts: int = 2,
 ) -> tuple[str, str]:
     """Fetch an HTML/text page: (decoded text, final URL)."""
@@ -152,7 +155,7 @@ def _is_pdf(content_type: str, url: str) -> bool:
 def fetch_raw(
     url: str,
     timeout: int = 12,
-    max_redirects: int = 3,
+    max_redirects: int = MAX_REDIRECTS,
     max_attempts: int = 2,
     accept_pdf: bool = False,
 ) -> tuple[bytes, str, str, str]:
@@ -522,12 +525,30 @@ def read_known_site(url: str) -> tuple[str, str, str | None] | None:
     return read_site(url)
 
 
+_TABLE, _ROW, _CELL = (re.compile(rf"<{tag}\b[^>]*>(.*?)(?=</{end}>|<{tag}\b|$)", re.S | re.I) for tag, end in (("table", "table"), ("tr", "tr"), ("t[hd]", "t[hd]")))
+
+
+def flat_tables(text: str) -> str:
+    """Pages served as markdown may hold raw HTML tables, a tag per line: one "| cell | cell |" line per row instead."""
+    if "<table" not in text:
+        return text
+
+    def rows(match: re.Match) -> str:
+        lines = []
+        for row in _ROW.findall(match.group(1)):
+            cells = [" ".join(re.sub(r"<[^>]+>", " ", cell).split()).replace("|", "/") for cell in _CELL.findall(row)]
+            if any(cells):
+                lines.append("| " + " | ".join(cells) + " |")
+        return "\n" + "\n".join(lines) + "\n"
+    return _TABLE.sub(rows, text).replace("</table>", "")
+
+
 def _text_or_browser(html: str, final_url: str) -> tuple[str, str] | None:
     """(text, url) for a page, or None when it is too thin and the browser should be tried. A page that looks
     like an anti-bot wall gets one look in a real browser (it may only be a JS page that mentions a captcha);
     if the browser sees the wall too, the original error stands. The browser never solves a challenge."""
     try:
-        text = extract_text(html)
+        text = flat_tables(extract_text(html))
     except FetchError as exc:
         if exc.category != "access_challenge" or not _browser_fallback_enabled():
             raise

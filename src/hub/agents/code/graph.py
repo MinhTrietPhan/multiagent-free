@@ -43,9 +43,10 @@ from ...model_router import TRACKER, OutputTruncated, _is_lite
 from ... import review_store
 from ...faults import swallowed
 from ...progress import report as progress
+from ...schedules import fold
 from ...skills import SkillRegistry, use as skill_use
 from ..qa.project import add_workspace_root, discover_projects, resolve_project_root, workspace_roots
-from . import diagnose, followup, gate, hints as hint_box, page_check, repro
+from . import bughunt, diagnose, followup, gate, hollow, vague, hints as hint_box, page_check, repro
 from .imports import missing_imports
 from .symbols import stale_references_any
 from .commands import (ASK, AUTO, DENY, RUN_FAILURE, auto_smoke, classify_all, from_dicts, parse_command_answer,
@@ -68,6 +69,7 @@ from .tools import (ToolBudget, _clean_env, apply_changes, build_changes, build_
 
 _PROMISES = re.compile(r"\b(?:tôi|mình|ta|chúng ta) sẽ (?:sửa|thêm|đổi|thay|cập nhật|điều chỉnh|viết|bổ sung|chỉnh)", re.IGNORECASE)
 SPLIT_NOTE = "Bản nháp đầu tách file chưa đủ: file chính gần như dài như cũ"
+UNKNOWN_LIBRARY = "Bản nháp cần một thư viện chưa có nên không chạy thử được: đã yêu cầu xem lại"
 # One invocation of the graph is limited to 25 steps. Without a human pause (auto mode) a pass costs 5 nodes,
 # so passes are capped; in approve mode every pass ends at an approval pause, which restarts the step counter.
 MAX_PASSES_AUTO = 4
@@ -84,7 +86,7 @@ RESET = {
     "new_project": False, "commands_plan": [], "command_results": [], "commands_wait": False, "retry_commands": [],
     "approved_scope": [], "auto_applied": False, "auto_repairs": [], "group_id": "", "failure_sig": "", "stalled": "",
     "plan_cmd": "", "plan": {}, "plan_feedback": "", "plan_revisions": 0, "plan_index": -1, "step_files": [],
-    "step_noop": "", "step_log_start": 0, "diagnosis": {}, "diagnosis_reply": "", "repro_pending": False,
+    "step_noop": "", "step_log_start": 0, "diagnosis": {}, "diagnosis_reply": "", "repro_pending": False, "read_pending": False,
     "journal": [], "hints": [], "escalated": "", "failure_counts": [], "budget_bonus": 0, "dry_run": {}, "not_tried": "", "unseen": False,
     "review_notes": [], "talk": "",
 }
@@ -175,6 +177,27 @@ _WAS_DONE = re.compile(r"\bđã\s+(?:được\s+)?(?:có|xong|làm|đủ|đúng|
                        r"\bkhông (?:cần|phải) (?:sửa|thay đổi|làm|thêm|chỉnh)|\balready\b|no changes? (?:is |are )?needed", re.IGNORECASE)
 _CANNOT = re.compile(r"\b(?:không|chưa|chẳng) (?:thể|làm được|có quyền|đủ|được phép|rõ|tìm thấy)\b|\bcannot\b|\bcan't\b|\bunable\b|\bcần (?:xem|đọc|biết|có) thêm\b",
                      re.IGNORECASE)
+
+
+def step_covered(state: dict) -> bool:
+    """The step of the plan that is being done has changed every file it was about."""
+    steps, index = (state.get("plan") or {}).get("steps") or [], state.get("plan_index", -1)
+    files = steps[index].get("files") or [] if 0 <= index < len(steps) else []
+    return bool(files) and set(files) <= set(state.get("step_files") or [])
+
+
+def left_in_step(state: dict, remaining: list[str]) -> list[str]:
+    """What is still to do in THIS step: a model that sees the whole plan also lists the steps after it, which come by themselves."""
+    if not step_covered(state):
+        return remaining
+    later = state["plan"]["steps"][state["plan_index"] + 1:]
+    files = {Path(f).name.casefold() for s in later for f in s.get("files") or []} - {Path(f).name.casefold() for f in state.get("step_files") or []}
+
+    def comes_later(item: str) -> bool:
+        words = set(re.findall(r"\w+", fold(item)))
+        titles = [set(re.findall(r"\w+", fold(s.get("title") or ""))) for s in later]
+        return any(f in item.casefold() for f in files) or any(t and len(t & words) >= 0.6 * len(t) for t in titles)
+    return [r for r in remaining if not comes_later(r)]
 
 
 def says_done(proposal: dict) -> bool:
@@ -454,9 +477,14 @@ class CodeNodes:
             from ...projects import bound_root
             return {**RESET, "done": True, "messages": [AIMessage(
                 content=followup.undo_last(bound_root() or state.get("project_root") or None, self.backup_root), name="code")]}
+        if question := vague.which_file(text, state.get("messages", [])[:-1]):
+            return {**RESET, "done": True, "messages": [AIMessage(content=question, name="code")]}
+        text = vague.as_page(text) or text        # "làm cho tôi cái gì đó để theo dõi …": a page that does it
         settings, warnings = load_settings_checked()
         hint_box.start_run()                  # /hint … from now on reaches this run
         cmd, rest = plans.parse_command(text)
+        if not cmd and vague.by_parts(text):
+            cmd = "new"                       # "chia việc ra làm từng phần cho chắc": the plan is shown first
         if cmd == "new":
             return {**RESET, "request": rest, "base_request": rest, "kind": classify_request(rest),
                     "settings": asdict(settings), "plan_cmd": "new", **fitting_skills(rest, warnings)}
@@ -477,9 +505,8 @@ class CodeNodes:
                 raise InterruptedError("Đã huỷ tạo dự án mới.")
             if answer.isdigit() and 1 <= int(answer) <= len(options):
                 return options[int(answer) - 1][1]
-            from ...schedules import fold
             named = [path for label, path in options if re.search(rf"\b{re.escape(fold(label))}\b", fold(answer))]
-            if len(named) == 1:                  # "ra desktop đi", "để ở Trietdeptrai"
+            if len(named) == 1:                  # "ra desktop đi", "để ở Projects"
                 return named[0]
             path = Path(answer).expanduser()
             if answer and path.is_absolute() and path.is_dir():
@@ -568,7 +595,8 @@ class CodeNodes:
             diag = diagnose.collect(root, settings.command_timeout, settings.python_path, symptom_text=asked)
             if diagnose.report_only(request) or (not diag.found and not asked):
                 update.update({"diagnosis_reply": diagnose.render_report(diag, root, diagnose.report_only(request)),
-                               "tool_calls": budget.used})
+                               "diagnosis": {"found": diag.found, "checks": diagnose.render_checks(diag)},
+                               "read_pending": not diag.found, "tool_calls": budget.used})
                 return update
             extra = [*([diag.entry] if diag.smoke_failed else []), *diag.locations, *extra]
             focus = {rel: set(lines) for rel, lines in diag.locations.items()} | focus
@@ -599,6 +627,42 @@ class CodeNodes:
             if block:
                 update["feedback"] = state["feedback"].rstrip() + "\n\n" + block
         return update
+
+    def read_code(self, state: CodeState) -> dict:
+        """1 request: nothing crashes, so the source itself is read for logic bugs. They are reported, or fixed when asked."""
+        settings, root, request = _settings(state), Path(state["project_root"]), state.get("base_request", "")
+        update: dict = {"read_pending": False}
+        code, names, left_out = bughunt.sources(root, settings.max_context_chars)
+        if not names or state.get("llm_calls", 0) >= settings.max_llm_calls:
+            return update
+        progress(f"Chạy không lỗi: đọc {len(names)} file để tìm lỗi logic…")
+        update["llm_calls"] = state.get("llm_calls", 0) + 1
+        try:
+            found = self.ask_model("code", bughunt.Bugs, bughunt.build_prompt(request, code))
+        except Exception as exc:              # quota, bad output: what the checks said is still true
+            return {**update, "diagnosis_reply": state["diagnosis_reply"] + f"\n\n(Chưa đọc được code để tìm lỗi logic: {type(exc).__name__}.)"}
+        bugs = bughunt.confirmed(root, found, names)
+        if bugs and diagnose.wants_fix(request):
+            return {**update, "diagnosis_reply": "", "feedback": bughunt.as_feedback(bugs), "read_next": list(dict.fromkeys(b.file for b in bugs)),
+                    "focus_lines": {f: [b.line for b in bugs if b.file == f] for f in {b.file for b in bugs}},
+                    "journal": journal_add(state, "Đọc code thấy lỗi ở " + ", ".join(f"{b.file}:{b.line}" for b in bugs[:4]))}
+        return {**update, "diagnosis_reply": bughunt.render(bugs, (state.get("diagnosis") or {}).get("checks", ""), len(names), left_out,
+                                                            found.overall, root.name)}
+
+    def look_up(self, state: CodeState, settings: CodeSettings) -> tuple[str, str, int]:
+        """"nghiên cứu … trên mạng rồi viết …": the web is really read, before the code is written. (query, what it says, requests)"""
+        query = vague.to_look_up(state.get("base_request", ""))
+        first = not state.get("passes", 1) > 1 and not state.get("feedback") and state.get("plan_index", -1) < 0
+        if not query or not first or not settings.web_research or settings.max_llm_calls - state.get("llm_calls", 0) < RESEARCH_COST + 1:
+            return "", "", 0
+        try:
+            progress(f"Tra web trước khi viết: {query[:80]}")
+            text, used = self.research_fn(check_research_query(query))
+        except Exception as exc:                  # no network, private words in the question: the code is written without it, and says so
+            return query, f"LỖI: chưa tra được web ({type(exc).__name__}: {exc}). Nói rõ trong analysis là chưa tra được.", 0
+        return query, ((text or "").strip() or "(không tìm được nguồn phù hợp)") + (
+            "\n\nDùng đúng công thức, hằng số và ví dụ trong các nguồn trên. Test phải so với ít nhất 3 kết quả đã biết chắc (ví dụ trong nguồn hoặc "
+            "sự kiện ai cũng biết), không chỉ kiểm tra kiểu dữ liệu. Ghi link nguồn chính vào docstring của file."), max(0, int(used or 0))
 
     def repro_node(self, state: CodeState) -> dict:
         """1 request: a script that reproduces the described logic bug; run it; its result goes to the proposal."""
@@ -660,6 +724,12 @@ class CodeNodes:
         truncated = False        # one retry after an answer cut off at the output limit
         journal = list(state.get("journal") or [])
         hints = list(state.get("hints") or [])
+        query, known, used = self.look_up(state, settings)
+        if query:
+            header = f"research `{query}`"
+            scratch.add(0, header, known)
+            trace.append(header)
+            researched, llm_calls = 1, llm_calls + used
         if settings.auto_run_tests and any(gate.reads_only(argv, root) is None
                                            for argv in plan_checks(root, shown, settings.python_path)):
             gate.warm_up()       # the patch will need the sandbox: Docker opens while the model is thinking
@@ -788,6 +858,9 @@ class CodeNodes:
             if state.get("plan_index", -1) >= 0 and not proposal.get("need_files") and says_done(proposal):
                 # the step was already covered by an earlier one: nothing to change is a result, not a failure
                 return {"step_noop": (proposal.get("analysis") or "không cần sửa gì")[:200], "need_repair": False}
+            if step_covered(state) and (state.get("summary_log") or [{}])[-1].get("round", 0) < state.get("round", 1):
+                # its files were written and checked in the round before; an extra round that wrote nothing does not undo that
+                return {"step_noop": "đã làm", "need_repair": False}
             reason = proposal.get("analysis") or "Gemini không đề xuất chỉnh sửa nào."
             if proposal.get("need_files"):
                 reason += f" (vẫn muốn đọc thêm: {', '.join(proposal['need_files'][:4])})"
@@ -811,6 +884,27 @@ class CodeNodes:
             return {"need_repair": True, "feedback": f"{DRAFT_TAG} {long}\n\n<draft_diff>\n" + "\n".join(c["diff"] for c in changes)[:6000]
                     + "\n</draft_diff>", "last_errors": [long], "changes": [], "read_next": [c["path"] for c in changes][:6],
                     "journal": journal_add(state, SPLIT_NOTE)}
+        if hollow.NOTE not in (state.get("journal") or []) and self.can_repair(state) and (empty := hollow.empty_tests(root, changes)):
+            progress("Test chưa kiểm tra kết quả: yêu cầu viết lại…")      # once, like the split above
+            return {"need_repair": True, "feedback": f"{DRAFT_TAG} {empty}\n\n<draft_diff>\n" + "\n".join(c["diff"] for c in changes)[:12000]
+                    + "\n</draft_diff>\nTrả lại TOÀN BỘ chỉnh sửa (bản nháp chưa được áp dụng).", "last_errors": [empty], "changes": [],
+                    "read_next": [c["path"] for c in changes][:6], "journal": journal_add(state, hollow.NOTE)}
+        if copied := hollow.copied_answers(root, changes):
+            if hollow.COPIED not in (state.get("journal") or []) and self.can_repair(state):
+                progress("Code chép sẵn đáp án của test: yêu cầu viết thuật toán thật…")
+                return {"need_repair": True, "feedback": f"{DRAFT_TAG} {copied}. Test xanh nhưng đầu vào khác sẽ ra kết quả sai. Viết thuật toán đầy đủ tính ra được mọi trường hợp, "
+                        "bỏ hết các nhánh `if` trả sẵn kết quả. Không viết được thuật toán đúng thì để edits rỗng và nói rõ trong analysis, đừng làm giả.\n\n<draft_diff>\n"
+                        + "\n".join(c["diff"] for c in changes)[:12000] + "\n</draft_diff>\nTrả lại TOÀN BỘ chỉnh sửa (bản nháp chưa được áp dụng).",
+                        "last_errors": [copied], "changes": [], "read_next": [c["path"] for c in changes][:6], "journal": journal_add(state, hollow.COPIED)}
+            warnings.append(f"{copied}. Test xanh không chứng minh được gì: đầu vào khác có thể ra sai.")
+        elif rough := hollow.admits(changes, state.get("base_request", "")):
+            if hollow.faked(rough, state.get("base_request", "")) and hollow.COPIED not in (state.get("journal") or []) and self.can_repair(state):
+                progress("Bản nháp tự ghi là làm giả lập: yêu cầu viết thật…")
+                return {"need_repair": True, "feedback": f"{DRAFT_TAG} {rough} Người dùng cần chức năng chạy thật với mọi đầu vào. Viết đầy đủ, không giả lập. "
+                        "Không viết được thì để edits rỗng và nói rõ trong analysis.\n\n<draft_diff>\n" + "\n".join(c["diff"] for c in changes)[:12000]
+                        + "\n</draft_diff>\nTrả lại TOÀN BỘ chỉnh sửa (bản nháp chưa được áp dụng).",
+                        "last_errors": [rough], "changes": [], "read_next": [c["path"] for c in changes][:6], "journal": journal_add(state, hollow.COPIED)}
+            warnings.append(rough)
         settings = _settings(state)
         budget = ToolBudget(settings.max_tool_calls, state.get("tool_calls", 0))
         if budget.try_spend():
@@ -858,6 +952,14 @@ class CodeNodes:
                     note_failure(state, update, failures)
                     progress("Bản nháp chạy thử bị lỗi: tự sửa trước khi hỏi bạn…")
                     return update
+                if UNKNOWN_LIBRARY not in (state.get("journal") or []) and not state.get("new_project") and self.can_repair(state) \
+                        and (library := gate.new_library(root, update["not_tried"], state.get("base_request", ""))):
+                    progress(f"Bản nháp cần thư viện {library} chưa có nên không chạy thử được: xem lại…")       # once: the second answer is taken as it is
+                    return {**update, "need_repair": True, "changes": [], "last_errors": [update["not_tried"]], "read_next": [c["path"] for c in changes][:6],
+                            "journal": journal_add(state, UNKNOWN_LIBRARY),
+                            "feedback": f"{DRAFT_TAG} Bản nháp thêm thư viện {library}: dự án chưa dùng, người dùng không nhắc tới, máy chưa cài nên KHÔNG chạy thử được, "
+                                        "không ai biết kết quả đúng hay sai. Viết lại chỉ bằng thư viện chuẩn hoặc thư viện dự án đã có, đủ thuật toán, test so với kết quả "
+                                        "đã biết chắc. Chỉ giữ nó khi thật sự không thể tự viết, và nói rõ vì sao trong analysis.\n\n<draft_diff>\n" + diff_text[:6000] + "\n</draft_diff>"}
                 if not update["not_tried"]:
                     progress("Bản nháp chạy thử trên bản sao dự án: OK")
         if settings.auto_run_tests and not update["not_tried"] and unasked(draft_state, settings) \
@@ -989,6 +1091,7 @@ class CodeNodes:
         root = Path(state["project_root"])
         proposal = state.get("proposal") or {}
         remaining = [r.strip() for r in proposal.get("remaining") or [] if str(r).strip()]
+        remaining = left_in_step({**state, **update}, remaining)
         question = str(proposal.get("question") or "").strip()
         if remaining:          # the model already said what is left: no review call needed
             goal = "; ".join(remaining[:3])
@@ -1069,7 +1172,7 @@ class CodeNodes:
         if settings.auto_run_tests and dry.get("ok") and not state.get("not_tried") \
                 and dry.get("hash") == changes_hash(state.get("changes") or []):
             # the very patch that passed in the copy of the project: its results stand, nothing is run twice
-            update["check_results"] = [{**c, "note": c.get("note") or "đã chạy trên bản nháp trước khi duyệt"}
+            update["check_results"] = [{**c, "note": c.get("note") or ("" if c.get("skipped") else "đã chạy trên bản nháp trước khi duyệt")}
                                        for c in dry.get("checks") or []]
             update["failure_counts"] = [*state.get("failure_counts", []), 0]
             update["journal"] = journal_add(state, f"Vòng {state.get('round', 1)}: áp dụng bản nháp đã chạy thử OK "
@@ -1454,11 +1557,16 @@ class CodeNodes:
         return "plan_step" if state.get("plan_cmd") == "resume" else "gather"
 
     def after_gather(self, state):
+        if state.get("read_pending"):
+            return "read_code"
         if state.get("diagnosis_reply"):
             return "report"
         if state.get("repro_pending"):
             return "repro"
         return "plan_make" if state.get("plan_cmd") == "new" else "propose"
+
+    def after_read_code(self, state):
+        return "report" if state.get("diagnosis_reply") else "gather"
 
     def after_plan_make(self, state):
         return "report" if state.get("error") else "plan_approval"
@@ -1518,14 +1626,16 @@ def build_code_graph(llm_factory=None, backup_root: Path | None = None, checkpoi
                      ("validate", n.validate), ("approval", n.approval), ("execute", n.execute), ("ask", n.ask),
                      ("commands", n.commands_node), ("report", n.report), ("plan_admin", n.plan_admin),
                      ("plan_make", n.plan_make), ("plan_approval", n.plan_approval), ("plan_begin", n.plan_begin),
-                     ("plan_step", n.plan_step), ("plan_done", n.plan_done), ("repro", n.repro_node)):
+                     ("plan_step", n.plan_step), ("plan_done", n.plan_done), ("repro", n.repro_node),
+                     ("read_code", n.read_code)):
         g.add_node(name, fn)
     g.add_edge(START, "entry")
     g.add_conditional_edges("entry", n.after_entry, {END: END, "resolve": "resolve"})
     g.add_conditional_edges("resolve", n.after_resolve, {"report": "report", "gather": "gather",
                                                        "plan_admin": "plan_admin", "plan_step": "plan_step"})
     g.add_conditional_edges("gather", n.after_gather, {"plan_make": "plan_make", "propose": "propose", "report": "report",
-                                                      "repro": "repro"})
+                                                      "repro": "repro", "read_code": "read_code"})
+    g.add_conditional_edges("read_code", n.after_read_code, {"report": "report", "gather": "gather"})
     g.add_edge("repro", "propose")
     g.add_edge("plan_admin", END)
     g.add_conditional_edges("plan_make", n.after_plan_make, {"report": "report", "plan_approval": "plan_approval"})

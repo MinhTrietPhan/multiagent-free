@@ -256,6 +256,12 @@ def render_report(state: dict, git_stat: str | None = None) -> str:
         title = "Code Agent: đã áp dụng nhưng kiểm tra CHƯA đạt"
     elif state.get("need_repair"):
         title = "Code Agent: không tạo được patch hợp lệ"
+    elif applied and any("chép sẵn đáp án" in w for w in state.get("warnings") or []):
+        title = "Code Agent: đã ghi file nhưng CHƯA đáng tin: code chép sẵn đáp án của test, đầu vào khác có thể ra sai"
+    elif applied and any("Chính code ghi" in w for w in state.get("warnings") or []):
+        title = "Code Agent: đã ghi file, test qua, nhưng code tự ghi là CHƯA đầy đủ" if results else "Code Agent: đã ghi file, nhưng code tự ghi là CHƯA đầy đủ"
+    elif applied and any(r.get("skipped") and re.search(r"chưa chạy|thiếu thư viện", str(r.get("note"))) for r in results):
+        title = "Code Agent: đã viết xong nhưng CHƯA chạy thử được, chưa biết đúng hay sai"
     else:
         title = "Code Agent: hoàn tất"
 
@@ -289,6 +295,8 @@ def render_report(state: dict, git_stat: str | None = None) -> str:
             "Các bước đã làm:", *(f"- Vòng {e['round']}: {_clip(e['summary'], 160)}" for e in log), ""]
     elif plan and applied:
         lines += ["Thay đổi chính:"] + [f"- {_clip(p, 160)}" for p in plan[:4]] + [""]
+    if applied:
+        lines += [x for w in state.get("warnings") or [] if "chép sẵn đáp án" in w or "Chính code ghi" in w for x in (f"⚠ {_clip(w, 400)}", "")]
     lines += auto_repair_lines(state)
     if results and all(r["ok"] and not r.get("skipped") and not r.get("note") for r in results):
         lines += ["Kiểm tra: " + " · ".join(f"[OK] {r['cmd']}" for r in results), ""]

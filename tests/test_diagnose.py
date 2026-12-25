@@ -54,12 +54,12 @@ def test_syntax_error_is_found_and_rerun_after_fix(game):
     assert any(r["cmd"].startswith("biên dịch") and not r["ok"] for r in diag.results) and diag.rerun
 
 
-def test_vague_request_on_healthy_project_costs_no_request(game):
+def test_vague_request_on_healthy_project_reads_the_code_once(game):
     (game / "main.py").write_text(FIXED, encoding="utf-8")
-    llm = FakeLLM([proposal(modify("score = 0", "score = 1", path="main.py"))])
+    llm = FakeLLM([{"bugs": []}])
     reply, _ = run(make_app(llm, game.parent), "kiểm tra xem code có lỗi gì", [])
-    assert llm.calls == 0
-    assert "Không thấy lỗi" in reply and "✓ chạy thử python main.py" in reply
+    assert llm.calls == 1                                # nothing crashes: the source is read for logic bugs (bughunt.py)
+    assert "không thấy lỗi nào" in reply and "✓ chạy thử python main.py" in reply
 
 
 def test_report_only_lists_errors_without_request(game):

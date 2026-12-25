@@ -9,6 +9,8 @@ from xml.sax.saxutils import escape
 
 from .table import fmt
 
+# "… rồi xuất ra excel": the last part of a question, done with its answer
+THEN = re.compile(r"[ ,;.]+(?:(?:roi|va|xong|sau do|thi)[ ,]+)+(?:xuat|luu|ghi|tao)(?: (?:ket qua|bang|no|lai|cho|toi|minh|file|du lieu|mot))*(?: (?:ra|thanh|vao|sang))?(?: (?:file|mot|bang))* (?:excel|xlsx|csv|file)(?: (?:di|giup toi|cho toi|cho minh|nhe|nha|luon|voi|moi))*$")
 WANTS = re.compile(r"(?:(?:hay|ban|giup toi|vay|ok|oke) )*(?:xuat|luu|tao|ghi|cho|gui)(?: (?:ket qua|bang|no|cai nay|bang nay|lai|cho|toi|minh|file|du lieu))*(?: (?:ra|thanh|vao|sang|duoi dang))?(?: (?:file|mot|bang))* (?:excel|xlsx|csv)(?: (?:di|giup toi|cho toi|cho minh|nhe|nha|luon|voi))*")
 _TYPES = """<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"""
 _REL = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="{target}"/></Relationships>'

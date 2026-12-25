@@ -36,6 +36,7 @@ class CodeState(TypedDict, total=False):
     feedback: str           # why the previous proposal was rejected / failed
     diagnosis: dict         # real errors found before the first proposal (diagnose.py): found, rerun, smoke, checks
     diagnosis_reply: str    # report-only / nothing found: the reply, without any request
+    read_pending: bool      # no check found anything: the read_code node looks for logic bugs (bughunt.py, 1 request)
     repro_pending: bool     # a described logic bug no check shows: the repro node writes a script first
     journal: list[str]      # investigation log: what was established / ruled out, each repair and its result
     hints: list[str]        # messages the user sent while the agent was working (read at each pass)

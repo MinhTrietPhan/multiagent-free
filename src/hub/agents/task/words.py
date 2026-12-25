@@ -13,6 +13,8 @@ _WORK = [re.compile(pattern) for pattern in (
     rf"\btim\b.*\b{_THING}\b.*\b(?:trung(?: nhau| lap)?|giong nhau)\b",
     rf"\b(?:xoa|chuyen|di chuyen|copy|sao chep|chep|dua)\b.*\b{_THING}\b.*\b(?:trong|o|tren|sang|vao|ra|qua) .*{_PLACE}",
     rf"\b(?:tao|lam)\b(?: \w+){{0,3}} (?:thu muc|folder)\b.*{_PLACE}",
+    # "đọc các file trong thư mục X ngoài desktop rồi làm báo cáo thành file word": files of this computer in, a document out
+    rf"\b(?:doc|gom|tong hop|lay|dua vao|tu)\b.*\b(?:cac|tat ca|nhung|toan bo|may) {_THING}\b.*{_PLACE}.*\b(?:lam|tao|viet|xuat|luu|thanh|ra)\b.*\b(?:word|excel|pdf|docx|xlsx|csv|pptx|powerpoint|slide)\b",
     r"\b(?:doi|chuyen|xuat|convert)\b.*\b(?:word|excel|docx|xlsx|pptx|powerpoint|slide)\b.*\b(?:sang|thanh|ra) (?:file )?(?:pdf|excel|xlsx|csv|word|docx)\b",
     r"\b(?:xoay|lam mo|dong dau|chen (?:chu|logo)|gan (?:chu|logo)|them (?:chu|logo|watermark)|cat bot|ghep)\b.*\b(?:anh|hinh|pdf|video)\b")]
 _NOT = re.compile(r"\b(?:cach|huong dan|la gi|tai sao|vi sao|the nao|code|du an|project|repo|ham|class|module|trang web|website|giao dien|component|commit|git|app|test)\b"

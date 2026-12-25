@@ -1,6 +1,7 @@
 import re
 
 from ...faults import swallowed
+from . import keep
 from .controller.pipeline import run_research
 from .link import find_url, summarize_link
 
@@ -68,6 +69,9 @@ def research_node(state):
     if not query:
         return {"messages": [AIMessage("Bạn cần nhập chủ đề muốn research.", name="research")]}
     task = " ".join(str(state.get("handoff_task") or "").split())
+    query, kind, place = keep.split(query)       # "… rồi lưu ra file word": the file is made here, the web is not asked about it
+    if kind and task:
+        task = keep.split(task)[0]
     try:
         # A pasted link means "read this page" (1 request), not "search the web" (deep keeps searching).
         if find_url(query) and not query.casefold().startswith(("deep ", "sâu ", "deep:", "sâu:")):
@@ -85,6 +89,14 @@ def research_node(state):
             report = run_research(question, history=_history(state), asked=query, about=about)
     except Exception as exc:
         report = f"Research thất bại: {type(exc).__name__}: {exc}"
+    if kind and len(str(report)) > 200 and not str(report).startswith(("Research thất bại", "Chưa tìm được")):
+        try:
+            path = keep.save(str(report), query, kind, place)
+            return {"messages": [AIMessage(content=f"{report}\n\n📄 Đã lưu vào {path.name} (thư mục {path.parent.name}).", name="research",
+                                           additional_kwargs={"hub_reply": {"files": [str(path)], "buttons": [[list(b) for b in row] for row in getattr(report, "buttons", [])]}})]}
+        except Exception as exc:
+            swallowed()
+            report = f"{report}\n\n⚠️ Chưa lưu được ra file ({type(exc).__name__})."
     buttons = [[list(button) for button in row] for row in getattr(report, "buttons", [])]
     kwargs = {"hub_reply": {"files": [], "buttons": buttons}} if buttons else {}
     return {"messages": [AIMessage(content=str(report), name="research", additional_kwargs=kwargs)]}

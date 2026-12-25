@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from ....model_router import get_llm
+from ..wishes import MOST_SITES, Wishes
 
 INTENTS = {"digest", "verify", "answer"}
 MAX_QUERIES = 4
@@ -50,6 +51,7 @@ class ResearchPlan:
     note: str = ""                    # why the fallback was used, if any
     question: str = ""                # standalone question; empty = the user's text as typed
     keywords: list[str] = field(default_factory=list)
+    pages: list[str] = field(default_factory=list)        # exact pages the model knows: opened first, so a wrong one costs nothing but a 404
 
     def as_dict(self) -> dict:
         return {
@@ -159,8 +161,12 @@ def fallback_plan(query: str, *, language: str = "vi",
                         language=language, origin=origin, note=note, question=base)
 
 
+def _page_count(wishes: Wishes) -> int:
+    return min(MOST_SITES + 3, wishes.sites + 4) if wishes.sites else 4
+
+
 def build_prompt(query: str, *, today: str | None = None, language: str = "vi",
-                 max_queries: int = MAX_QUERIES, history: str = "") -> str:
+                 max_queries: int = MAX_QUERIES, history: str = "", wishes: Wishes = Wishes()) -> str:
     today = today or date.today().isoformat()
     examples = ", ".join(SOURCE_EXAMPLES)
     context = ""
@@ -174,7 +180,7 @@ def build_prompt(query: str, *, today: str | None = None, language: str = "vi",
         + f"Tin nhắn người dùng: {query}\n\n"
         "Trả về DUY NHẤT một JSON object:\n"
         '{"question": "...", "intent": "digest|verify|answer", "queries": ["..."], '
-        '"keywords": ["..."], "domains": ["..."], "recency_days": 0, "language": "vi"}\n\n'
+        '"keywords": ["..."], "domains": ["..."], "pages": ["..."], "recency_days": 0, "language": "vi"}\n\n'
         "Quy tắc:\n"
         "- question: câu hỏi đầy đủ, tự hiểu được không cần hội thoại (thay \"nó/cái đó/ở trên\" bằng tên cụ thể). "
         "Giữ nguyên phạm vi (khoảng thời gian, nơi, đối tượng) và yêu cầu trình bày (ngắn gọn, liệt kê). "
@@ -194,7 +200,13 @@ def build_prompt(query: str, *, today: str | None = None, language: str = "vi",
         f"github.com, cơ quan nhà nước, báo uy tín như {examples}). Không chắc thì để rỗng.\n"
         "- recency_days: số ngày gần đây cần giới hạn (1-365); 0 nếu không cần giới hạn thời gian "
         "(kiến thức, hướng dẫn, so sánh, ý tưởng, danh sách \"ngách/công cụ/cách nào tốt\"; kể cả khi có chữ hiện nay). Tin tức: 1-7. Giá/phiên bản/tình hình hiện tại: 7-30.\n"
-        "- language: ngôn ngữ của người dùng (vd vi, en).\n"
+        f"- pages: tối đa {_page_count(wishes)} URL đầy đủ của trang bạn biết chắc là có và chứa thẳng câu trả lời (trang tài liệu, trang giá, bài hướng dẫn, trang tổ chức y tế, repo GitHub), "
+        + (f"người dùng cần {wishes.sites} website khác nhau nên BẮT BUỘC đủ {_page_count(wishes)} trang của {_page_count(wishes)} tên miền khác nhau, mỗi trang nói thẳng về chủ đề "
+           "(tổ chức lớn, trường học, cơ quan, bách khoa, trang chuyên ngành; bài ổn định lâu năm, tiếng Việt hoặc tiếng Anh). Địa chỉ sai sẽ tự bị loại.\n" if wishes.sites else
+           "ưu tiên nguồn gốc. So sánh hay hỏi về nhiều đối tượng: mỗi đối tượng một trang. Tin tức, tin đồn hoặc không chắc địa chỉ thì để rỗng.\n")
+        + ("- NGƯỜI DÙNG CẦN NGUỒN CHÍNH THỨC: domains là tên miền của CHÍNH hãng, cơ quan, dự án được hỏi, đủ cho TỪNG đối tượng (vd giá API: ai.google.dev, developers.openai.com), "
+           "không phải báo hay blog; pages chỉ gồm trang thuộc các tên miền đó, ít nhất một trang cho mỗi đối tượng.\n" if wishes.official else "")
+        + "- language: ngôn ngữ của người dùng (vd vi, en).\n"
         "- Không bịa sự kiện. Chỉ trả JSON, không giải thích."
     )
 
@@ -285,6 +297,7 @@ def plan_from_payload(query: str, data: dict, *, language: str = "vi") -> Resear
         origin="llm",
         question=question,
         keywords=_clean_list(data.get("keywords"), MAX_KEYWORDS, min_len=2, max_len=60),
+        pages=[p for p in _clean_list(data.get("pages"), MOST_SITES + 3, min_len=12, max_len=300) if re.match(r"https?://[\w.-]+\.[a-z]{2,}(?:/\S*)?$", p)],
     )
 
 
@@ -304,7 +317,7 @@ class ResearchPlanner:
         self.language = language or os.getenv("HUB_RESEARCH_LANGUAGE", "vi")
         self.mode = mode
 
-    def plan(self, query: str, *, force_llm: bool = False, history: str = "") -> ResearchPlan:
+    def plan(self, query: str, *, force_llm: bool = False, history: str = "", wishes: Wishes = Wishes()) -> ResearchPlan:
         query = " ".join((query or "").split())
         if not query:
             return fallback_plan("tin tức hôm nay", language=self.language)
@@ -318,7 +331,7 @@ class ResearchPlanner:
             return fallback_plan(query, language=self.language, origin="python")
         try:
             llm = self.llm_factory("research")
-            response = llm.invoke(build_prompt(query, language=self.language, history=history))
+            response = llm.invoke(build_prompt(query, language=self.language, history=history, wishes=wishes))
             payload = _json_payload(_text(getattr(response, "content", response)))
             return plan_from_payload(query, payload, language=self.language)
         except Exception as exc:                      # quota, timeout, bad JSON, missing model

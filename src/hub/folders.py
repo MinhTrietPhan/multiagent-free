@@ -131,6 +131,23 @@ def _place(name: str, ctx) -> Path | None:
     return found[0] if found else None
 
 
+def mentioned(text: str) -> Path | None:
+    """The folder of the user a longer sentence names: "tìm file python trong thư mục DuAn ngoài desktop"."""
+    from .filework import _folders
+    folded = " ".join(fold(text).casefold().split())
+    top = next((p for key, name in _KNOWN.items() if re.search(rf"\b{re.escape(key)}\b", folded) for p in find_files.roots().get(name, [])), None)
+    for found in re.finditer(rf"\b{_FOLDER} (?:ten |la |co ten )*[\"'«“]?(?=\S)", folded):
+        words = folded[found.end():].split()[:6]
+        for count in range(len(words), 0, -1):
+            name = " ".join(words[:count]).strip(" \"'«»“”.,;:")
+            if not name or name in _KNOWN:
+                continue
+            same = [p for p in _folders(name.split()) if fold(p.name).casefold() == name]
+            if same:
+                return next((p for p in same if top and p.is_relative_to(top)), same[0])
+    return None
+
+
 def _cut_place(phrase: str, ctx) -> tuple[str, Path | None]:
     """"ảnh ở đà lạt trên desktop" → ("ảnh ở đà lạt", the desktop)"""
     folded = fold(phrase).casefold()

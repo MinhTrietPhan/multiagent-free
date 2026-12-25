@@ -80,6 +80,8 @@ ENV_FIELDS: list[tuple[str, str, str, str, str]] = [
     ("TAVILY_API_KEY", "Khoá Tavily (API key)", "secret", "research", "Tuỳ chọn, gói free ở app.tavily.com"),
     ("HUB_RESEARCH_WIKI", "Tra Wikipedia cho câu hỏi", "bool", "research", ""),
     ("HUB_RESEARCH_HN", "Tra Hacker News cho câu hỏi kỹ thuật (tiếng Anh)", "bool", "research", ""),
+    ("HUB_RESEARCH_GITHUB", "Tìm và đọc repo trên GitHub", "bool", "research", ""),
+    ("HUB_RESEARCH_PACKAGES", "Lấy địa chỉ tài liệu thư viện từ PyPI, npm", "bool", "research", ""),
     ("HUB_RESEARCH_DEBUG", "Hiện chi tiết truy vấn/đọc trong báo cáo", "bool", "research", ""),
     ("HUB_IMAGES", "Cho phép gửi ảnh", "bool", "media", ""),
     ("HUB_IMAGE_MAX_MB", "Dung lượng ảnh tối đa (MB)", "int", "media", ""),

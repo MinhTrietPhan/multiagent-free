@@ -158,6 +158,7 @@ COMMANDS: list[Quick] = [
 ]
 
 NATURAL: list[str] = [
+    "limits:natural",
     "tv_words:natural",
     "when_done:natural",
     "routine:natural",

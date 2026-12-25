@@ -230,3 +230,35 @@ def test_plan_page_has_its_own_buttons():
     from hub.interfaces.telegram.buttons import buttons_for
     page = "📋 KẾ HOẠCH · proj\nYêu cầu: x"
     assert classify(page) == PLAN and buttons_for(page) == [[("▶ Làm theo kế hoạch", "y"), ("❌ Huỷ", "n")]]
+
+
+THREE_FILES = {"summary": "mã giảm giá", "steps": [
+    {"title": "Tạo file coupon.py", "detail": "hàm giam", "files": ["coupon.py"]},
+    {"title": "Viết test cho coupon", "detail": "", "files": ["tests/test_coupon.py"]},
+]}
+COUPON = {"analysis": "tạo coupon.py", "plan": ["tạo"], "risks": [], "edits": [
+    {"path": "coupon.py", "action": "create", "content": "def giam(ma, tong):\n    return tong * 0.9 if ma == 'SALE10' else tong\n"}]}
+COUPON_TEST = {"analysis": "viết test", "plan": ["test"], "risks": [], "edits": [
+    {"path": "tests/test_coupon.py", "action": "create", "content": "from coupon import giam\n\n\ndef test_giam():\n    assert giam('SALE10', 100) == 90\n"}]}
+
+
+def test_the_later_steps_are_not_what_is_left_of_this_one(project, tmp_path):
+    first = {**COUPON, "remaining": ["Viết unit test cho coupon", "sửa tests/test_coupon.py"]}
+    llm = FakeLLM([THREE_FILES], [first, COUPON_TEST])
+    reply, _ = run(make_app(llm, tmp_path), "plan thêm mã giảm giá", ["y"] * 4)
+    assert "2/2 bước xong" in reply and not llm.steps
+
+
+def test_an_extra_round_that_writes_nothing_does_not_undo_a_finished_step(project, tmp_path):
+    first = {**COUPON, "remaining": ["làm gọn thêm"]}
+    nothing = {"analysis": "Tôi sẽ làm phần còn lại sau.", "plan": [], "risks": [], "edits": []}
+    llm = FakeLLM([THREE_FILES], [first, nothing, COUPON_TEST])
+    reply, _ = run(make_app(llm, tmp_path), "plan thêm mã giảm giá", ["y"] * 4)
+    assert "2/2 bước xong" in reply
+
+
+def test_what_is_left_inside_the_step_is_still_done():
+    from hub.agents.code.graph import left_in_step
+    state = {"plan": THREE_FILES, "plan_index": 0, "step_files": ["coupon.py"]}
+    assert left_in_step(state, ["thêm mã SALE20 vào coupon.py", "Viết test cho coupon"]) == ["thêm mã SALE20 vào coupon.py"]
+    assert left_in_step({**state, "step_files": []}, ["Viết test cho coupon"]) == ["Viết test cho coupon"]

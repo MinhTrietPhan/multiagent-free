@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .controller.planner import ResearchPlan
+from .wishes import Wishes
 
 
 @dataclass
@@ -21,6 +22,7 @@ class Article:
     final_score: float = 0.0
     fetch_error: str | None = None
     links: list[dict[str, str]] = field(default_factory=list)   # outgoing links {url, text} found on the page
+    asked_from: str = ""                  # the site the link pointed at, before any redirect
     via: str = ""                         # set when the page was reached by following a link from another page
 
 
@@ -39,6 +41,7 @@ class ResearchState:
     question: str = ""                    # standalone question (follow-ups rewritten with the conversation)
     history: str = ""                     # recent conversation, for the planner only
     asked: str = ""                       # the user's own words: how long, which form ("liệt kê ngắn gọn")
+    wishes: Wishes = field(default_factory=Wishes)        # "nguồn chính thức", "từ 10 website"
     about: str = ""                       # what this hub can do, when the question is about using it
     terms: list[str] = field(default_factory=list)          # ranking: question + planner keywords
     core_terms: list[str] = field(default_factory=list)     # the user's own topic words (relevance gate)
