@@ -199,7 +199,7 @@ def read_youtube(url: str, *, page_fetcher=fetch_html, get=_get) -> tuple[str, s
         try:
             meta = _json("https://www.youtube.com/oembed", params={"url": watch, "format": "json"})
         except FetchError as exc:
-            if exc.category in {"not_found", "access_denied"}:
+            if exc.category in {"not_found", "access_denied"} or exc.status_code == 400:      # 400: no such id
                 raise FetchError("YouTube: video không tồn tại, riêng tư hoặc bị giới hạn", category="not_found",
                                  status_code=exc.status_code) from exc
             raise

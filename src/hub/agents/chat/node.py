@@ -49,6 +49,7 @@ CAPABILITIES = """\
 - Git có bước duyệt: `/git` (trạng thái), `/git diff`, `/git branch <tên>`, `/git commit` (Gemini viết message), `/git commit push`, `/git pr` (mở pull request qua GitHub CLI).
 - Review thay đổi chưa commit: `/review`. Hỏi tài liệu PDF/DOCX/TXT: `/doc <file> | <câu hỏi>` hoặc đính kèm file.
 - Ảnh (ảnh chụp lỗi, sơ đồ): VS Code dán Ctrl+V, CLI `/paste`, Telegram gửi ảnh.
+- Xem video rồi tóm tắt, trả lời kèm mốc thời gian (hình và tiếng, 1 request): dán link YouTube, gửi video cho bot Telegram (tới 20 MB), nói tên hoặc đường dẫn file trên máy (`/video`).
 - Tạo PROJECT_CONTEXT.md cho dự án: `/context`.
 - Phát YouTube trong Chrome của người dùng (một tab, video sau dùng lại tab đó), tự lên trước và toàn màn hình: nói "mở youtube …", "tìm video …" (hiện 5 video để chọn),
   "toàn màn hình", "video tiếp theo", "đưa youtube lên màn hình", "đóng youtube" (không tốn request).

@@ -276,7 +276,7 @@ def cache_key(*parts: str) -> str:
     return hashlib.sha256("\x1f".join(parts).encode("utf-8", "replace")).hexdigest()
 
 
-DEFAULT_LLM_TTL = {"research": 6 * 3600, "supervisor": 3600}
+DEFAULT_LLM_TTL = {"research": 6 * 3600, "supervisor": 3600, "video": 6 * 3600}
 
 
 def llm_cache_ttl(agent: str | None) -> int:

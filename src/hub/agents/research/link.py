@@ -12,11 +12,12 @@ import os
 import re
 from urllib.parse import urlparse
 
-from ... import draft
+from ... import draft, video
+from ...faults import swallowed
 from ...model_router import get_llm
 from ...progress import report
 from .collectors.fetch import PASTE_TIP, describe_failure, fetch_page, validate_public_url
-from .collectors.sites import is_known_site
+from .collectors.sites import is_known_site, youtube_id
 from .controller.pipeline import CachedFetcher
 from .controller.planner import llm_enabled
 from .processors.synthesize import _text, first_sentences, key_sentences
@@ -72,10 +73,19 @@ def summarize_link(text: str, *, fetcher=None, llm_factory=None, enabled: bool |
                 "(localhost) thì dùng /browse.")
     fetch = fetcher or CachedFetcher(fetch_page, _cache_ttl())
     report(f"Tải trang {_domain(url)}…")
+    watched = youtube_id(url) if llm_enabled(enabled) and video.enabled() else None
     try:
         result = fetch(url)
     except Exception as exc:
-        return describe_failure(exc, url)
+        if not watched:
+            return describe_failure(exc, url)
+        if getattr(exc, "category", "") == "not_found":
+            return "Không mở được video này: link sai, hoặc video đã bị xoá, để riêng tư."
+        try:                                             # the page is not everything: Gemini reads the video itself
+            return f"## 🎬 YouTube\n\n{video.watch_youtube(url, question, llm_factory=llm_factory)}\n\n{url}"
+        except Exception:
+            swallowed()
+            return describe_failure(exc, url)
     body, final_url, published = (tuple(result) + (None,))[:3] if isinstance(result, tuple) else (result, url, None)
     body, final_url = body or "", final_url or url
     domain = _domain(final_url) or _domain(url)
@@ -87,7 +97,14 @@ def summarize_link(text: str, *, fetcher=None, llm_factory=None, enabled: bool |
     header = [f"## 🔗 {domain}", ""]
     meta = (published or "")[:10]
     answer = ""
-    if llm_enabled(enabled):
+    if watched:
+        try:
+            answer = video.watch_youtube(url, question, body, llm_factory)
+            header[0] = f"## 🎬 {(re.match(r'Video YouTube: (.+)', body) or [domain, domain])[1]}"
+        except Exception as exc:                         # private, live, blocked, no quota: what the page says is left
+            why = str(exc) if isinstance(exc, video.VideoError) else "Gemini không mở được video này"
+            meta += (" · " if meta else "") + f"Chưa xem được video ({why.rstrip('.')}), chỉ dựa trên tiêu đề và mô tả"
+    if not answer and llm_enabled(enabled):
         report("Tóm tắt trang…")
         try:
             with draft.showing():

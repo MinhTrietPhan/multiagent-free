@@ -41,7 +41,7 @@ from ...documents import DocumentError, answer_document, check_name, extract_tex
 from ...images import (PRIVACY_NOTE, ImageError, answer_images, describe_images, images_enabled, is_image_path,
                        load_image, max_image_bytes, with_image_text)
 from ...privacy import is_secret_name
-from ... import menu, speak, voice
+from ... import menu, speak, video, voice
 from ...attachments import attachments_in, safe_upload_name
 from ...faults import swallowed
 from ...review import run_review
@@ -575,6 +575,24 @@ class TelegramHub:
         reply = self.run_message(user_id, chat_id, f"/{forced} {request}", on_progress=on_progress, new_turn=False)
         return reply if isinstance(reply, (guard.Ask, side.Later)) else f"{reply}\n\n{PRIVACY_NOTE}"
 
+    def run_video(self, user_id: int, chat_id: int, path: Path, caption: str = "", on_progress=None, name: str = "") -> str:
+        """A video sent to the bot: its caption is work to do with the file ("cắt video này …") or a question about it."""
+        caption = " ".join((caption or "").split())
+        if (done := self.work_on_upload(user_id, chat_id, path, caption, on_progress)) is not None:
+            return done
+        if caption.startswith("/"):
+            return "Chú thích của video chỉ nhận câu hỏi thường (ví dụ: tóm tắt giúp tôi) hoặc việc với file (cắt video này từ 0:10 đến 0:30)."
+        label = name or path.name
+
+        def work() -> str:
+            try:
+                return video.watch_file(path, caption, label)
+            except video.VideoError as exc:
+                return f"🎬 {exc}"
+        reply = self.run_exclusive(user_id, chat_id, work, on_progress, history=(f"[video {label}] {caption or 'video này có gì?'}", "video"))
+        video.remember(self.quick_context(user_id, chat_id), str(path))
+        return reply
+
     def run_voice(self, user_id: int, chat_id: int, path: Path, mime: str = "", on_progress=None,
                   transcriber=None) -> str:
         """Voice message: speech -> text (local Whisper or one Gemini request), then a normal message.
@@ -645,7 +663,12 @@ def clear_uploads(store: MemoryStore, chat_id: int, keep: int = 0) -> int:
 
 
 def document_answer(path: Path, question: str, name: str | None = None) -> str:
-    """Extract + answer one uploaded document or image (runs in a worker thread)."""
+    """Extract + answer one uploaded document, image or video (runs in a worker thread)."""
+    if video.is_video_path(path):
+        try:
+            return video.watch_file(path, question, name or "")
+        except video.VideoError as exc:
+            return f"🎬 {exc}"
     if is_image_path(path):
         try:
             return answer_images([load_image(path)], question)
@@ -773,7 +796,7 @@ def is_stop_word(text: str, chat_id: int = 0, user_id: int = 0) -> bool:
     if not turns or " ".join((text or "").casefold().split()).strip(" .!") not in _STOP_WORDS:
         return False
     played = activity.latest(quick.Context("telegram", chat_id, user_id), 7200)
-    return not (played and played["at"] > turns[0].started and played["done"].startswith(("▶️", "⏸")))
+    return not (played and played["at"] >= turns[0].started and played["done"].startswith(("▶️", "⏸")))
 
 
 def is_hint_update(update) -> bool:
@@ -1501,6 +1524,9 @@ class BotHandlers:
         if is_image_path(name):              # image sent "as file" (uncompressed): same flow as a photo
             await self.image_message(update, document, name, getattr(document, "file_size", None))
             return
+        if video.is_video_path(name) or str(getattr(document, "mime_type", "") or "").startswith("video/"):      # sent "as file"
+            await self.receive_video(update, document, name)
+            return
         data_file = Path(name).suffix.lower() in DATA_UPLOADS     # spreadsheets go to the Data Agent
         try:
             if data_file and is_secret_name(Path(name).name):
@@ -1564,6 +1590,42 @@ class BotHandlers:
         clear_uploads(self.store, chat.id, keep=5)
         caption = (message.caption or "").strip()
         await self.answer_with_status(update, lambda progress: self.hub.run_image(
+            user.id, chat.id, target, caption, on_progress=progress, name=name))
+
+    async def video_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """A video, a round video message or a GIF (Telegram makes it a silent mp4)."""
+        if not await self.authorized(update) or update.effective_message is None:
+            return
+        message = update.effective_message
+        if clip := message.video or message.video_note or message.animation:
+            await self.receive_video(update, clip, getattr(clip, "file_name", None) or f"video-{clip.file_unique_id}.mp4")
+
+    async def receive_video(self, update: Update, telegram_object, name: str) -> None:
+        message, chat, user = update.effective_message, update.effective_chat, update.effective_user
+        if not video.enabled():
+            await _send_text(message, "Xem video đang tắt (HUB_VIDEO=false).")
+            return
+        if is_secret_name(name):
+            await _send_text(message, f"Từ chối {name}: tên file giống file bí mật.")
+            return
+        size = getattr(telegram_object, "file_size", None)
+        if size and size > video.TELEGRAM_BYTES:
+            await _send_text(message, f"🎬 Video nặng {size / 1048576:.0f} MB, Telegram chỉ cho bot tải file tới 20 MB. Bạn gửi link YouTube, "
+                             "hoặc nếu video có trên máy tính thì nhắn đường dẫn của nó, ví dụ: tóm tắt video \"D:\\Quay\\buổi 3.mp4\"")
+            return
+        folder = uploads_dir(self.store, chat.id)
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / safe_upload_name(name if video.is_video_path(name) else f"{name}.mp4")
+        try:
+            telegram_file = await telegram_object.get_file()
+            await telegram_file.download_to_drive(custom_path=target)
+        except Exception as exc:
+            LOGGER.exception("Telegram video download failed")
+            await _send_text(message, f"Không tải được video từ Telegram: {type(exc).__name__}: {exc}")
+            return
+        clear_uploads(self.store, chat.id, keep=5)
+        caption = (message.caption or "").strip()
+        await self.answer_with_status(update, lambda progress: self.hub.run_video(
             user.id, chat.id, target, caption, on_progress=progress, name=name))
 
     async def voice_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1632,6 +1694,7 @@ class BotHandlers:
         application.add_handler(CallbackQueryHandler(self.button_pressed))
         application.add_handler(MessageHandler(filters.PHOTO, self.photo_message))
         application.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, self.voice_message))
+        application.add_handler(MessageHandler(filters.VIDEO | filters.VIDEO_NOTE | filters.ANIMATION, self.video_message))
         application.add_handler(MessageHandler(filters.Document.ALL, self.document_message))
         application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.text_message))
 

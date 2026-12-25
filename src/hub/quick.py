@@ -125,6 +125,7 @@ COMMANDS: list[Quick] = [
     Quick("fact", "<câu hỏi>", "Tỷ giá, giá coin, âm lịch, đếm ngày, số request đã dùng", "facts:fact_command"),
     Quick("folder", "<việc>", "Thư mục và file: xem có gì, tạo, đổi tên, chuyển, đọc, bỏ vào thùng rác", "folders:folder_command", private=True),
     Quick("file", "<việc>", "Gộp, tách PDF · đổi, giảm dung lượng ảnh · nén, giải nén · cắt video, tách nhạc · tìm file nặng", "filework:file_command", private=True),
+    Quick("video", "<link YouTube | file> <câu hỏi>", "Xem video rồi tóm tắt, trả lời: link YouTube, file trên máy, video vừa gửi", "video:video_command", llm=True, private=True),
     Quick("youtube", "<từ khoá> | tìm <từ khoá>", "Phát video YouTube trên máy tính; «tìm»: hiện 5 video để chọn",
           "opener:youtube_quick"),
     Quick("save", "[desktop | documents | downloads] [tên file] | mở", "Lưu đoạn code vừa viết thành file trên máy",
@@ -210,15 +211,16 @@ def is_serious(command: str) -> bool:
 # Sentences for a command that calls a model: they become "/name …" so the interface runs it like a typed command
 # (turn lock, progress, cost line).
 REWRITES: list[str] = ["desktop:as_command", "automate:as_command", "library:as_command", "plugin_command:as_command"]
+CHAT_REWRITES: list[str] = ["video:as_command"]                                       # these also need to know the chat (text, ctx)
 
 
 def as_command(text: str, ctx: Context) -> str | None:
     """"màn hình đang báo lỗi gì" → "/look …", or None."""
     if not (text or "").strip() or text.lstrip().startswith("/"):
         return None
-    for path in REWRITES:
+    for path in REWRITES + CHAT_REWRITES:
         try:
-            command = _load(path)(text)
+            command = _load(path)(text, ctx) if path in CHAT_REWRITES else _load(path)(text)
         except Exception:
             LOGGER.exception("Quick rewrite %s failed", path)
             continue

@@ -612,6 +612,7 @@ Bot có `/start`, `/help`, `/agents`, `/reset`, `/usage`, `/privacy`, `/recall <
 - **Gửi link:** tin nhắn có `https://…` được tóm tắt theo trang đó, hoặc trả lời câu hỏi kèm theo link (1 request). Link YouTube, GitHub, X, Reddit, Stack Overflow, bài báo PubMed/PMC được đọc qua dữ liệu công khai của trang (xem [Research Agent](#research-agent)).
 - **Gửi ảnh:** gửi ảnh thường (photo) hoặc gửi ảnh dạng file (giữ nguyên chất lượng). Caption là câu hỏi; không có caption thì bot mô tả ảnh (1 request). Caption `/code …`, `/qa …`, `/research …`: Gemini chép nội dung ảnh thành chữ rồi agent đó xử lý (+1 request), ví dụ chụp traceback rồi caption `/code sửa lỗi này`. Hỏi tiếp bằng `/doc <câu hỏi>`. Chữ trong ảnh không được che; tắt bằng `HUB_IMAGES=false`.
 - **Gửi file:** PDF, DOCX hoặc file văn bản/code (cần extra `docs` cho PDF/DOCX). Caption là câu hỏi; không có caption thì bot tóm tắt. Hỏi tiếp bằng `/doc <câu hỏi>`, xoá file đã tải bằng `/doc clear`. File `.xlsx`/`.csv` đi vào [Data Agent](#data-agent).
+- **Gửi video:** video thường, video tròn, GIF hoặc video gửi dạng file, tới 20 MB (Telegram không cho bot tải lớn hơn). Chú thích là câu hỏi; không có chú thích thì bot tóm tắt (1 request). Hỏi tiếp: "video đó có nói về giá không". Xem [Xem video](#xem-video).
 - **Tin nhắn thoại:** nói thay vì gõ. Bot chuyển giọng nói thành chữ, hiện lại `🎤 «…»` để bạn thấy nó nghe đúng không, rồi xử lý như tin nhắn gõ (kể cả trả lời "có" cho câu hỏi đang chờ). File âm thanh bị xoá ngay sau khi chuyển.
   - `HUB_VOICE=auto` (mặc định): dùng Whisper trên máy nếu đã `pip install -e ".[voice]"` (0 request, âm thanh không rời máy), nếu chưa thì Gemini (1 request; âm thanh không che được thông tin nhạy cảm). `local`, `gemini`, `off` để chọn hẳn.
   - `HUB_WHISPER_MODEL` (mặc định `small`; `medium` nghe tiếng Việt tốt hơn nhưng chậm hơn), `HUB_VOICE_MAX_SECONDS` (mặc định 180).
@@ -1127,7 +1128,7 @@ src/hub/
 ├── privacy.py, usage.py                                     # che dữ liệu, ledger, egress log, giới hạn
 ├── code_search.py                                           # tìm code theo nghĩa (BM25 + embedding tuỳ chọn)
 ├── review.py, pr_review.py, review_store.py                 # /review, /review pr, góp ý cho /code sửa theo review
-├── voice.py, images.py, documents.py                        # tin nhắn thoại, ảnh, PDF/DOCX
+├── voice.py, images.py, video.py, documents.py              # tin nhắn thoại, ảnh, video, PDF/DOCX
 ├── agents/  chat, qa, search, context, research, code, git, run, data, browse
 └── interfaces/  telegram, vscode, web                            # (CLI: cli.py, MCP: mcp_server.py)
 ```
@@ -1161,7 +1162,7 @@ Research chạy như một người tra cứu: **lập kế hoạch → tìm →
 
     | Trang | Đọc được gì |
     |---|---|
-    | YouTube (`watch`, `youtu.be`, `shorts`) | Tiêu đề, kênh, độ dài, ngày đăng, lượt xem, **mô tả đầy đủ**; phụ đề nếu YouTube cho tải (ưu tiên phụ đề do người viết, tiếng Việt rồi tiếng Anh) |
+    | YouTube (`watch`, `youtu.be`, `shorts`) | Gemini [xem thẳng video](#xem-video). Không xem được (riêng tư, hết hạn mức) thì đọc tiêu đề, kênh, độ dài, ngày đăng, lượt xem, mô tả đầy đủ và nói rõ điều đó |
     | GitHub | Repo (mô tả, sao, ngôn ngữ, README), issue/PR kèm bình luận, file (`blob/…`) |
     | X / Twitter | Nội dung bài đăng, tác giả, ngày (qua oEmbed; trả lời cần đăng nhập) |
     | Reddit | Bài và bình luận nổi bật (qua `.json`); Reddit chặn nhiều mạng khi chưa đăng nhập, khi đó hub báo rõ |
@@ -1328,6 +1329,7 @@ Các lệnh dưới đây chạy bằng code nên đa số **không tốn reques
 | `/status` · "máy còn bao nhiêu pin" · "zalo có đang chạy không" | CPU, RAM, pin, ổ đĩa, cửa sổ đang mở, một ứng dụng có đang chạy không | 0 |
 | `/screen` | Chụp màn hình gửi về | 0 |
 | `/look` · "màn hình đang báo lỗi gì" | Nhìn màn hình rồi trả lời. Ảnh màn hình được gửi lên Gemini; tắt bằng `HUB_IMAGES=false` | 1 |
+| `/video` · "tóm tắt video <link YouTube>" · "video buổi học trong downloads nói gì" | Xem video (hình và tiếng) rồi trả lời kèm mốc thời gian ([Xem video](#xem-video)) | 1 |
 | `/find` · "gửi tôi file hợp đồng trong Downloads" | Tìm file theo tên rồi gửi (tối đa 49 MB; không bao giờ gửi `.env`, khoá, kho mật khẩu) | 0 |
 | `/folder` · "tạo thư mục ảnh tết ngoài desktop" · "đổi tên nó thành …" · "xoá file đó" | Xem, tạo, đổi tên, chuyển, chép, bỏ vào thùng rác (hỏi trước), đọc file chữ; "nó" là file vừa nói tới | 0 |
 | `/fact` · "250 đô là nhiêu" · "hôm nay âm lịch ngày mấy" · "còn mấy ngày nữa tới tết" | Tỷ giá Vietcombank, giá coin, âm lịch, đếm ngày, số request đã dùng hôm nay | 0 |
@@ -1364,6 +1366,23 @@ Nhắc việc, hẹn giờ, `/alerts` và sao lưu hằng tuần chỉ báo về
 - **`/say`, `/voice`:** `pip install -e ".[speech]"`. Chữ cần đọc được gửi tới dịch vụ giọng nói của Microsoft (đã che khoá, email, số điện thoại). `/voice` mặc định tắt; `HUB_TTS=off` để tắt hẳn.
 
 **`/auto` và `/skill`.** Kế hoạch là một danh sách bước, không phải chương trình: chỉ chạy được các bước có sẵn (đọc trang, tìm web, model xử lý chữ, thời tiết, lưu file, nhắc việc, mở trang, đọc thành tiếng). Không có bước nào gửi tin, lấy file hay tắt máy. Nội dung trang web chỉ được chảy vào chữ, không bao giờ thành link hay lệnh, nên một trang web không đổi được kế hoạch. Chạy xong bấm **Lưu thành skill**; lần sau `/skill <tên>`, hoặc tự chạy: `/schedule mỗi sáng 8h /skill <tên>`. Skill lưu ở `<data dir>/skills/<tên>/SKILL.md`.
+
+### Xem video
+
+Gemini xem cả hình lẫn tiếng rồi tóm tắt hoặc trả lời, kèm mốc thời gian như `[2:05]` ([video.py](src/hub/video.py)). Mỗi lần hỏi tốn 1 request.
+
+| Nguồn | Ví dụ |
+|---|---|
+| Link YouTube công khai | dán link; "video này nói gì về giá https://youtu.be/…" |
+| Video gửi cho bot Telegram (tới 20 MB) | gửi video, chú thích là câu hỏi |
+| File trên máy | `tóm tắt video "D:\Quay\buổi 3.mp4"`; "video buổi học trong downloads nói gì" |
+| Kéo vào cửa sổ chat (tới 200 MB) | kéo file vào, gõ câu hỏi |
+
+- Hỏi tiếp trong cùng cuộc trò chuyện: "video đó có nói về giao hàng không", "phút mấy nói về giá".
+- Mỗi lần xem tối đa 60 phút (`HUB_VIDEO_MAX_MINUTES`); video dài hơn thì xem từng đoạn: "tóm tắt video đó từ phút 60 đến 120".
+- Gemini xem tối đa 1 hình mỗi giây, video dài thì thưa hơn, nên có thể sót cảnh quá nhanh.
+- File nặng hơn 20 MB hoặc loại Gemini không đọc (mkv, avi…) được thu nhỏ trên máy trước khi gửi (cần `ffmpeg`); file gốc giữ nguyên.
+- Video được gửi lên Google, hình và tiếng không che được. Tắt hẳn: `HUB_VIDEO=false`. File trên máy hỏi từ Telegram thì cần mã PIN (nếu đã đặt).
 
 ### Plugin và skill tự dùng
 

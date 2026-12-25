@@ -112,7 +112,7 @@ def last(ctx) -> tuple[Path, str] | None:
     if (new := sent(ctx, set())[:1]) and new[0].stat().st_mtime > at:
         path, at, item = new[0], new[0].stat().st_mtime, {"how": "sent"}
     acts = activity.recent(ctx)
-    if path is None or not path.exists() or time.time() - at > FRESH or acts and acts[-1]["at"] > at:
+    if path is None or not path.exists() or time.time() - at > FRESH or acts and acts[-1]["at"] >= at:
         return None
     return path, item.get("how", "")
 

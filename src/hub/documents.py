@@ -190,8 +190,16 @@ def answer_document(name: str, text: str, question: str = "", llm_factory=get_ll
 
 
 def ask_file(path: str | Path, question: str = "", llm_factory=get_llm) -> str:
-    """CLI helper: one local file + one question → answer (errors are returned as text). Images go to vision."""
+    """CLI helper: one local file + one question → answer (errors are returned as text). Images go to vision, videos to hub.video."""
     from .images import ImageError, answer_images, is_image_path, load_image
+    from .video import VideoError, is_video_path, watch_file
+    if is_video_path(path):
+        try:
+            return watch_file(path, question, llm_factory=llm_factory)
+        except VideoError as exc:
+            return f"🎬 {exc}"
+        except Exception as exc:
+            return f"Xem video thất bại: {type(exc).__name__}: {exc}"
     if is_image_path(path):
         try:
             return answer_images([load_image(path)], question, llm_factory)

@@ -306,8 +306,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _upload(self, size: int, name: str) -> None:
         from ...documents import max_upload_bytes
-        if size > max_upload_bytes():
-            return self._refuse(f"{name} quá lớn (tối đa {max_upload_bytes() // 1024 // 1024} MB).", 413, size)
+        from ...video import MOST_UPLOAD, is_video_path
+        most = MOST_UPLOAD if is_video_path(name) else max_upload_bytes()
+        if size > most:
+            return self._refuse(f"{name} quá lớn (tối đa {most // 1024 // 1024} MB).", 413, size)
         return self._json(self.server.hub.session.save_upload(name, self.rfile.read(size)))
 
     def _file(self, path: str) -> None:

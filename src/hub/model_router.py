@@ -343,11 +343,12 @@ TRACKER = UsageTracker()
 def _image_marker(block: dict) -> str:
     """'[ảnh image/png sha256:…]': images are counted and logged by hash, never by their bytes.
     The hash also keeps cache keys distinct for different images with the same question."""
-    image = block.get("image_url") if block.get("type") == "image_url" else block.get("url") or block.get("data")
+    image = block.get("image_url") if block.get("type") == "image_url" else block.get("url") or block.get("data") or block.get("file_uri")
     url = image.get("url", "") if isinstance(image, dict) else str(image or "")
     mime = url[5:url.find(";")] if url.startswith("data:") and ";" in url else block.get("mime_type", "image")
-    digest = hashlib.sha256(url.encode("utf-8", "replace")).hexdigest()[:12]
-    kind = "âm thanh" if str(mime).startswith("audio/") else "ảnh"
+    part = str(block.get("video_metadata") or "")                  # another part of the same video is another question
+    digest = hashlib.sha256((url + part).encode("utf-8", "replace")).hexdigest()[:12]
+    kind = {"audio": "âm thanh", "video": "video"}.get(str(mime).split("/")[0], "ảnh")
     return f"[{kind} {mime} sha256:{digest}]"
 
 
@@ -697,10 +698,11 @@ def _router(agent: str | None, pool: tuple[str, ...]):
 
 def answer_timeout(agent: str | None) -> float | None:
     """Seconds a model may take before the next one is asked (HUB_MODEL_TIMEOUT, 0 = no limit). The Code Agent writes
-    long patches: HUB_MODEL_TIMEOUT_CODE, 150 s. A chat answer takes 1-10 s; an overloaded model holds the line until
+    long patches: HUB_MODEL_TIMEOUT_CODE, 150 s. A long video: HUB_MODEL_TIMEOUT_VIDEO, 240 s. A chat answer takes 1-10 s; an overloaded model holds the line until
     the end and then fails (299 s once), so waiting longer only makes the user wait."""
     code = (agent or "").startswith("code")
     raw, default = (os.getenv("HUB_MODEL_TIMEOUT_CODE", "150"), 150.0) if code else \
+        (os.getenv("HUB_MODEL_TIMEOUT_VIDEO", "240"), 240.0) if agent == "video" else \
         (os.getenv("HUB_MODEL_TIMEOUT") or ("45" if agent == "chat" else "90"), 90.0)
     try:
         value = float(raw)

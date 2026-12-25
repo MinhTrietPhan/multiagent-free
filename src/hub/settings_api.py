@@ -84,6 +84,8 @@ ENV_FIELDS: list[tuple[str, str, str, str, str]] = [
     ("HUB_IMAGES", "Cho phép gửi ảnh", "bool", "media", ""),
     ("HUB_IMAGE_MAX_MB", "Dung lượng ảnh tối đa (MB)", "int", "media", ""),
     ("HUB_DOC_MAX_MB", "Dung lượng tài liệu tối đa (MB)", "int", "media", ""),
+    ("HUB_VIDEO", "Cho phép xem video (gửi video hoặc link YouTube lên Gemini)", "bool", "media", ""),
+    ("HUB_VIDEO_MAX_MINUTES", "Xem tối đa mấy phút mỗi lần", "int", "media", "Mặc định 60. Video dài hơn thì xem từng đoạn"),
     ("HUB_TELEGRAM_BOT_TOKEN", "Khoá của bot Telegram (token)", "secret", "telegram", "Từ @BotFather"),
     ("HUB_TELEGRAM_ALLOWED_USER_ID", "Telegram user id được dùng bot", "text", "telegram", "Chỉ tài khoản này dùng được bot"),
     ("HUB_OPEN", "Cho phép mở trang web / YouTube trên máy này", "bool", "daily", "/open, /youtube"),

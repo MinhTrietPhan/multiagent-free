@@ -228,6 +228,9 @@ def test_a_bare_stop_after_music_is_about_the_music(world, monkeypatch):
     assert is_stop_word("dừng", *ME)
     activity.record(quick.Context("telegram", *ME), "mở nhạc", "▶️ Đang phát: «nhạc»")
     assert not is_stop_word("dừng", *ME) and is_stop_word("dừng", 1, 1)
+    played = activity.latest(quick.Context("telegram", *ME), 7200)["at"]
+    monkeypatch.setattr(cancel.running()[0], "started", played)          # the clock of Windows ticks every 16 ms: both in one tick
+    assert not is_stop_word("dừng", *ME)
 
 
 # --------------------------------------------------------------------------- order of messages, and the line

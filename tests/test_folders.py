@@ -127,6 +127,16 @@ def test_it_means_nothing_after_something_else(home):
     assert folders.natural("xoá nó đi", quick.Context("telegram", 1, 1)) is None
 
 
+def test_something_else_in_the_same_tick_of_the_clock(home, monkeypatch):
+    """The clock of Windows moves every 16 ms: the file and what came after it can have the same time."""
+    ctx, path = quick.Context("telegram", 1, 1), home / "Downloads" / "a.pdf"
+    put(path)
+    folders.remember(ctx, path, "sent")
+    at = next(iter(folders._read_json(folders._last_path()).values()))["at"]
+    monkeypatch.setattr(folders.activity, "recent", lambda _ctx: [{"at": at}])
+    assert folders.last(ctx) is None
+
+
 # ------------------------------------------------------------------ renaming, moving
 def test_rename_keeps_the_ending_and_overwrites_nothing(home):
     put(home / "Desktop" / "bao cao.docx", "một")
