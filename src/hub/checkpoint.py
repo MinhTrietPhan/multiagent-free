@@ -68,13 +68,18 @@ def make_checkpointer(path: str | Path | None = None):
     return saver
 
 
-def has_state(app, config: dict) -> bool:
-    """True when the checkpointer already holds this thread's messages (no need to replay history)."""
+def graph_messages(app, config: dict) -> list:
+    """The messages the checkpointer holds for this thread."""
     try:
-        return bool(app.get_state(config).values.get("messages"))
+        return list(app.get_state(config).values.get("messages") or [])
     except Exception:
         swallowed()
-        return False
+        return []
+
+
+def has_state(app, config: dict) -> bool:
+    """True when the checkpointer already holds this thread's messages (no need to replay history)."""
+    return bool(graph_messages(app, config))
 
 
 def pending_interrupt(app, config: dict) -> str | None:

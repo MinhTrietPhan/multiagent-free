@@ -50,7 +50,7 @@ CAPABILITIES = """\
 - Review thay đổi chưa commit: `/review`. Hỏi tài liệu PDF/DOCX/TXT: `/doc <file> | <câu hỏi>` hoặc đính kèm file.
 - Ảnh (ảnh chụp lỗi, sơ đồ): VS Code dán Ctrl+V, CLI `/paste`, Telegram gửi ảnh.
 - Xem video rồi tóm tắt, trả lời kèm mốc thời gian (hình và tiếng, 1 request): dán link YouTube, gửi video cho bot Telegram (tới 20 MB), nói tên hoặc đường dẫn file trên máy (`/video`).
-- Cho người làm YouTube: dán link kênh (xem kênh đang ra sao), hỏi «ngách này còn làm tốt không» (`/niche`, so các kênh cùng ngách, 2 request); `/viral @kênh` hoặc chủ đề (video nào gấp mấy lần mức thường của kênh, 0 request); gửi file giữ chân người xem của YouTube Studio để biết người xem bỏ đi ở đâu, rồi dán link video để biết lúc đó video nói gì (`/retention`).
+- Cho người làm YouTube: dán link kênh (xem kênh đang ra sao), hỏi «ngách này còn làm tốt không» (`/niche`, so các kênh cùng ngách, 2 request); gửi link kèm «đây là kênh của tôi» là nhớ luôn, lần sau hỏi «kênh tôi …»; `/viral @kênh` hoặc chủ đề (video nào gấp mấy lần mức thường của kênh, 0 request); gửi file giữ chân người xem của YouTube Studio để biết người xem bỏ đi ở đâu, rồi dán link video để biết lúc đó video nói gì (`/retention`).
 - Tạo PROJECT_CONTEXT.md cho dự án: `/context`.
 - Phát YouTube trong Chrome của người dùng (một tab, video sau dùng lại tab đó), tự lên trước và toàn màn hình: nói "mở youtube …", "tìm video …" (hiện 5 video để chọn),
   "toàn màn hình", "video tiếp theo", "đưa youtube lên màn hình", "đóng youtube" (không tốn request).

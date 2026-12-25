@@ -138,7 +138,7 @@ def test_every_data_file_is_kept_or_left_out_on_purpose():
                     "web.json",           # the address of the chat window that is open now
                     "web_last.json",
                 "youtube_lists.json",
-                    "retention_last.json", "viral_last.json"}
+                    "retention_last.json", "viral_last.json", "niche_channels.json"}
     named = set()
     for path in SRC.rglob("*.py"):
         named |= set(re.findall(r'data_dir\(\) / "([\w.-]+\.(?:jsonl?|sqlite3|csv|md))"', path.read_text(encoding="utf-8")))

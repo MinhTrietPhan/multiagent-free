@@ -66,6 +66,21 @@ def conversation(store, thread: str, running: Turn | None = None) -> list:
     return messages
 
 
+def unseen(store, thread: str, known: list, most: int = 12) -> list:
+    """The saved turns that came after the last one the graph knows: answers of commands (/niche, /viral…) are saved, but wait
+    in memory for the next turn, and are lost with it when the hub is closed."""
+    from langchain_core.messages import AIMessage, HumanMessage
+    rows = store.load_history(thread, 2 * most)
+    asked = [str(m.content) for m in known if getattr(m, "type", "") == "human"][-2 * most:]
+    after = 0
+    if known:
+        seen = [n for n, row in enumerate(rows) if row["role"] == "user" and any(row["content"].strip() and row["content"].strip() in text for text in asked)]
+        if not seen:                                                 # shortened by /compress, or much older: nothing to go by
+            return []
+        after = seen[-1] + 2
+    return [HumanMessage(r["content"]) if r["role"] == "user" else AIMessage(r["content"][:2000], name=r.get("agent")) for r in rows[after:]]
+
+
 def _time(seconds: float) -> str:
     minutes, rest = divmod(int(seconds), 60)
     return f"{minutes} phút {rest} giây" if minutes else f"{rest} giây"

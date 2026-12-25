@@ -1391,7 +1391,9 @@ Gemini xem cả hình lẫn tiếng rồi tóm tắt hoặc trả lời, kèm m�
 
 ### Cho người làm YouTube
 
-**Ngách còn làm được không** ([niche.py](src/hub/niche.py)): dán link kênh rồi hỏi "ngách kênh này còn làm tốt không", hoặc "ngách nấu ăn cho bé cạnh tranh không". Model đặt tên ngách và từ khoá; code tìm trên YouTube, mở tối đa 20 kênh, đếm mức lượt xem thường, đang lên hay xuống, bao lâu ra một video; model bỏ kênh khác loại rồi trả lời từ các số đó (2 request, 10-20 giây). Chỉ dán link kênh, không hỏi gì: xem kênh đó đang ra sao (0 request). Hub không biết thu nhập và lượng tìm kiếm.
+**Ngách còn làm được không** ([niche.py](src/hub/niche.py)): dán link kênh rồi hỏi "ngách kênh này còn làm tốt không", hoặc "ngách nấu ăn cho bé cạnh tranh không". Model đặt tên ngách và từ khoá; code tìm trên YouTube, mở tối đa 20 kênh, đếm mức lượt xem thường, đang lên hay xuống, bao lâu ra một video; model bỏ kênh khác loại rồi trả lời từ các số đó (2 request, 10-20 giây). Chỉ dán link kênh, không hỏi gì: xem kênh đó đang ra sao (0 request). Các kênh cùng ngách đã tìm được giữ 30 ngày, lần sau so lại cùng với kênh mới. Hub không biết thu nhập và lượng tìm kiếm.
+
+**Kênh của bạn**: gửi link một lần kèm "đây là kênh của tôi", hub nhớ cho mọi cuộc trò chuyện (nằm trong `/memory`, bỏ được bằng một nút; nhóm Telegram không dùng). Sau đó cứ hỏi "kênh tôi sao ít view", "ngách của tôi thế nào", "xem kênh tôi". Code tự đếm xem kênh nhỏ cùng ngách có được xem không và kênh bạn đứng thứ mấy; model góp ý đề tài, tiêu đề.
 
 **Video vượt trội** ([outliers.py](src/hub/outliers.py)): lượt xem của mỗi video được so với trung vị các video mới nhất của chính kênh đó, nên kênh nhỏ có một video nổ cũng được tìm thấy. Đọc trang công khai của YouTube, không cần key, 0 request.
 

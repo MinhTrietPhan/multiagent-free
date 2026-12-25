@@ -31,7 +31,7 @@ from ...registry import AGENTS
 from ...tools.builtin import register_builtin_tools
 from ...tools.mcp import has_mcp_servers, load_mcp_tools
 from ... import act, activity, background, cancel, guard, projects, quick, side
-from ...checkpoint import compact_thread, delete_thread, drop_pending, has_state, pending_interrupt
+from ...checkpoint import compact_thread, delete_thread, drop_pending, graph_messages, has_state, pending_interrupt
 from ...questions import _SHORT_NO, FOLDER, TOOL, cancel_answer, classify, looks_like_answer
 from ...memory.store import recall_report
 from ...progress import listening
@@ -161,6 +161,7 @@ class TelegramHub:
         self._invoke_lock = threading.Lock()
         self._main: cancel.Turn | None = None          # the turn that holds the lock
         self._main_thread = ""
+        self._caught_up: set[str] = set()
         self._talked: dict[str, list[tuple[str, str]]] = {}       # thread → answered beside a turn, not in its graph state yet
         # Memory suggestion of the last finished turn per chat, sent under the answer with Lưu / Bỏ qua.
         self._memory_offers: dict[str, dict] = {}
@@ -437,7 +438,11 @@ class TelegramHub:
                         messages = side.conversation(self.store, thread_id) + messages
                         self._talked.pop(thread_id, None)            # the saved history has them
                     else:
-                        messages = [m for q, a in self._talked.pop(thread_id, []) for m in (HumanMessage(q), AIMessage(a))] + messages
+                        said = [m for q, a in self._talked.pop(thread_id, []) for m in (HumanMessage(q), AIMessage(a))]
+                        if thread_id not in self._caught_up:         # the first turn since the bot was started
+                            said = side.unseen(self.store, thread_id, graph_messages(self.app, config)) or said
+                        messages = said + messages
+                    self._caught_up.add(thread_id)
                     payload = {"messages": messages, "forced": forced}
                     if bound:                # back in the session's project, also after a turn about another folder
                         payload["active_project_root"] = bound

@@ -492,3 +492,97 @@ def test_a_button_names_its_video_and_keeps_meaning_it(ctx, monkeypatch):
     outliers.viral_command(command.removeprefix("/viral "), ctx)
     assert "gấp 9.0 lần" in asked[0] and all("watch?v=aircAruvnKk" in a for a in asked) and "Danh sách mới" not in asked[1]
     assert quick.find(command)[0].uses_llm(quick.find(command)[1])
+
+
+# =========================================================================== "kênh tôi"
+MY = "https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv"
+ASKED = f"{MY}\nlà kênh của tôi và hiện tại chưa có video nào bùng nổ view có phải là do ngách của tôi bão hòa rồi phải không, nên thay đổi nội dung như nào để bùng nổ view"
+
+
+@pytest.fixture
+def store(place):
+    from hub.memory.store import MemoryStore
+    return MemoryStore()
+
+
+def web(store, thread="web-1"):
+    return quick.Context("web", thread=thread, store=store)
+
+
+def small_niche(url: str) -> dict:
+    """The user's channel (27 views), two small ones people watch, two nobody does."""
+    if "/results" in url:
+        return {"r": [hit(f"/@{n}", "Nếu bạn bay được thì sao nhỉ") for n in ("aaaa", "bbbb", "cccc", "dddd")]}
+    name, views = {"/channel/": ("Dark", "27"), "/@aaaa/vi": ("Anna", "5K"), "/@bbbb/vi": ("Bona", "40"), "/@cccc/vi": ("Cara", "30"), "/@dddd/vi": ("Dora", "20")}[url.removeprefix(outliers.SITE)[:9]]
+    return page(name, [views] * 10, "211 người đăng ký, 67 video")
+
+
+ADVICE = "KENH: K1, K2, K3, K4, K5\n\nChào bạn, ngách chưa bão hòa.\n\n**Điểm khác nhau thấy được:**\n- K2 đặt tiêu đề rõ hơn.\n\nNgách này không bão hòa đâu."
+
+
+def test_the_channel_is_remembered_in_every_later_chat(store):
+    """25/12/2026: "… là kênh của tôi … có phải do ngách bão hòa" got a list of videos, and "ngách hiện tại kênh tôi" was searched for as a topic."""
+    from hub import niche
+    command, arg = quick.find(quick.as_command(ASKED, web(store)))
+    judge = Judge(answer=ADVICE)
+    reply = niche.niche_command(arg, web(store), small_niche, judge)
+    assert command.name == "niche" and "Đã nhớ **Dark** là kênh của bạn" in reply and "nên thay đổi nội dung" in judge.prompts[1]
+    assert store.read_user_memory().strip() == f"- Kênh YouTube của tôi: Dark {MY}"
+    later = quick.as_command("vậy bạn đánh giá ngách hiện tại kênh tôi như thế nào", web(store, "web-2"))
+    assert later == f"/niche {MY} vậy bạn đánh giá ngách hiện tại kênh tôi như thế nào"
+    again = niche.niche_command(later.removeprefix("/niche "), web(store, "web-2"), small_niche, Judge(answer=ADVICE))
+    assert "Đã nhớ" not in again and "kênh CỦA NGƯỜI DÙNG" in judge.prompts[1]
+    assert quick.as_command("xem kênh tôi", web(store, "web-3")) == f"/viral {MY}" == quick.as_command("kênh tôi video nào nổi bật nhất", web(store))
+
+
+def test_the_owner_is_told_the_count_not_the_mood_of_the_model(store):
+    from hub import niche
+    reply = niche.niche_command(quick.find(quick.as_command(ASKED, web(store)))[1], web(store), small_niche, Judge(answer=ADVICE))
+    assert "Ngách này khó với kênh nhỏ, nhưng chưa hết cửa" in reply and "1/4 kênh nhỏ khác" in reply and "đứng thứ 4/5" in reply
+    assert "- Anna đặt tiêu đề rõ hơn." in reply and "K2" not in reply and "không bão hòa đâu" not in reply and "Chào bạn" not in reply
+
+
+def test_the_channels_found_before_are_looked_at_again(store):
+    from hub import niche
+    niche.niche_command(f"{MY} ngách này sao rồi", web(store), small_niche, Judge(answer=ADVICE))
+    assert niche.known_same("/channel/UCabcdefghijklmnopqrstuv") == ["/@aaaa", "/@bbbb", "/@cccc", "/@dddd"]
+    nothing = niche.niche_command(f"{MY} ngách này sao rồi", web(store), lambda u: {} if "/results" in u else small_niche(u), Judge(answer=ADVICE))
+    assert "Anna" in nothing and "5 kênh cùng ngách" in nothing
+
+
+def test_forgetting_and_changing_the_channel(store):
+    from hub.memory.about import memory_command
+    said, [[(_label, undo)]] = outliers.keep_mine(web(store), "Dark", "/channel/UCabcdefghijklmnopqrstuv")
+    store.append_user_memory("Tôi thích trả lời ngắn")
+    assert "Đã nhớ" in said and outliers.keep_mine(web(store), "Dark", "/channel/UCabcdefghijklmnopqrstuv") == ("", [])
+    outliers.keep_mine(web(store), "Mới", "/@moi")
+    assert outliers.my_channel(web(store)) == "/@moi" and "Dark" not in store.read_user_memory() and "trả lời ngắn" in store.read_user_memory()
+    memory_command("quên " + outliers.keep_mine(web(store), "Dark", "/@dark")[1][0][0][1].removeprefix("/memory quên "), web(store))
+    assert outliers.my_channel(web(store)) == "" and undo.startswith("/memory quên #")
+    assert outliers.my_channel(quick.Context("telegram", chat_id=-5, user_id=7, store=store)) == "" == outliers.keep_mine(quick.Context("telegram", chat_id=-5, user_id=7, store=store), "X", "/@x")[0]
+
+
+def test_an_unknown_channel_is_asked_for(store):
+    from hub import niche
+    for command, run in (("đánh giá kênh của mình", niche.niche_command), ("kênh tôi video nào nổi bật nhất", outliers.viral_command)):
+        arg = quick.find(quick.as_command(command, web(store)))[1]
+        reply = run(arg, web(store), lambda u: pytest.fail("no page is needed"))
+        assert "chưa biết kênh của bạn" in reply and not reply.ok
+
+
+@pytest.mark.parametrize("text", [f"{MY} là kênh của tôi", f"kênh của tôi {MY}", f"đây là kênh mình: {MY}", f"nhớ kênh của tôi là {MY}", f"{MY} đây là kênh youtube của mình nha"])
+def test_only_saying_whose_channel_it_is_costs_nothing(store, text):
+    command, arg = quick.find(quick.as_command(text, web(store)))
+    assert command.name == "viral" and not command.uses_llm(arg)
+    assert "Đã nhớ **Dark**" in outliers.viral_command(arg, web(store), small_niche) and outliers.my_channel(web(store))
+
+
+@pytest.mark.parametrize("text", [f"{MY} khác kênh tôi thế nào", f"so kênh của tôi với {MY}", f"{MY} kênh này còn làm tốt không", f"kênh tôi vừa gửi {MY}", f"{MY} {TOI} là kênh của tôi"])
+def test_channels_of_others_are_not_taken_for_mine(text):
+    assert not outliers.without_declaration(text)[0]
+
+
+@pytest.mark.parametrize("text", ["kênh Minh Anh Story có hay không", "kênh bán hàng của tôi có vấn đề gì", "kênh này giúp tôi học tiếng Anh", "ngách hiện tại thế nào"])
+def test_sentences_that_are_not_about_my_channel(store, text):
+    outliers.keep_mine(web(store), "Dark", "/@dark")
+    assert "@dark" not in (quick.as_command(text, web(store)) or "")

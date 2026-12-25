@@ -21,7 +21,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
 
 from ... import act, cancel, progress, quick, side
-from ...checkpoint import compact_thread, delete_thread, drop_pending, pending_interrupt
+from ...checkpoint import compact_thread, delete_thread, drop_pending, graph_messages, pending_interrupt
 from ...faults import swallowed
 from ...questions import APPROVAL, CHOICE, cancel_answer, choice_options, classify, looks_like_answer
 
@@ -122,6 +122,7 @@ class HubSession:
         self._asked: dict[str, tuple[str, str | None]] = {}     # thread -> (question, forced agent)
         self._approved: set[str] = set()       # threads whose patch the user approved this turn (offer /undo)
         self._working = ""                     # the thread whose turn holds the lock
+        self._caught_up: set[str] = set()
         self._talked: dict[str, list[tuple[str, str]]] = {}      # thread -> answered beside its work, for its next turn
 
     @property
@@ -234,6 +235,9 @@ class HubSession:
         if direct is not None:
             return self._direct_reply(chat_id, asked, direct[0], direct[1], emit)
         said = [m for q, a in self._talked.pop(self.thread(chat_id), []) for m in (HumanMessage(q), AIMessage(a))]
+        if self.thread(chat_id) not in self._caught_up:                    # the first turn since the hub was opened
+            self._caught_up.add(self.thread(chat_id))
+            said = side.unseen(self.store, self.thread(chat_id), graph_messages(self.app, self._config(chat_id))) or said
         payload = {"messages": [*said, HumanMessage(editor_context(body, root, file, selection))], "forced": forced}
         project = self._workspace_root(root)
         if project:

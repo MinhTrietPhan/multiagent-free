@@ -294,3 +294,40 @@ def test_the_line_runs_in_order_and_only_when_ready():
         await line.go()
         assert done == ["a", "b"] and [j.label for j in line.jobs] == ["chờ trả lời"] and line.clear() == 1
     asyncio.run(scenario())
+
+
+# ----------------------------------------------------------------------------- after the hub was closed and opened again
+def test_answers_of_commands_are_known_after_a_restart(tmp_path):
+    from langchain_core.messages import AIMessage, HumanMessage
+    from hub.memory.store import MemoryStore
+    store = MemoryStore(tmp_path / "hub.sqlite3")
+    store.save_turn("t", "chào", "chào bạn", "chat")
+    store.save_turn("t", "/niche https://youtube.com/@x", "Ngách khó. Tiêu đề mẫu 2: Dogman", "niche")
+    known = [HumanMessage("chào\n\n[file đang mở: a.py]"), AIMessage("chào bạn", name="chat")]
+    said = side.unseen(store, "t", known)
+    assert [m.content for m in said] == ["/niche https://youtube.com/@x", "Ngách khó. Tiêu đề mẫu 2: Dogman"] and said[1].name == "niche"
+    assert side.unseen(store, "t", [*known, *said]) == [] and len(side.unseen(store, "t", [])) == 4
+    assert side.unseen(store, "t", [AIMessage("tóm tắt", name="summary")]) == [] and side.unseen(store, "khac", []) == []
+
+
+def test_the_chat_window_tells_the_agent_what_commands_answered_before_it_was_closed(tmp_path):
+    from langchain_core.messages import AIMessage
+    from langgraph.checkpoint.memory import MemorySaver
+    from hub import build_hub
+    from hub.agents.base import AgentSpec
+    from hub.interfaces.vscode.session import HubSession, thread_id_for
+    from hub.memory.store import MemoryStore
+    seen = []
+
+    def chat(state):
+        seen.append([m.content for m in state["messages"]])
+        return {"messages": [AIMessage("ok", name="chat")]}
+    saver, store = MemorySaver(), MemoryStore(tmp_path / "hub.sqlite3")
+    def opened():  # noqa: E306
+        return HubSession(app=build_hub([AgentSpec("chat", "c", chat)], checkpointer=saver), store=store)
+    opened().send("c1", "/chat chào bạn", lambda _e: None)
+    store.save_turn(thread_id_for("c1"), "/niche x", "Tiêu đề mẫu 2: Dogman", "niche")
+    window = opened()
+    window.send("c1", "/chat tiêu đề mẫu 2 là gì", lambda _e: None)
+    window.send("c1", "/chat còn gì nữa", lambda _e: None)
+    assert any("Dogman" in m for m in seen[1]) and sum("Dogman" in m for m in seen[2]) == 1

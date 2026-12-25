@@ -344,6 +344,53 @@ def about_last(ctx, fresh: float = FRESH) -> str:
     return str(item.get("channel") or "") if item and time.time() - item.get("at", 0) < fresh else ""
 
 
+# --------------------------------------------------------------------------- the channel of the user
+_ME = r"(?:tôi|toi|mình|tui|(?:của|cua) (?:em|minh))"                         # not "Minh": "kênh Minh Anh" is a name
+MINE = re.compile(rf"\b(?:kênh|kenh|ngách|ngach|niche)(?: (?:youtube|hiện tại|hien tai|hiện nay|hien nay|của|cua|kênh|kenh))* {_ME}\b"
+                  r"(?! (?:vừa|vua|mới|moi|đã|da|muốn|muon|thích|thich|hay xem|gửi|gui|đang xem|dang xem|tìm|tim)\b)", re.IGNORECASE)
+_IS_MINE = rf"(?:kênh|kenh)(?: youtube)?(?: (?:của|cua))? {_ME}"
+_DECLARES = re.compile(rf"\0[\s,:(\-–]*(?:(?:đây|day|đó|do|này|nay) )?(?:(?:là|la|chính là) )?(?:cái )?{_IS_MINE}\b(?! (?:vừa|vua|mới|moi|muốn|muon|thích|thich)\b)"
+                       rf"|\b(?:(?:đây|day|đó) )?(?:(?:là|la) )?{_IS_MINE}(?: (?:là|la|nè|ne|đây|day|nha|này))*[\s,:(\-–]*\0", re.IGNORECASE)
+_COMPARES = re.compile(r"\b(?:so (?:voi|sanh)|giong|khac|nhu)\b")
+ASK_LINK = "Tôi chưa biết kênh của bạn. Bạn gửi link kênh kèm câu «đây là kênh của tôi», tôi sẽ nhớ luôn cho các lần sau."
+_NOTE = "Kênh YouTube của tôi: "
+
+
+def without_declaration(raw: str) -> tuple[bool, str]:
+    """(the message says that this link is the user's own channel, what else it says)."""
+    from .agents.research.link import URL_RE
+    marked = _HANDLE.sub("\0", URL_RE.sub("\0", raw))
+    left = " ".join(_DECLARES.sub(" ", marked).replace("\0", " ").split()).strip(" ,.:;!-–")
+    if marked.count("\0") != 1 or not _DECLARES.search(marked) or _COMPARES.search(fold(marked.partition("\0")[0]).casefold()):
+        return False, " ".join(marked.replace("\0", " ").split())
+    return True, left
+
+
+def my_channel(ctx) -> str:
+    """The user's own channel ("/@name"), from what the hub was asked to remember; "" = not known, or a group chat."""
+    from .agents.research.link import URL_RE
+    from .memory.store import MemoryStore
+    if ctx is None or ctx.in_group:
+        return ""
+    for line in reversed((ctx.store or MemoryStore()).read_user_memory().splitlines()):
+        if MINE.search(line) and (address := next((address_in(u) for u in URL_RE.findall(line) if address_in(u)), "")):
+            return address
+    return ""
+
+
+def keep_mine(ctx, name: str, address: str) -> tuple[str, list]:
+    """Remember the user's channel for every later chat, in place of the one kept before: (what to say, its buttons)."""
+    from .memory.about import _mark
+    from .memory.store import MemoryStore
+    if ctx is None or ctx.in_group or my_channel(ctx).casefold() == address.casefold():
+        return "", []
+    store = ctx.store or MemoryStore()
+    note = f"{_NOTE}{_title(name)[:60]} {SITE}{address}"
+    lines = [line for line in store.read_user_memory().splitlines() if line.strip() and not line.lstrip("-* ").startswith(_NOTE)]
+    store.user_memory_path.write_text("".join(f"{line}\n" for line in [*lines, f"- {note}"]), encoding="utf-8")
+    return f"💾 Đã nhớ **{_title(name)}** là kênh của bạn. Lần sau cứ nói «kênh tôi», không cần gửi link.", [[("↩ Đừng nhớ kênh này", f"/memory quên {_mark(note)}")]]
+
+
 # --------------------------------------------------------------------------- the sentences
 _HIT = r"(?:vuot troi|noi bat|viral|outlier|bung no|dot pha|nhieu (?:view|luot xem|nguoi xem) (?:nhat|bat thuong|hon (?:han|binh thuong|muc thuong)))"
 _WHERE = r"(?:kenh|ngach|chu de|de tai|linh vuc|mang)"
@@ -353,6 +400,7 @@ _NOISE = re.compile(rf"\b(?:hay|ban|giup|cho|toi|minh|em|tim|kiem|xem|liet ke|ph
                     r"trong|cua|tren|youtube|ve|o|thuoc|nhat|gan day|hien nay|bay gio|di|nhe|voi|a|vay|the|dau|"
                     r"kenh|ngach|chu de|de tai|linh vuc|mang)\b")
 _NUMBER = re.compile(r"(?:(?:hay|ban|giup|cho|toi|minh) )*(?:vi sao|tai sao|sao|phan tich|xem|tom tat)(?: (?:cho|giup) (?:toi|minh))?(?: (?:video|clip|cai))? (?:so|thu) (\d)\b(?: (?:lai )?(?:nhieu|duoc|co|hot|viral|vuot|noi|thang|di|nhe|voi|giup)\b.*)?")
+_LOOK = re.compile(r"(?:(?:hay|ban|giup|cho|toi|minh) )*(?:xem|kiem tra|check|cap nhat|thong ke)(?: (?:lai|giup|thu|cho toi))* kenh(?: youtube)?(?: cua)? (?:toi|minh|em|tui)(?: (?:di|xem|voi|nhe|nha|the nao|sao roi))*")
 _HANDLE = re.compile(r"(?<![\w@./])@[\w.\-·]{2,60}")
 
 
@@ -367,6 +415,8 @@ def as_command(text: str, ctx) -> str | None:
         return f"/viral xem {number[1]}" if recent(ctx, 3600) else None
     links = [u for u in URL_RE.findall(raw) if address_in(u) or video_id(u)]
     rest = fold(_HANDLE.sub(" ", URL_RE.sub(" ", raw))).casefold()
+    if not links and MINE.search(raw) and (own := my_channel(ctx)) and (_ASK.search(rest) and not _NOT.search(rest) or _LOOK.fullmatch(rest.strip(" .!?"))):
+        return f"/viral {SITE}{own}"
     if not _ASK.search(rest) and not (links and re.search(rf"\b{_HIT}\b", rest)) or _NOT.search(rest):
         return None
     if not links and not _HANDLE.search(raw) and not re.search(rf"\b{_WHERE}\b", rest):
@@ -412,6 +462,8 @@ def viral_command(arg: str, ctx, fetch=_fetch, llm_factory=None) -> str:
         links = [u.rstrip(".,;)") for u in URL_RE.findall(arg)]
         places = [address_in(u) or (_owner(u, fetch) if video_id(u) else "") for u in links] + [f"/{h}" for h in _HANDLE.findall(URL_RE.sub(" ", arg))]
         places, about = list(dict.fromkeys(p for p in places if p))[:MOST_CHANNELS], ""
+        if not places and not links and MINE.search(arg):
+            raise ViralError(ASK_LINK)
         if links and not places:
             raise ViralError("Link này không phải kênh hay video YouTube.")
         if not places:
@@ -430,11 +482,14 @@ def viral_command(arg: str, ctx, fetch=_fetch, llm_factory=None) -> str:
         return Reply("🚀 Không mở được kênh nào: link hoặc tên kênh sai, hoặc YouTube đang chặn.", ok=False)
     best, alone = rank([(c.name, c.clips) for c in channels]), len(channels) == 1
     remember(ctx, best, channels[0].address if alone else "")
+    said, undo = keep_mine(ctx, channels[0].name, channels[0].address) if alone and without_declaration(arg)[0] else ("", [])
     shown = render(best, channels, _title(about if about and len(places) > 1 else ", ".join(c.name for c in channels[:3])), shorts, missed, len(places) > 1 and bool(about))
     rows = buttons(best[:4])
     if alone:
         shown += "\n\nHỏi «ngách này còn làm tốt không» để tôi so với các kênh cùng ngách (2 request)."
         rows.append([("🔎 Nghiên cứu ngách này", f"/niche {SITE}{channels[0].address}")])
+    if said:
+        shown, rows = f"{shown}\n\n{said}", rows + undo
     return Reply(shown, buttons=rows, ok=any(usual_views(c.clips) for c in channels))
 
 
