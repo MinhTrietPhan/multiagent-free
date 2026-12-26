@@ -30,8 +30,8 @@ from .schedules import _FileLock, fold
 # expenses.csv, notes.jsonl, watches.json: features that are gone; what they left is still the user's
 KEEP = ("hub.sqlite3", "telegram_sessions.sqlite3", "user_memory.md", "memory_suggestions.json", "workspaces.json", "schedules.json",
         "reminders.json", "expenses.csv", "notes.jsonl", "watches.json", "script_jobs.json", "brief.json", "alerts.json", "voice_mode.json",
-        "model_choice.json", "code-agent.json", "web_saved.json", "plugins.json")
-KEEP_FOLDERS = ("skills", "exports", "code-agent/plans", "project_notes")
+        "model_choice.json", "code-agent.json", "web_saved.json", "plugins.json", "learned.json")
+KEEP_FOLDERS = ("skills", "skills_away", "exports", "code-agent/plans", "project_notes")
 EVERY = timedelta(days=7)
 NAME = re.compile(r"agent-hub-(\d{8}-\d{6})(-truoc-khoi-phuc)?\.zip")
 MAX_FILE, MAX_SEND = 200 * 2**20, 49 * 2**20              # MAX_FILE: in the folders; the hub's own files may be larger

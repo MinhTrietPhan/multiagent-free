@@ -20,7 +20,7 @@ from typing import Callable
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
 
-from ... import act, cancel, progress, quick, side
+from ... import act, cancel, learn, progress, quick, side
 from ...checkpoint import compact_thread, delete_thread, drop_pending, graph_messages, pending_interrupt
 from ...faults import swallowed
 from ...questions import APPROVAL, CHOICE, cancel_answer, choice_options, classify, looks_like_answer
@@ -512,6 +512,8 @@ class HubSession:
               "cost": TRACKER.turn_summary(), "models": list(TRACKER.turn_models),
               "applied": thread in self._approved})
         self._approved.discard(thread)
+        if not chat_id.startswith("schedule-"):
+            learn.note_turn(self._quick_context(chat_id, None), asked, reply)
         self._offer_memory(asked, root or self.store.get_active_project(thread), emit)
 
     def _offer_memory(self, asked: str, root: str | None, emit: Emit) -> None:

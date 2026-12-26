@@ -29,7 +29,7 @@ from .config import MODEL_POOL, fallback_models
 from .llm import get_llm_models
 from .privacy import Redactor, redact_text
 from .providers import has_audio, has_images, provider_of
-from . import cancel, draft, side
+from . import allowance, cancel, draft, side
 from .faults import swallowed
 from .progress import detail as progress_detail
 from .usage import (LIMITER, TTLCache, UsageLedger, cache_key, estimate_tokens, llm_cache_ttl, log_egress,
@@ -501,6 +501,7 @@ class ModelRouter:
                 _quiet(_store("ledger").record, self.agent, "cache", 0, 0, cached=True)
                 return redactor.restore_obj(hit)
 
+        allowance.take()
         writer = draft.writer(redactor.restore) if structured_schema is None else None
         errors = []
         attempted = False
@@ -629,7 +630,7 @@ class StructuredOutputRouter:
 # None = model default. Override with HUB_THINKING_<AGENT> (0 = off, -1 = dynamic); HUB_THINKING=false turns it off.
 # The supervisor keeps the model default: some models reject 0 ("cannot turn thinking off") with a bare HTTP 400.
 THINKING_DEFAULTS = {"chat": 1024, "qa": 1024, "research": 1024, "code": 4096, "code_strong": 8192, "code_alt": 8192,
-                     "supervisor": 0}
+                     "manager": 2048, "supervisor": 0}
 # Every other agent thinks a little: a big model left to its default can think for a minute on a one-line answer.
 OTHER_THINKING = 512
 

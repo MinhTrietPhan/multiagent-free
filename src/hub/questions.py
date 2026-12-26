@@ -32,11 +32,11 @@ def classify(question: str) -> str:
         return FOLDER
     if text.startswith("📋 KẾ HOẠCH"):
         return PLAN
-    if text.startswith(("🌐 Web Agent xin phép", "🖥 PC Agent xin phép", "🛠 Task Agent xin phép")):
+    if text.startswith(("🌐 Web Agent xin phép", "🖥 PC Agent xin phép", "🛠 Task Agent xin phép", "🧭 Agent quản lý xin phép")):
         return WEB
     if text.startswith(("🌐 Web Agent cần bạn làm bước này", "🖥 PC Agent cần bạn làm bước này")):
         return WEB_HAND
-    if text.startswith(("🌐 Web Agent hỏi bạn", "🖥 PC Agent hỏi bạn", "🛠 Task Agent hỏi bạn")):
+    if text.startswith(("🌐 Web Agent hỏi bạn", "🖥 PC Agent hỏi bạn", "🛠 Task Agent hỏi bạn", "🧭 Agent quản lý hỏi bạn")):
         return WEB_ASK
     if "y = áp dụng" in text:
         return APPROVAL

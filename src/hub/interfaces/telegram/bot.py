@@ -30,7 +30,7 @@ from ...model_router import TRACKER
 from ...registry import AGENTS
 from ...tools.builtin import register_builtin_tools
 from ...tools.mcp import has_mcp_servers, load_mcp_tools
-from ... import act, activity, background, cancel, guard, projects, quick, side
+from ... import act, activity, background, cancel, guard, learn, projects, quick, side
 from ...checkpoint import compact_thread, delete_thread, drop_pending, graph_messages, has_state, pending_interrupt
 from ...questions import _SHORT_NO, FOLDER, TOOL, cancel_answer, classify, looks_like_answer
 from ...memory.store import recall_report
@@ -467,6 +467,7 @@ class TelegramHub:
                 record_turn(original_question, agent, "telegram")
                 compact_thread(getattr(self.app, "checkpointer", None), thread_id)
                 if session_key is None:          # not for /schedule runs: nobody typed that message just now
+                    learn.note_turn(ctx, original_question, reply)
                     self._offer_memory(key, original_question,
                                        result.get("active_project_root") or self.store.get_active_project(thread_id))
                     if agent in guard.AGENTS and (tip := guard.hint()):

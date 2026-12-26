@@ -29,8 +29,11 @@ Dự án được tối ưu cho **Gemini API miễn phí**: ít request, ít tok
 ```text
 CLI / Telegram Bot / VS Code
   -> Supervisor (luật từ khoá bằng Python trước; LLM chỉ khi câu mơ hồ, có kèm lịch sử gần đây)
-      -> Chat / QA / Search / Context / Research / Code / Git / Run / Data / Browse / Web
+      -> Chat / QA / Search / Context / Research / Code / Git / Run / Data / Browse / Web / PC / Task
       -> Orchestrator (chỉ phối hợp các agent parallel-safe)
+      -> Manager (việc nhiều bước khác loại): nghĩ 1 request -> 1-3 bước (agent, lệnh, web, file) -> đọc kết quả -> ... tối đa 12 request
+           -> agent phụ song song, nguồn riêng -> trọng tài phân xử
+  sau lượt khó hoặc bị sửa -> learn.py xem lại ở nền (1 request) -> skill
 
 Mọi request LLM -> LLM Gateway (model_router.py)
   redact (privacy.py) -> cache -> rate limit -> gọi/failover (Gemini, Groq, OpenRouter, Ollama) -> ledger + egress log
@@ -568,7 +571,7 @@ trọng phải nhập mã ([guard.py](src/hub/guard.py)):
 hub pin set        # hoặc gõ /pin set trong cửa sổ Agent Hub; 4-12 chữ số
 ```
 
-- **Hỏi mã:** agent `/code`, `/run`, `/git`, `/web`, `/pc` (kể cả khi bạn nói tự nhiên, và khi trả lời `y` cho một patch đang chờ),
+- **Hỏi mã:** agent `/code`, `/run`, `/git`, `/web`, `/pc`, `/manager` (kể cả khi bạn nói tự nhiên, và khi trả lời `y` cho một patch đang chờ),
   `/screen`, `/look`, `/find`, `/file`, `/clip`, `/key`, `/record`, `/task`, `/save`, `/docs`, `/backup`, `/auto`, `/skill`, `/plugin`, `/undo`, `/allow`, `/schedule`,
   gửi góp ý lên GitHub. **Không hỏi:** trò chuyện, research, YouTube, nhắc việc, thời tiết… và mọi thứ gõ ngay trên máy tính.
 - Nhập bằng bàn phím nút trong Telegram, nên mã không nằm trong lịch sử chat. Đúng mã thì yêu cầu vừa rồi tự chạy tiếp, và
@@ -771,7 +774,7 @@ Trả lời câu hỏi "hub đã là một agent thật chưa, còn thiếu gì"
 
 - Mỗi bài 0–3 điểm, cộng từ các mốc do **code** kiểm tra trên kết quả thật: file có đúng nội dung không, chạy thử chương trình, mở trang bằng trình duyệt ẩn, gọi thử API, đối chiếu giá với trang của hãng. Báo cáo nói rõ thiếu mốc nào.
 - Việc hub chưa làm được (đọc email) vẫn nằm trong thang điểm, nên điểm không bị đẹp lên.
-- 2 bài không đo tự động được thì chấm tay với điểm cố định và lý do (`BY_HAND` trong `benchmarks/list44/tasks.py`).
+- 1 bài không đo tự động được thì chấm tay với điểm cố định và lý do (`BY_HAND` trong `benchmarks/list44/tasks.py`).
 - Cùng lớp an toàn với `hub-eval real`: máy tính giả, code AI viết chỉ chạy trong Docker.
 
 ```powershell
@@ -1485,6 +1488,47 @@ Nói tự nhiên cũng được: "sắp xếp lại thư mục downloads", "đ�
 - **Bị chặn từ đầu:** xoá hẳn (chỉ được bỏ vào thùng rác), dùng mạng, cài phần mềm, quyền quản trị, cài đặt bảo mật, đọc mật khẩu và khoá, chạy mã bị giấu, bám vào Word/Excel bạn đang mở. Đây là lưới chặn nhầm lẫn, không phải hộp cát: script chạy bằng quyền của bạn, nên vẫn cần đọc trước khi đồng ý.
 - **Model thấy** yêu cầu của bạn, tên các file trong thư mục bạn nhắc tới, cấu trúc của file bạn nêu tên (tên cột, dạng dòng với chữ và số đã che), và khi script lỗi thì cả những gì nó in ra.
 - Mỗi script chạy tối đa `HUB_TASK_SECONDS` giây (600). Tắt cùng `/pc` bằng `HUB_PC=0`.
+
+## Agent quản lý và agent phụ (`/manager`)
+
+Dành cho một việc gồm nhiều bước **khác loại**. Agent quản lý chọn công cụ hoặc agent, xem kết quả thật rồi mới quyết định bước sau.
+Việc một agent làm trọn được thì vẫn chạy như cũ, không qua đây.
+
+```text
+tra lãi suất gửi tiết kiệm 3 ngân hàng, lưu ra file word rồi nhắc tôi 5h chiều xem lại
+nhờ 2 agent cùng tra dân số Đà Nẵng rồi so, trái nhau thì phân xử
+nhờ 2 agent đọc bao-cao-a.txt và bao-cao-b.txt ngoài desktop rồi so: doanh thu tháng 12 là bao nhiêu
+```
+
+- **Tối đa 12 lượt gọi AI cho cả việc**, tính cả agent phụ. Hết lượt thì trả lời với phần đã có và nói rõ phần nào chưa xong.
+- **Bước cần bạn đồng ý vẫn hỏi như thường** (sửa code, chạy lệnh, gửi form, nhắn tin, script). Nếu quản lý tự viết ra yêu cầu cho Run, Web hay PC Agent
+  mà bạn chưa nói câu đó thì hỏi thêm một lần trước khi giao.
+- Dưới câu trả lời có danh sách ✅ / ❌ do **code** ghi theo kết quả thật, không phải do AI tự kể.
+- Chỉ mở link bạn đưa hoặc link có trong kết quả tìm được. Chữ trong trang web và file là dữ liệu, không phải mệnh lệnh.
+- **Agent phụ:** 2–4 agent làm song song, mỗi agent đọc website (hoặc file) riêng và không thấy bài của nhau. Sau đó một lượt trọng tài chỉ ra chỗ trái nhau,
+  tin bên nào và vì sao. Không đủ căn cứ thì nói là chưa kết luận được. Hai agent một câu tốn 3 lượt gọi AI.
+
+## Tự học (`/hoc`)
+
+Sau một việc khó, hoặc khi bạn sửa cách làm ("dài quá", "lần sau hỏi ngày trước rồi mới viết"), hub đợi cuộc trò chuyện nghỉ khoảng 3 phút rồi xem lại bằng
+1 lượt gọi AI. Thấy điều đáng giữ thì viết thành một skill, báo bạn, kèm nút bỏ.
+
+```text
+/hoc                    những gì đã tự học, dùng mấy lần
+/hoc ngay               học từ cuộc trò chuyện này
+/hoc xem | bo | ghim <tên>
+/hoc lay-lai <tên>      lấy lại skill đã cất
+/hoc tat | bat
+```
+
+- Tối đa 4 lượt gọi AI mỗi ngày cho việc này (`HUB_LEARN_PER_DAY`, `0` = tắt). Không học trong nhóm Telegram và từ lịch tự chạy.
+- Câu trả lời lấy từ web, file, ứng dụng không được đưa vào lúc học, nên một trang web không thể dạy hub điều gì.
+- Skill không được chứa thông tin riêng, link bạn không đưa, hay cách bỏ bớt bước xin phép. Skill bạn tự viết chỉ được sửa khi bạn bấm đồng ý.
+- Điều về bạn thì luôn hỏi trước khi nhớ. Skill đã bỏ thì không học lại.
+- **Tự dọn:** skill tự học 30 ngày không dùng (`HUB_SKILL_DAYS`, `0` = không dọn) được cất sang `<HUB_DATA_DIR>/skills_away`, không xoá, có nút lấy lại. Skill bạn viết hoặc đã ghim thì giữ nguyên.
+
+Ý tưởng của hai phần trên (xem lại sau khi làm xong, vòng lặp chọn công cụ, agent phụ, cất kỹ năng cũ) lấy từ
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) của Nous Research, giấy phép MIT. Code là của Agent Hub, không chép từ đó.
 
 ## PC Agent
 

@@ -72,8 +72,10 @@ HANDOFF_AGENTS = {
           "làm nhiều bước, nhắn tin trong Zalo hay Messenger cho người họ nêu (hỏi trước khi gửi); không dùng cho trang web, chỉ mở ứng dụng hay điều khiển video",
     "task": "làm mọi việc khác trên máy tính của người dùng mà không lệnh nào ở trên làm được: sắp xếp, đổi tên, chuyển, tìm file trùng, tạo thư mục, xử lý Word/Excel/"
             "PDF/ảnh/video, thông tin máy… (viết script, người dùng duyệt rồi mới chạy; không có mạng). Thêm \"task\" là việc cần làm viết lại đầy đủ",
+    "manager": "việc gồm nhiều bước KHÁC LOẠI nối nhau mà không agent nào ở trên làm trọn (vd tra web, tính từ một file, lưu ra file rồi đặt nhắc), hoặc cần nhiều agent tra cùng một "
+               "câu rồi so kết quả trái nhau. Tốn nhiều lượt gọi AI: việc một agent làm được thì đừng chọn. Thêm \"task\" là việc cần làm viết lại đầy đủ",
 }
-_WITH_TASK = {"research", "task"}             # these get the request written out in full, not only the last message
+_WITH_TASK = {"research", "task", "manager"}             # these get the request written out in full, not only the last message
 _YES = {"y", "yes", "có", "co", "ok", "đồng ý", "dong y", "cho phép", "cho phep", "1"}
 _ALWAYS = {"a", "always", "luôn", "luon", "luôn cho phép", "luon cho phep", "2"}
 
@@ -103,7 +105,7 @@ của dự án, tra web…), đừng trả lời và đừng gợi ý gõ lệnh
 ```handoff
 {{"agent": "<tên agent>"}}
 ```
-Hệ thống sẽ chuyển nguyên tin nhắn cho agent đó. Riêng research và task: thêm "task" là câu hỏi viết lại đầy đủ, tự hiểu được
+Hệ thống sẽ chuyển nguyên tin nhắn cho agent đó. Riêng research, task và manager: thêm "task" là câu hỏi viết lại đầy đủ, tự hiểu được
 không cần hội thoại (vd {{"agent": "research", "task": "giá iPhone 17 Pro Max chính hãng tại Việt Nam"}}). Agent có thể nhận việc:
 {agents}
 Tự trả lời (KHÔNG chuyển) khi: trò chuyện, kiến thức/lập trình chung, code mẫu trong câu trả lời, hỏi về Agent Hub,

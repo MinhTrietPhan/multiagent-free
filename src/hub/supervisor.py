@@ -357,6 +357,10 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
     bare, _nicely = _bare(original)
     if bare and "chat" in names and (found := keyword_route(bare, names, last_agent, in_project, talk)) not in {None, "chat"}:
         return found                    # "bạn có thể sửa lỗi trong hàm main không?", "ok giá vàng hôm nay"
+    if "manager" in names:
+        from .agents.manager.words import wants_manager
+        if wants_manager(original):
+            return "manager"            # "tra …, lưu ra file rồi nhắc tôi …", "nhờ 2 agent cùng tra … rồi so"
     if "chat" in names and pasted_log(request):
         return "chat"                   # "đọc log này rồi nói nguyên nhân và cách sửa": explained, nothing is edited
     if "code" in names and (last_agent == "code" or in_project and last_agent in {None, "run", "qa", "search"}):

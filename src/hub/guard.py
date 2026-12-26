@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 
 from .quick import Reply
 
-AGENTS = {"code", "run", "git", "pc", "web", "task"}
+AGENTS = {"code", "run", "git", "pc", "web", "task", "manager"}
 MAX_TRIES = 5
 _LOCK = threading.RLock()
 _ON_COMPUTER = "trên máy tính, trong cửa sổ Agent Hub gõ `/pin unlock`"

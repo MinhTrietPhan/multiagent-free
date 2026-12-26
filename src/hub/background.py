@@ -73,6 +73,11 @@ def _scripts(now) -> list[Event]:
     return due(now)
 
 
+def _lessons(now) -> list[Event]:
+    from .learn import due
+    return due(now)
+
+
 def _connections(_now) -> list[Event]:
     """Servers this process runs that were switched off or deleted in another window (or in the bot) end here."""
     if client := sys.modules.get("hub.tools.mcp_client"):
@@ -81,7 +86,7 @@ def _connections(_now) -> list[Event]:
 
 
 SOURCES = [_reminders, _scripts, _connections]
-SLOW = [_watches, _alerts, _backup, _programs]
+SLOW = [_watches, _alerts, _backup, _programs, _lessons]
 _ready: list[Event] = []
 _slow_thread: threading.Thread | None = None
 

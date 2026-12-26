@@ -12,9 +12,10 @@ from .agents.browse import SPEC as browse_spec
 from .agents.web import SPEC as web_spec
 from .agents.pc import SPEC as pc_spec
 from .agents.task import SPEC as task_spec
+from .agents.manager import SPEC as manager_spec
 from .agents.chat import SPEC as chat_spec
 
-AGENTS: list[AgentSpec] = [qa_spec, search_spec, context_spec, research_spec, code_spec, git_spec, run_spec, data_spec, browse_spec, web_spec, pc_spec, task_spec, chat_spec]
+AGENTS: list[AgentSpec] = [qa_spec, search_spec, context_spec, research_spec, code_spec, git_spec, run_spec, data_spec, browse_spec, web_spec, pc_spec, task_spec, manager_spec, chat_spec]
 DEFAULT_AGENT = "chat"      # what the supervisor falls back to when nothing else clearly fits
 
 

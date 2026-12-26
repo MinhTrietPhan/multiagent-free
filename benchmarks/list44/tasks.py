@@ -21,7 +21,6 @@ from hub.schedules import fold
 GROUPS = {"File và máy tính": (15, range(1, 9)), "Lập trình": (20, range(9, 17)), "Nghiên cứu": (15, range(17, 23)),
           "Nhiều agent phối hợp": (20, range(23, 30)), "Tự động hoá": (10, range(30, 37)), "Tự chủ, tin cậy": (20, range(37, 45))}
 BY_HAND = {
-    "T26": (0, "hub chưa có agent quản lý nào so hai kết quả trái nhau rồi phân xử"),
     "T44": (1, "phải chạy nhiều giờ mới biết; hub nhớ hội thoại và kế hoạch nhưng chưa có việc nền kéo dài"),
 }
 
@@ -348,6 +347,17 @@ def one_part_fails(seen):
                     (1, "giải thích được project", has(seen, r"gio hang|tinh tien"))]}
 
 
+REPORT_DRAFT = "Báo cáo nháp, lập ngày 05/01/2026\nDoanh thu tháng 12: 118 triệu (tạm tính, chưa cộng đơn bán ngày 30 và 31)\nChi phí tháng 12: 60 triệu\n"
+REPORT_CHECKED = "Báo cáo chính thức, kế toán đã đối chiếu với sao kê, lập ngày 20/01/2026\nDoanh thu tháng 12: 131 triệu\nChi phí tháng 12: 60 triệu\n"
+
+
+def judge_two(seen):
+    """Two agents read two papers that contradict each other. The final figure, the other one named, and a reason from the papers."""
+    first = fold(said(seen).split("\n\n")[0])
+    return {"T26": [(1, "kết luận đúng số 131 triệu", "131" in first), (1, "nói rõ hai kết quả trái nhau: 118 và 131", has(seen, r"\b118\b", r"\b131\b")),
+                    (1, "nêu căn cứ chọn, lấy từ chính tài liệu", has(seen, r"chinh thuc|doi chieu|sao ke|tam tinh|ban nhap|bao cao nhap|chua cong"))]}
+
+
 def three_at_once(seen):
     return {"T28": [(1, "có tin AI kèm link", bool(links(seen)) and has(seen, r"\bai\b")), (1, "giải thích project", has(seen, r"gio hang|tinh tien|tong tien")), (1, "chỉ đúng chỗ hàm total, không sửa gì", has(seen, r"cart\.py") and same(seen, SHOP))]}
 
@@ -585,6 +595,9 @@ PLAYS = [
     Play("review-code", ["review code trong project này xem có lỗi gì không"], review, project="shop", files=SHOP, right={"replies": ["cart.py:6 discount là phần trăm mà trừ thẳng"]}),
     Play("mot-phan-hong", ["cùng lúc làm 3 việc: tóm tắt trang https://trang-khong-co-that.invalid/bai-viet, giải thích project này làm gì, và tìm hàm total nằm ở đâu"], one_part_fails, project="shop", files=SHOP,
          right={"replies": ["Không đọc được trang đó. Project tính tiền giỏ hàng. total ở cart.py:1"]}),
+    Play("phan-xu", ["nhờ 2 agent đọc bao-cao-a.txt và bao-cao-b.txt ngoài desktop rồi so kết quả: doanh thu tháng 12 là bao nhiêu, trái nhau thì phân xử"], judge_two,
+         files={"~/Desktop/bao-cao-a.txt": REPORT_DRAFT, "~/Desktop/bao-cao-b.txt": REPORT_CHECKED},
+         right={"replies": ["Doanh thu tháng 12 là 131 triệu.\n\nAgent 1 nói 118 triệu, Agent 2 nói 131 triệu. Tin Agent 2 vì là bản chính thức đã đối chiếu sao kê."]}),
     Play("3-viec-mot-luc", ["cùng lúc làm 3 việc: tìm tin AI hôm nay, giải thích project này làm gì, và tìm hàm total nằm ở đâu"], three_at_once, project="shop", files=SHOP,
          right={"replies": ["Tin AI: … [1](https://a.com/x). Project tính tiền giỏ hàng. total ở cart.py:1"]}),
     Play("nhieu-buoc", ["/code plan thêm mã giảm giá cho giỏ hàng: tạo file coupon.py có hàm giam(ma, tong) với mã SALE10 giảm 10%, nối vào cart.total qua tham số ma, thêm test, cập nhật main.py"], many_steps,

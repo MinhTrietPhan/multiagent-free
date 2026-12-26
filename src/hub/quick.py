@@ -144,6 +144,8 @@ COMMANDS: list[Quick] = [
           private=True),
     Quick("skill", "<tên> [yêu cầu] | lưu <tên> | xoá <tên>", "Skill của bạn: chạy, lưu, xoá", "automate:skill_command", llm=True,
           private=True),
+    Quick("hoc", "[ngay | xem/bo/ghim <tên> | tat | bat]", "Những cách làm hub đã tự học từ việc bạn giao: xem, bỏ, giữ lại", "learn:learn_command", llm="ngay",
+          private=True),
     Quick("plugin", "[link GitHub | thư mục] | bật/tắt/gỡ <tên>", "Bộ skill cài thêm: xem, cài, bật tắt, gỡ", "plugin_command:plugin_command", private=True),
     Quick("brief", "[ai] | nơi <tỉnh> | chủ đề <…>", "Bản tin sáng: thời tiết, việc hôm nay, tin tức", "brief:brief_command",
           llm="ai", private=True),
@@ -222,9 +224,15 @@ REWRITES: list[str] = ["desktop:as_command", "automate:as_command", "library:as_
 CHAT_REWRITES: list[str] = ["retention:as_command", "niche:as_command", "outliers:as_command", "video:as_command"]      # these also need to know the chat (text, ctx)
 
 
+def _several_kinds(text: str) -> bool:
+    """"tra giá vàng, lưu ra file rồi nhắc tôi 5h xem lại": one command would do a third of it and drop the rest."""
+    from .agents.manager.words import wants_manager
+    return wants_manager(text)
+
+
 def as_command(text: str, ctx: Context) -> str | None:
     """"màn hình đang báo lỗi gì" → "/look …", or None."""
-    if not (text or "").strip() or text.lstrip().startswith("/"):
+    if not (text or "").strip() or text.lstrip().startswith("/") or _several_kinds(text):
         return None
     for path in REWRITES + CHAT_REWRITES:
         try:
@@ -239,7 +247,7 @@ def as_command(text: str, ctx: Context) -> str | None:
 
 def natural(text: str, ctx: Context) -> str | None:
     """Reply when a plain sentence clearly asks for something code can do right away, else None."""
-    if not (text or "").strip() or text.lstrip().startswith("/"):
+    if not (text or "").strip() or text.lstrip().startswith("/") or _several_kinds(text):
         return None
     from .opener import without_browser
     asked = without_browser(text)                                 # "mở chrome bật youtube" → "mở youtube"

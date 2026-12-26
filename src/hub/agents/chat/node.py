@@ -71,6 +71,8 @@ CAPABILITIES = """\
 - Việc hằng ngày, gõ lệnh hoặc nói tự nhiên, đa số không tốn request: `/remind 30 phút nữa …`, `/timer` (tắt video, khoá, tắt máy),
   `/screen`, `/app`, `/media`, `/find` (tìm và gửi file), `/brief`, `/weather`,
   `/say` và `/voice` (đọc thành tiếng), `/stop`.
+- Việc nhiều bước khác loại: `/manager <việc>` (tự chọn agent, làm từng bước, tối đa 12 request); "nhờ 2 agent cùng tra … rồi so, trái nhau thì phân xử".
+- Tự học cách làm sau việc khó hoặc khi người dùng sửa cách làm: `/hoc` xem, bỏ, tắt.
 - Nhiều bước một lần: `/auto <việc>`; lưu cách làm: `/skill`.
 - Cài thêm skill từ GitHub hoặc thư mục (plugin kiểu Claude Code): `/plugin <link>`, xem trước rồi mới cài; skill hợp với yêu cầu được tự dùng. Không chạy hook, script của plugin.
 - Canh rồi báo, 0 request: "render xong thì báo tôi", "tải xong thì tắt máy", "bitcoin dưới 60k thì báo tôi"; canh server hay script chạy nền: "theo dõi server.py, lỗi thì báo tôi"; canh GitHub: "theo dõi repo chủ/tên, có bản mới thì báo tôi" (`/canh`). Lịch tự chạy: "mỗi sáng 7h gửi tôi tin công nghệ" (`/lich`); script của người dùng: "mỗi ngày 8h chạy sao_luu.py" (`/script`).

@@ -263,6 +263,8 @@ def block(skills: list[Skill], request: str, room: int, tool: bool = False) -> s
     """What the model gets of the chosen skills, at most ``room`` characters. ``tool``: it can read more files itself."""
     if not skills:
         return ""
+    from ..learn import used
+    used([s.name for s in skills])
     head = RULES + (f"\n{TOOL}" if tool else "")
     room_left, parts = room - len(head), []
     for place, skill in enumerate(skills):                       # the best one gets most of the room, the next what is left

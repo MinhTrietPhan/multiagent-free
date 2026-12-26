@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 from .agents.code.undo import undo_command
-from . import act, cancel, menu, projects, quick
+from . import act, cancel, learn, menu, projects, quick
 from .checkpoint import compact_thread, delete_thread, drop_pending, has_state, pending_interrupt
 from .doctor import run_doctor
 from .documents import ask_file
@@ -870,6 +870,7 @@ class Repl:
         print_agent_reply(forced or agent or "hub", reply, model=" → ".join(TRACKER.turn_models) or None)
         self.store.save_turn(self.thread_id, body, reply, agent or forced)
         record_turn(body, agent or forced, "cli")
+        learn.note_turn(ctx, body, reply)
         if project_root := _current_project(self.app, self.config):
             self.store.set_active_project(self.thread_id, project_root)
         compact_thread(self.app.checkpointer, self.thread_id)
