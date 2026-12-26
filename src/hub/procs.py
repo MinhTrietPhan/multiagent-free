@@ -135,7 +135,12 @@ def _posix_table() -> list[tuple[int, int, str]]:
 def _posix_details(pid: int) -> dict:
     here = Path(f"/proc/{pid}")
     try:
-        words = [w for w in (here / "cmdline").read_bytes().decode("utf-8", "replace").split("\0") if w]
+        words: list[str] = []
+        for wait in (0, 0.01, 0.04, 0.15):                   # started this very moment: its words are not there yet
+            time.sleep(wait)
+            words = [w for w in (here / "cmdline").read_bytes().decode("utf-8", "replace").split("\0") if w]
+            if words or not os.access(here / "exe", os.R_OK):  # a part of the system has neither
+                break
         return {"path": os.path.realpath(here / "exe"), "args": " ".join(words), "folder": os.path.realpath(here / "cwd"), "born": here.stat().st_ctime}
     except OSError:
         return {}

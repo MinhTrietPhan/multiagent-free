@@ -292,6 +292,7 @@ def test_a_message_from_hours_ago_is_asked_about_not_run(live, monkeypatch):
     from hub.interfaces.telegram import bot
     ran = []
     monkeypatch.setattr(bot.TelegramHub, "run_quick", lambda self, _u, _c, text, *_a: ran.append(text) or "đã chạy lệnh")
+    monkeypatch.setattr("hub.pc.shutil.which", lambda name, **_k: name)      # a small Linux has no `shutdown`; conftest's forbid() stops it everywhere
 
     async def scenario(tele):
         old = int(time.time()) - 10 * 3600

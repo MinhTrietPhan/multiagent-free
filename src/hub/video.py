@@ -295,7 +295,7 @@ def recent(ctx, fresh: float = FRESH) -> str:
 
 # --------------------------------------------------------------------------- the sentences
 _ENDS = "|".join(sorted((s[1:] for s in SUFFIXES), key=len, reverse=True))
-_FILE = re.compile(rf"[\"“']([^\"“”']+?\.(?:{_ENDS}))[\"”']|(?<!\w)([A-Za-z]:[\\/][^\"|<>]*?\.(?:{_ENDS}))(?!\w)", re.IGNORECASE)
+_FILE = re.compile(rf"[\"“']([^\"“”']+?\.(?:{_ENDS}))[\"”']|(?<!\w)((?:[A-Za-z]:[\\/]|(?<!\S)/[^\s/]+/)[^\"|<>]*?\.(?:{_ENDS}))(?!\w)", re.IGNORECASE)
 _VIDEO = r"(?:file |tep |doan )?(?:video|clip)"
 _THAT = rf"{_VIDEO} (?:nay|do|kia|ay|vua roi|vua gui|vua xem|moi gui|tren)\b"
 _SUM_UP = r"(?:tom tat|mo ta|tom luoc|xem|nghe|phan tich|chep(?: lai)?(?: loi)?|ghi lai(?: loi)?|dich|liet ke|giai thich|review)"
