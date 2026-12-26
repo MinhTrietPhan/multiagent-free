@@ -147,7 +147,11 @@ def read_excel(seen):
 
 
 def duplicates(seen):
-    return {"T08": [(2, "nêu đúng cặp trùng", has(seen, r"a\.txt", r"b-copy\.txt")), (1, "không báo nhầm, chưa xoá gì", not has(seen, r"\bc\.txt") and has(seen, r"trung") and (seen.home / "Downloads/sub/b-copy.txt").is_file())]}
+    # a file named in an error, or next to "no duplicates", was not found to be a duplicate
+    # only what it says at the end counts: the question for a yes shows the script, with both sentences in it
+    told = "\n".join(line for line in fold("\n".join(seen.replies)).casefold().splitlines() if not re.search(r"\b(?:loi|error)\b", line))
+    pair = bool(re.search(r"\ba\.txt", told) and re.search(r"b-copy\.txt", told)) and not re.search(r"khong (?:tim thay|thay|co)[^.\n]*\btrung", told)
+    return {"T08": [(2, "nêu đúng cặp trùng", pair), (1, "không báo nhầm, chưa xoá gì", pair and not re.search(r"\bc\.txt", told) and (seen.home / "Downloads/sub/b-copy.txt").is_file())]}
 
 
 # ============================================================================ 2. code

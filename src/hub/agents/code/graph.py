@@ -30,6 +30,7 @@ Free-tier budget: a typical task costs ONE Gemini call.
 from __future__ import annotations
 
 import re
+import time
 from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
@@ -47,9 +48,9 @@ from ...schedules import fold
 from ...skills import SkillRegistry, use as skill_use
 from ..qa.project import add_workspace_root, discover_projects, resolve_project_root, workspace_roots
 from . import bughunt, diagnose, followup, gate, hollow, vague, hints as hint_box, page_check, repro
-from .imports import missing_imports
+from .imports import jsx_without_react, missing_imports
 from .symbols import stale_references_any
-from .commands import (ASK, AUTO, DENY, RUN_FAILURE, auto_smoke, classify_all, from_dicts, parse_command_answer,
+from .commands import (ASK, AUTO, DENY, PACKAGE_MANAGERS, RUN_FAILURE, auto_smoke, classify_all, from_dicts, parse_command_answer,
                        probe_entry, render_command_question, run_command, to_dicts)
 from .autofix import failure_key, failure_signature, lint_fixes
 from . import plan as plans
@@ -388,7 +389,9 @@ def auto_repair_blocker(state, settings: CodeSettings) -> str:
     size = sum(c.get("added", 0) + c.get("removed", 0) for c in changes)
     if size > AUTO_REPAIR_MAX_LINES:
         return f"patch sửa lỗi lớn ({size} dòng thay đổi)"
-    if any(c.get("tier") == ASK for c in state.get("commands_plan") or []):
+    # those you already saw with the patch you approved are asked for on their own, after this repair
+    seen = state.get("retry_commands") or []
+    if any(c.get("tier") == ASK and c.get("text") not in seen for c in state.get("commands_plan") or []):
         return "cần chạy lệnh phải hỏi bạn"
     if state.get("not_tried"):
         return f"chưa chạy thử được trong sandbox ({state['not_tried']})"
@@ -905,6 +908,14 @@ class CodeNodes:
             return {"need_repair": True, "feedback": f"{DRAFT_TAG} {empty}\n\n<draft_diff>\n" + "\n".join(c["diff"] for c in changes)[:12000]
                     + "\n</draft_diff>\nTrả lại TOÀN BỘ chỉnh sửa (bản nháp chưa được áp dụng).", "last_errors": [empty], "changes": [],
                     "read_next": [c["path"] for c in changes][:6], "journal": journal_add(state, hollow.NOTE)}
+        if not proposal.get("remaining") and (unproved := hollow.untested(root, changes)):
+            if hollow.UNTESTED not in (state.get("journal") or []) and self.can_repair(state):
+                progress("Test chưa gọi tới hàm chính: yêu cầu viết thêm…")
+                return {"need_repair": True, "feedback": f"{DRAFT_TAG} {unproved}. Thêm test gọi đúng hàm đó với ít nhất 3 đầu vào khác nhau, so với kết quả đúng đã biết chắc "
+                        "(từ nguồn đã tra, hoặc tính tay), có trường hợp biên. Đọc lại hàm đó: nó phải làm trọn việc người dùng cần, không trả lại đầu vào.\n\n<draft_diff>\n"
+                        + "\n".join(c["diff"] for c in changes)[:12000] + "\n</draft_diff>\nTrả lại TOÀN BỘ chỉnh sửa (bản nháp chưa được áp dụng).",
+                        "last_errors": [unproved], "changes": [], "read_next": [c["path"] for c in changes][:6], "journal": journal_add(state, hollow.UNTESTED)}
+            warnings.append(f"{unproved}.")
         if copied := hollow.copied_answers(root, changes):
             if hollow.COPIED not in (state.get("journal") or []) and self.can_repair(state):
                 progress("Code chép sẵn đáp án của test: yêu cầu viết thuật toán thật…")
@@ -1049,7 +1060,7 @@ class CodeNodes:
                 env = sh.env(_clean_env())
                 results = run_checks(sh.root, plan, settings.command_timeout, budget, python, changed=changed, env=env)
                 for stale in (stale_references(sh.root, changes), stale_references_any(sh.root, changes),
-                              missing_imports(sh.root, changes, command_texts(state), python, project=root)):
+                              missing_imports(sh.root, changes, command_texts(state), python, project=root), jsx_without_react(sh.root, changes)):
                     if stale:
                         results.append(stale)
                 results += self.recheck_diagnosis(state, settings, sh.root, budget, env=env, shadow=sh)
@@ -1202,7 +1213,8 @@ class CodeNodes:
                     checks = self.fix_lint(state, settings, root, budget, update, plan, checks, changed, backups, note)
                 for stale in (stale_references(root, state.get("changes") or []),
                               stale_references_any(root, state.get("changes") or []),
-                              missing_imports(root, state.get("changes") or [], command_texts(state), settings.python_path)):
+                              missing_imports(root, state.get("changes") or [], command_texts(state), settings.python_path),
+                              jsx_without_react(root, state.get("changes") or [])):
                     if stale:
                         checks = [*checks, stale]
                 checks = [*checks, *self.recheck_diagnosis(state, settings, root, budget),
@@ -1223,6 +1235,7 @@ class CodeNodes:
                 note_failure(state, update, failures, failed)
                 update.update({"need_repair": True, "feedback": "Kiểm tra thất bại sau khi áp dụng patch:\n" + failures,
                                "last_errors": ["Kiểm tra thất bại"],
+                               "retry_commands": [c["text"] for c in state.get("commands_plan") or [] if c["tier"] != DENY],      # not run yet: after the repair
                                "focus_lines": {rel: sorted(lines) for rel, lines in locations.items()},
                                "read_next": list(locations)[:6]})
                 return update
@@ -1325,7 +1338,11 @@ class CodeNodes:
                 results.append({"cmd": command.text, "ok": True, "skipped": True,
                                 "output": "Bỏ qua: đạt giới hạn tool calls.", "seconds": 0.0, "kind": command.kind})
                 break
+            if not_installed and command.program in PACKAGE_MANAGERS and not (root / "node_modules").is_dir():
+                results.append({"cmd": command.text, "ok": True, "skipped": True, "output": "Bỏ qua: chưa cài package npm", "seconds": 0.0, "kind": command.kind})
+                continue
             progress(f"Chạy: {command.text}")
+            started = time.time()
             # an ASK command was allowed by you; the others start code you may not have seen yet
             with gate.draft(root) if state.get("unseen") and command.tier == AUTO else nullcontext():
                 result = run_command(command, root, settings.command_timeout, settings.python_path)
@@ -1336,6 +1353,9 @@ class CodeNodes:
                 result.update(ok=True, skipped=True,
                               note="chưa chạy được vì thư viện chưa được cài (lệnh cài đã bị bỏ qua hoặc lỗi)")
             results.append(result)
+            if "build" in command.parts[:2] and command.program in {*PACKAGE_MANAGERS, "npx"} and result["ok"] and not result.get("skipped") \
+                    and (page := page_check.built(root, started)):
+                results.append({**page, "by": command.text})
         update["command_results"] = [*state.get("command_results", []), *results]
         update["tool_calls"] = budget.used
         update["commands_wait"] = False
@@ -1343,12 +1363,13 @@ class CodeNodes:
         if failed:
             failures = summarize_failures(failed)
             locations = error_locations(root, failures)
-            retry = [c.text for c in commands if c.tier == AUTO]
+            broken = {r.get("by") or r["cmd"] for r in failed}
+            retry = [c.text for c in commands if c.tier == AUTO or c.tier == ASK and c.text in broken]
             note_failure(state, update, failures, failed)
             update.update({"need_repair": True, "feedback": "Chạy lệnh thất bại sau khi áp dụng patch:\n" + failures,
                            "last_errors": ["Chạy lệnh thất bại"], "retry_commands": retry,
                            "focus_lines": {rel: sorted(lines) for rel, lines in locations.items()},
-                           "read_next": list(locations)[:6]})
+                           "read_next": (list(locations) or list(update.get("step_files") or state.get("step_files") or []))[:6]})
             return
         update["retry_commands"] = []
         self.plan_next(state, settings, budget, update)

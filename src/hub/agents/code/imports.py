@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 
 from ... import process
 from ...project_files import iter_project_files
+from .checks import package_json
 
 LABEL = "kiểm tra import mới"
 MAX_FILES = 5000
@@ -63,7 +64,7 @@ def _added(change: dict) -> set[str]:
 
 # --------------------------------------------------------------------------- JavaScript, TypeScript
 def _js(change: dict, places: list[Path]) -> list[str]:
-    added, lines, found = _added(change), change["new_text"].split("\n"), []
+    added, lines, found, packages = _added(change), change["new_text"].split("\n"), [], _packages(change["path"], places)
     for number, line in enumerate(lines, 1):
         text = line.strip()
         if text not in added or text.startswith(("//", "*", "/*", "<!--")) or re.search(r"\btry\b", " ".join(lines[max(0, number - 3):number])):
@@ -71,7 +72,57 @@ def _js(change: dict, places: list[Path]) -> list[str]:
         for spec in _JS_IMPORT.findall(line):
             if not _GENERATED.search(spec) and not _js_file(change["path"], spec, places):
                 found.append(f"{change['path']}:{number}: import `{spec}`: không có file này trong dự án. Sửa đường dẫn, hoặc tạo file đó.")
+        for spec in _JS_PACKAGE.findall(line) if packages is not None else []:
+            name = "/".join(spec.split("/")[:2 if spec.startswith("@") else 1])
+            if name in _NODE or ":" in name or name in packages or any((place / "node_modules" / name).is_dir() for place in places):
+                continue
+            plain = {re.sub(r"\W|_", "", p).casefold(): p for p in packages}
+            near = plain.get(re.sub(r"\W|_", "", name).casefold(), "")
+            found.append(f"{change['path']}:{number}: import `{spec}`: package `{name}` không có trong package.json. "
+                         + (f"Tên đúng là `{near}`." if near else "Sửa tên, hoặc thêm nó vào dependencies."))
     return found
+
+
+_JS_PACKAGE = re.compile(r"""(?:^\s*(?:import|export|\})[^"'`]*?|\brequire\(\s*)["']((?:@[a-z\d][\w.-]*/)?[A-Za-z][\w.-]*(?:/[^"']*)?)["']""")
+_NODE = set("""assert async_hooks buffer child_process cluster console constants crypto dgram diagnostics_channel dns domain events fs http http2 https inspector
+module net os path perf_hooks process punycode querystring readline repl stream string_decoder sys timers tls tty url util v8 vm wasi worker_threads zlib vscode electron bun""".split())
+
+
+def _packages(rel: str, places: list[Path]) -> set[str] | None:
+    """What the package.json next to this file names; None when it cannot be told (no such file, other names set up for folders)."""
+    for place in places:
+        folder = (place / rel).parent
+        while folder == place or place in folder.parents:
+            if (folder / "package.json").is_file():
+                data = package_json(folder)
+                config = "".join(p.read_text(encoding="utf-8", errors="replace") for p in folder.iterdir() if p.is_file() and re.search(r"config[\w.]*\.(?:json|[cm]?[jt]s)$", p.name))
+                if not data or "workspaces" in data or re.search(r"alias|\bpaths\b|baseUrl|moduleNameMapper|externals", config):
+                    return None
+                return {str(data.get("name", ""))} | {n for key, value in data.items() if key.endswith("ependencies") and isinstance(value, dict) for n in value}
+            folder = folder.parent
+    return None
+
+
+_JSX = re.compile(r"</[A-Za-z>]|/>")
+_REACT_IN_SCOPE = re.compile(r"^\s*import\s+(?:\*\s+as\s+)?React\b|@jsxImportSource|@jsxRuntime\s+automatic", re.MULTILINE)
+_JSX_READY = re.compile(r"plugin-react|preact|jsxInject|jsx[\"']?\s*:\s*[\"'](?:automatic|react-jsx)")
+
+
+def jsx_without_react(root: Path, changes: list[dict]) -> dict | None:
+    """Vite before 8 turns <App/> into React.createElement when no plugin says otherwise. The build is green and the page stays
+    white: "React is not defined"."""
+    data = package_json(root)
+    uses = {**(data.get("dependencies") or {}), **(data.get("devDependencies") or {})}
+    vite = re.search(r"\d+", str(uses.get("vite", "")))
+    if "react" not in uses or not vite or int(vite.group()) >= 8 or any("--config" in str(s) or " -c " in str(s) for s in (data.get("scripts") or {}).values()):
+        return None
+    settings = [p for p in Path(root).iterdir() if p.is_file() and re.match(r"(?:vite\.config\.\w+|[tj]sconfig[\w.]*\.json)$", p.name)]
+    if any(_JSX_READY.search(p.read_text(encoding="utf-8", errors="replace")) for p in settings):
+        return None
+    bad = [c["path"] for c in changes if c["path"].endswith((".jsx", ".tsx")) and _JSX.search(c["new_text"]) and not _REACT_IN_SCOPE.search(c["new_text"])]
+    return {"cmd": "kiểm tra JSX có React", "ok": False, "skipped": False,
+            "output": "\n".join(f"{path}:1: dùng JSX nhưng không import React" for path in bad[:6]) + "\nDự án dùng JSX nhưng Vite chưa bật @vitejs/plugin-react. Build vẫn qua nhưng mở lên là trang trắng: "
+                      "«React is not defined». Thêm `import React from 'react'` vào các file đó, hoặc tạo vite.config.js có `plugins: [react()]`."} if bad else None
 
 
 def _js_file(rel: str, spec: str, places: list[Path]) -> bool:

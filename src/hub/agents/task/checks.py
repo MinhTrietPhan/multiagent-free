@@ -12,6 +12,7 @@ import builtins
 import importlib.util
 import re
 import sys
+import unicodedata
 
 from ...schedules import fold
 
@@ -165,6 +166,29 @@ def all_zero(text: str) -> bool:
     """Every figure the result gives is 0: "Doanh thu: 0, Chi phí: 0, Lợi nhuận: 0" is not a report."""
     figures = [re.sub(r"\D", "", x) for x in _FIGURE.findall(text)]
     return len(figures) >= 2 and not any(f.strip("0") for f in figures)
+
+
+# str() of a TypeError, NameError or AttributeError: never the fault of the file the script was reading
+_OWN_BUG = re.compile(r"\bunhashable type|object (?:has no attribute|is not (?:callable|iterable|subscriptable|an iterator)|does not support item)|indices must be |unsupported operand type"
+                      r"|name '\w+' is not defined|cannot access local variable|local variable '\w+' referenced|positional arguments?\b|unexpected keyword argument"
+                      r"|can only concatenate|not supported between instances|expected str, bytes or os\.PathLike|must be (?:str|real number|a string), not ")
+# with its accents: "Lợi nhuận: 240" is no error
+_ERROR_LINE = re.compile(r"^\W*(?:lỗi|error|failed|exception|không (?:thể|(?:đọc|mở|xử lý|tính|chuyển|đổi tên|sao chép|copy|ghi|truy cập)\b[^:]{0,40}\bđược))\b", re.IGNORECASE)
+_NONE_DONE = re.compile(r"(?<![\d.,])0 (?:file|tep|anh|muc|thu muc|dong|tai lieu|video|hoa don)\b")
+
+
+def own_bug(text: str) -> bool:
+    """The script caught its own programming mistake again and again and ended "well": half of what it says, or more, is that mistake."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    bad = sum(bool(_OWN_BUG.search(line)) for line in lines)
+    return bad > 0 and bad * 2 >= len(lines)
+
+
+def nothing_worked(text: str) -> bool:
+    """Every item ended in an error (no permission, a broken file): the script ran, the job is not done."""
+    lines = [unicodedata.normalize("NFC", line) for line in text.splitlines() if line.strip()]
+    bad = [line for line in lines if _ERROR_LINE.search(line)]
+    return bool(bad) and (len(bad) == len(lines) or len(bad) * 2 >= len(lines) and any(_NONE_DONE.search(fold(line).casefold()) for line in lines))
 
 
 def refusals(language: str, code: str) -> list[str]:

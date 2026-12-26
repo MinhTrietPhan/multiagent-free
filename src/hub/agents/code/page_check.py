@@ -195,19 +195,19 @@ def _listened(cdp, index: int) -> bool:
         return True
 
 
-def check_page(root: Path, rel: str, budget: float = BUDGET_SECONDS, screenshot: bool = True) -> PageCheck:
-    """Open one page of the project and try it. Never raises; without a browser only the syntax is checked."""
+def check_page(root: Path, rel: str, budget: float = BUDGET_SECONDS, screenshot: bool = True, blank: bool = False) -> PageCheck:
+    """Open one page of the project and try it. Never raises; without a browser only the syntax is checked. ``blank``: a page with nothing on it is an error."""
     root, result = Path(root).resolve(), PageCheck(rel)
     check_syntax(root, rel, result)
     try:
-        _try_page(root, rel, result, time.monotonic() + budget, screenshot)
+        _try_page(root, rel, result, time.monotonic() + budget, screenshot, blank)
     except Exception as exc:                      # no Playwright, no Chromium, a crash of the browser: say what was done
         if not result.opened:
             result.notes.append(f"không mở được trình duyệt ẩn ({type(exc).__name__}): chỉ kiểm tra cú pháp script")
     return result
 
 
-def _try_page(root: Path, rel: str, result: PageCheck, end: float, screenshot: bool) -> None:
+def _try_page(root: Path, rel: str, result: PageCheck, end: float, screenshot: bool, blank: bool = False) -> None:
     from urllib.parse import quote, unquote, urlparse
 
     from playwright.sync_api import sync_playwright
@@ -262,6 +262,8 @@ def _try_page(root: Path, rel: str, result: PageCheck, end: float, screenshot: b
             result.opened = True
             page.wait_for_timeout(500)
             page.evaluate(_WATCH_JS)
+            if blank and page.evaluate(_BLANK_JS):
+                result.add("trang trắng: mở lên không có chữ, nút hay hình nào")
             if screenshot:
                 shot = _screens_dir() / f"page-{re.sub(r'[^a-z0-9]+', '-', root.name.casefold())}-{time.strftime('%Y%m%d-%H%M%S')}.png"
                 page.screenshot(path=str(shot))
@@ -357,6 +359,34 @@ def without_old_errors(results: list[dict], before: Path) -> list[dict]:
         out.append({**r, "ok": not new, "output": "\n".join(new or r["output"].splitlines()),
                     **({} if new else {"note": "lỗi đã có từ trước lần sửa này: " + r["output"].splitlines()[0][:160]})})
     return out
+
+
+_BUILD_FOLDERS = ("dist", "build", "out")
+_BLANK_JS = """() => !document.body.innerText.trim() && !document.querySelector('canvas, svg, img, video, input, button, iframe')"""
+
+
+def _own_files_there(folder: Path) -> bool:
+    """A page built for a sub-address (`base: "/shop/"`) asks for files that are not at this place: nothing can be said here."""
+    sources = [re.search(r"""\bsrc\s*=\s*["']([^"']+)""", m.group(1)) for m in _SCRIPT.finditer(_read(folder / "index.html"))]
+    return all((folder / s.group(1).lstrip("./")).is_file() for s in sources if s and not re.match(r"(?:https?:)?//", s.group(1)))
+
+
+def built(root: Path, since: float) -> dict | None:
+    """Open what `npm run build` has just written: a green build says nothing about a page that stays white. None = nothing to open."""
+    for name in _BUILD_FOLDERS:
+        folder = Path(root) / name
+        page = folder / "index.html"
+        if not page.is_file() or page.stat().st_mtime < since - 2 or not _own_files_there(folder):
+            continue
+        progress(f"Mở thử {name}/index.html vừa build…")
+        result = check_page(folder, "index.html", blank=True)
+        result.page = f"{name}/index.html"
+        # what only fails because the server behind the page does not run here is not the page's fault
+        server = [e for e in result.errors if e.startswith("không có file") and "." not in e.split(" (trang gọi")[0].rsplit("/", 1)[-1].removeprefix("không có file ")]
+        result.errors = [e for e in result.errors if e not in server and (not server or "ReferenceError" in e) and "Failed to fetch" not in e]
+        # always the same words: the page that opens after a repair takes the place of the one that did not
+        return {**as_result(result), "cmd": f"mở {result.page} vừa build trong trình duyệt ẩn", "seconds": 0.0, "kind": "page"} if result.opened else None
+    return None
 
 
 def run(root: Path, pages: list[str], screenshot: bool = True) -> list[dict]:

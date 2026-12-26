@@ -324,14 +324,17 @@ def build_task_graph(llm_factory=None, runner=None, checkpointer=None):
             return finish(f"Không chạy được script: {exc}", task)
         text, files = _results(done.out)
         empty = done.code == 0 and checks.about_content(task["request"]) and checks.all_zero(_inside(text, files))
-        if done.code == 0 and not empty:
+        bug = done.code == 0 and checks.own_bug(text)
+        if done.code == 0 and not empty and not bug:
             _folder().mkdir(parents=True, exist_ok=True)
             (_folder() / "last.json").write_text(json.dumps({k: task[k] for k in ("request", "code", "language", "title", "steps")}, ensure_ascii=False), encoding="utf-8")
             head = f"✅ {task['title'] or 'Xong'} ({max(1, round(time.time() - started))} giây)"
-            if checks.effects(task["code"]) and not files and _NOTHING.search(fold(text).casefold()) and not _DID.search(fold(text).casefold()):
+            if checks.nothing_worked(text):
+                head = f"⚠️ {task['title'] or 'Script'}: chưa làm được, mục nào cũng báo lỗi."
+            elif checks.effects(task["code"]) and not files and _NOTHING.search(fold(text).casefold()) and not _DID.search(fold(text).casefold()):
                 head = f"ℹ️ {task['title'] or 'Script'}: chạy xong nhưng chưa thay đổi gì."
             return finish(f"{head}\n\n{text or 'Script chạy xong và không in gì.'}", task, files, [[("🔁 Chạy lại", "/task lại")]])
-        why = "Script chạy xong nhưng mọi con số trong kết quả đều là 0, tức là chưa đọc được số liệu thật." if empty else f"Script bị dừng sau {seconds()} giây vì quá lâu." if done.code is None else f"Script lỗi (mã {done.code})."
+        why = "Script chạy xong nhưng mọi con số trong kết quả đều là 0, tức là chưa đọc được số liệu thật." if empty else "Script tự bắt lỗi lập trình của chính nó ở gần như mọi mục, nên kết quả in ra là sai." if bug else f"Script bị dừng sau {seconds()} giây vì quá lâu." if done.code is None else f"Script lỗi (mã {done.code})."
         if task["writes"] >= 3 or not task["used"]:
             return finish(f"❌ {task['title'] or 'Việc này'}: chưa xong. {why}\n\n```\n{text[-1500:] or '(không in gì)'}\n```", task, files)
         if empty and files:

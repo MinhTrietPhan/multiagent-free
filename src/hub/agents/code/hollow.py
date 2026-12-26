@@ -17,6 +17,7 @@ from ...schedules import fold
 from .tools import _is_test_file
 
 NOTE = "Bản nháp có test không kiểm tra kết quả: đã yêu cầu viết lại"
+UNTESTED = "Bản nháp có test không gọi tới hàm chính: đã yêu cầu thêm"
 COPIED = "Bản nháp làm giả kết quả (chép đáp án của test hoặc tự ghi là giả lập): đã yêu cầu viết thật"
 _WEAK = {"assertIsInstance", "assertIsNotNone", "assertNotIsInstance"}
 _KINDS = {"isinstance", "callable", "hasattr", "type", "issubclass"}
@@ -147,6 +148,64 @@ def tests_in(text: str) -> list[ast.AST]:
     except SyntaxError:
         return []
     return [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test")]
+
+
+def _names(tree: ast.AST) -> set[str]:
+    """Every name this code uses (an import alone is no use), under the name it has at home."""
+    real = {a.asname: a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names if a.asname}
+    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    return used | {real[n] for n in used if n in real}
+
+
+def _defs(text: str) -> dict[str, ast.AST]:
+    try:
+        return {n.name: n for n in ast.parse(text).body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    except SyntaxError:
+        return {}
+
+
+def untested(root: Path, changes: list[dict]) -> str:
+    """The new function the others are there for is never called by the new tests: "all green" is about its helpers only. '' = it is."""
+    tests = [c["new_text"] for c in changes if _is_test_file(c["path"]) and c["path"].endswith(".py")]
+    if not tests:
+        return ""
+    tests += [p.read_text(encoding="utf-8", errors="replace") for p in [*Path(root).glob("tests/**/test_*.py"), *Path(root).glob("test_*.py")][:100]]
+    where, uses, fresh = {}, {}, set()
+    for change in changes:
+        if not change["path"].endswith(".py") or _is_test_file(change["path"]):
+            continue
+        if any(Path(change["path"]).name in text for text in tests):         # run as a program by the tests
+            return ""
+        there = Path(root) / change["path"]
+        before = _defs(there.read_text(encoding="utf-8", errors="replace")) if there.is_file() else {}
+        for name, node in _defs(change["new_text"]).items():
+            where[name], uses[name] = change["path"], _names(node) - {name}
+            screen = node.decorator_list or name in {"main", "run", "cli"} or uses[name] & {"input", "argparse"}
+            if name not in before and not name.startswith("_") and not screen:
+                fresh.add(name)
+    outside = {n for n in uses if n in {"main", "run", "cli"}}                # what the program's start calls is still a main function
+    called = set().union(*(names for name, names in uses.items() if name not in outside)) if uses else set()
+    tops = [n for n in fresh if n not in called]
+    if not tops:
+        return ""
+
+    def reach(name: str) -> int:
+        seen, todo = {name}, [name]
+        while todo:
+            new = (uses[todo.pop()] & uses.keys()) - seen
+            seen, todo = seen | new, [*todo, *new]
+        return len(seen)
+    most = max(map(reach, tops))
+    tested = set()
+    for text in tests:
+        try:
+            tested |= _names(ast.parse(text))
+        except SyntaxError:
+            return ""
+    main = sorted(n for n in tops if reach(n) == most)
+    if any(n in tested for n in main):
+        return ""
+    return f"Test chưa gọi tới {', '.join(main[:3])} ({where[main[0]]}): đó là hàm chính, test hiện có chỉ thử phần khác nên hàm chính sai vẫn xanh"
 
 
 def empty_tests(root: Path, changes: list[dict]) -> str:
