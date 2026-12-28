@@ -13,4 +13,4 @@ code --install-extension agent-hub-vscode-0.3.0.vsix --force
 ```
 
 Rồi đặt `agentHub.pythonPath` và `agentHub.hubDir` trong Settings và chạy **Developer: Reload Window**. Chi tiết: mục
-"Cài đặt → Bước 5" và "VS Code" trong README của agent-hub.
+`docs/cai-dat.md` (Bước 5) và `docs/vscode.md` của agent-hub.
