@@ -18,13 +18,19 @@ from pathlib import Path
 
 from ... import cancel, windows
 from ...memory.store import data_dir
+from ...progress import report as progress
 
 MAX_ROWS = 260
 ANSWER_SECONDS = 12
+PATIENCE = 60                            # seconds to wait for the user's hands to leave the mouse
 
 
 class PcError(RuntimeError):
     pass
+
+
+class InUse(PcError):
+    """Somebody is using the mouse or the keyboard: theirs comes first."""
 
 
 # Reads one JSON request per line, answers one JSON line. ASCII only: Windows PowerShell reads a file without a mark as ANSI.
@@ -220,22 +226,30 @@ class Driver:
 
     def _follow(self) -> None:
         """A dialog the program opened comes before its main window; when it closes, back to the main one."""
-        mine = [w for w in windows.open_windows() if w.pid == self.pid]
+        mine = [w for w in windows.open_windows() if w.pid == self.pid or w.handle == self.main]
         fresh = next((w for w in mine if w.handle not in self.known), None)
         alive = {w.handle for w in mine}
         self.handle = fresh.handle if fresh else self.main if self.main in alive else next(iter(alive), 0)
         if not self.handle:
             raise PcError("cửa sổ của ứng dụng đã đóng")
+        self.handle = windows.blocked_by(self.handle) or self.handle      # a question that was open before the hub came
 
     def look(self) -> dict:
         self._follow()
         windows.unfold(self.handle)                      # a minimized window shows nothing of its content
-        page = self._ask(do="look", handle=self.handle, max=MAX_ROWS)
-        for _again in range(8 if self.handle != self._seen else 0):
-            cancel.sleep(0.7)                            # a program with a web page inside builds its list when first asked
-            before, page = len(page["rows"]), self._ask(do="look", handle=self.handle, max=MAX_ROWS)
-            if len(page["rows"]) == before and _again:
+        tries, before = 10 if self.handle != self._seen else 1, -1
+        for left in reversed(range(tries)):
+            try:
+                page = self._ask(do="look", handle=self.handle, max=MAX_ROWS)
+            except PcError:                              # the logo of a program that starts goes away while it is read
+                if not left:
+                    raise
+                page = {"rows": []}
+            if not left or len(page["rows"]) == before and left < tries - 2 and any(r.get("n") for r in page["rows"]):
                 break
+            before = len(page["rows"])
+            cancel.sleep(0.7)                            # a program with a web page inside builds its list when first asked
+            self._follow()
         self._seen = self.handle
         page["dialog"] = self.handle != self.main
         return page
@@ -263,6 +277,56 @@ class Driver:
         if not windows.press(self.handle, keys[key.casefold()]):
             raise PcError("cửa sổ khác vừa nhảy lên trước nên tôi không nhấn phím")
         time.sleep(0.4)
+
+    # -- by looking (sight.py): the real mouse and keyboard, so the window must be in front
+    def see(self) -> str:
+        """A picture of the window as it is now."""
+        self._follow()
+        windows.unfold(self.handle)
+        for _try in range(4):
+            if path := windows.picture(self.handle):
+                return path
+            cancel.sleep(0.7)                            # nothing drawn yet
+        raise PcError("không chụp được cửa sổ này (ứng dụng không cho chụp hoặc đang tối đen)")
+
+    def touch(self, do: str, box: list[int] | None = None, text: str = "") -> None:
+        """``box``: [top, left, bottom, right] in thousandths of the picture."""
+        if do == "wait":
+            self.act("wait", None, text)
+            return
+        for waited in range(2 * PATIENCE):
+            if not windows.person_active():
+                break
+            if waited == 4:
+                progress("Chờ bạn ngừng dùng chuột…")
+            cancel.sleep(0.5)
+        else:
+            raise InUse("máy đang có người dùng chuột hoặc bàn phím nên tôi không giành. Khi rảnh tay, nhắn `/pc làm tiếp việc vừa rồi`")
+        if windows.locked():
+            raise PcError("máy đang khoá màn hình nên không bấm chuột được")
+        if windows.front() != self.handle and not windows.show(self.handle):
+            raise PcError("không đưa được cửa sổ lên trước để bấm")
+        try:
+            self._touch(do, box, text)
+        finally:
+            windows.mark_input()
+        cancel.sleep(0.8)
+
+    def _touch(self, do: str, box: list[int] | None, text: str) -> None:
+        if do in {"click", "double"}:
+            done = windows.click(self.handle, (box[1] + box[3]) / 2000, (box[0] + box[2]) / 2000, twice=do == "double")
+            why = "chỗ đó đang bị cửa sổ khác che"
+        elif do == "type":
+            done, why = windows.write(self.handle, text), "cửa sổ khác vừa nhảy lên trước nên tôi không nhập"
+        elif do == "scroll":
+            done, why = windows.wheel(self.handle, text.casefold() == "up"), "cửa sổ khác đang che"
+        else:
+            keys = {"enter": "enter", "escape": "esc", "esc": "esc", "up": "up", "down": "down", "left": "left", "right": "right", "space": "space", "tab": "tab"}
+            if text.casefold() not in keys:
+                raise PcError(f"không nhấn được phím «{text[:20]}»")
+            done, why = windows.press(self.handle, keys[text.casefold()]), "cửa sổ khác vừa nhảy lên trước nên tôi không nhấn phím"
+        if not done:
+            raise PcError(why)
 
     def picture(self) -> str:
         """A picture of this window only, for the user; '' when it cannot be taken."""

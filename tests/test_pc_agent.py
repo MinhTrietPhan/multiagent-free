@@ -253,10 +253,11 @@ def test_usage_question_limits_and_loops(run, monkeypatch):
     assert "hết 2 lượt" in run(studio, do(("scroll", "", "down")), do(("scroll", "", "up")))("/pc pmt studio: kéo mãi")
 
 
-def test_program_without_readable_buttons(run):
+def test_program_without_readable_buttons_when_pictures_are_off(run, monkeypatch):
     class Game(Studio):
         def rows(self):
             return []
+    monkeypatch.setenv("HUB_IMAGES", "false")
     assert "không điều khiển được" in run(Game())("/pc pmt studio: chơi đi")
 
 

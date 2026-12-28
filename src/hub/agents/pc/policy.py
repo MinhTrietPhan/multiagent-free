@@ -19,6 +19,12 @@ _RISKY = re.compile(
     r"xac nhan|confirm|duyet|approve|dong y|chap nhan|agree|accept|cho phep|allow|grant|authorize|"
     r"huy (?:lich|dang ky|lien ket|ket noi)|ngat ket noi|disconnect|unlink|dang xuat|log ?out|sign ?out|thoat|exit|quit|"
     r"khoi dong lai|restart|shut ?down|cai dat ngay|install|chia se|share|goi (?:dien|thoai|video)|call|ket ban|chan|block|chuyen tiep|forward)\b")
+# starts something long or costly, or clears more than one can see: in any program, not only in the ones with a profile
+_BIG = re.compile(
+    r"\b(?:don (?:o dia|dep|rac|sach|bo nho)|lam sach|giai phong|clean ?up|clean(?= |$)|empty|purge|wipe|"
+    r"de (?:app|may|ai|he thong) (?:tu )?(?:dong )?lam|chay (?:tat ca|het|hang loat)|run all|xuat (?:video|tat ca|hang loat)|export all|"
+    r"(?:bat dau|start) (?:lam|xuat|render\w*|ghi|quay|phat|tai|chay|dao tao|recording|streaming|virtual camera|training|mining)|"
+    r"render (?:image|animation|video|all|hinh|anh)|phat truc tiep|go live|livestream|nang cap|upgrade)\b")
 _SECRET = re.compile(r"\b(?:mat khau|password|passcode|otp|ma (?:xac minh|xac thuc|pin)|pin|cvv|cvc|so the|card number|so tai khoan|account number|"
                      r"cccd|cmnd|can cuoc|ho chieu|passport|api ?key|secret|token|khoa (?:api|gemini|pexels|pixabay))\b")
 _SEARCH = re.compile(r"\b(?:tim|search|find|filter|loc)\b")
@@ -34,6 +40,8 @@ def refuse(program: str) -> str:
         return "Tôi không điều khiển cửa sổ dòng lệnh, trình sửa code hay công cụ hệ thống. Dùng `/run` để chạy lệnh, `/code` để sửa code."
     if name == "explorer":
         return "Tôi không điều khiển cửa sổ thư mục. Tìm và gửi file: `/find <tên file>`."
+    if re.search(r"immersivecontrolpanel|systemsettings|sechealthui", name):
+        return "Cài đặt và phần bảo mật của Windows thì bạn tự chỉnh, tôi không bấm trong đó. Âm lượng, độ sáng, wifi, bluetooth: cứ nhắn tôi."
     if _VAULTS.search(name):
         return "Tôi không điều khiển ứng dụng giữ mật khẩu, ví hoặc giao dịch."
     return ""
@@ -43,8 +51,9 @@ def words(element: dict) -> str:
     return " ".join(fold(element.get("name", "")).split())
 
 
-def judge(do: str, element: dict | None, text: str, profile: dict) -> tuple[str, str]:
-    """(OK | ASK | USER, why)"""
+def judge(do: str, element: dict | None, text: str, profile: dict, big: bool = False) -> tuple[str, str]:
+    """(OK | ASK | USER, why). ``big``: the model itself says that this starts something long, costly or hard to undo. It can
+    only add a question, never take one away."""
     if do in {"wait", "scroll"}:
         return OK, ""
     if do == "press":
@@ -70,4 +79,8 @@ def judge(do: str, element: dict | None, text: str, profile: dict) -> tuple[str,
             return USER, f"«{element['name']}» dùng tài khoản của bạn để đăng nhập"
         if _RISKY.search(name):
             return ASK, f"{'tick' if do == 'check' else 'bỏ tick' if do == 'uncheck' else 'bấm'} «{element['name']}»"
+        if _BIG.search(name):
+            return ASK, f"bấm «{element['name']}» (có thể chạy lâu, tốn hạn mức hoặc khó lấy lại)"
+    if big:
+        return ASK, f"bấm «{element['name']}» (có thể chạy lâu, tốn hạn mức hoặc khó lấy lại)"
     return OK, ""

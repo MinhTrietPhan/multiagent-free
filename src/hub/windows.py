@@ -18,9 +18,11 @@ class Window:
     pid: int
     program: str                # "chrome", "winword"…
     minimized: bool = False
+    path: str = ""              # the program file
 
 
-_HIDDEN = {"textinputhost", "applicationframehost", "shellexperiencehost", "searchhost", "startmenuexperiencehost", "systemsettings"}
+_FRAME = "applicationframehost"        # draws the frame of every program from the Microsoft Store; the program itself is inside
+_HIDDEN = {"textinputhost", _FRAME, "shellexperiencehost", "searchhost", "startmenuexperiencehost", "systemsettings"}
 
 
 def supported() -> bool:
@@ -44,7 +46,7 @@ def _api():
     return ctypes, wintypes, user32, kernel32
 
 
-def _program(api, pid: int) -> str:
+def _program_file(api, pid: int) -> str:
     ctypes, wintypes, _user32, kernel32 = api
     handle = kernel32.OpenProcess(0x1000, False, pid)              # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
@@ -52,9 +54,40 @@ def _program(api, pid: int) -> str:
     try:
         size, buffer = wintypes.DWORD(600), ctypes.create_unicode_buffer(600)
         found = kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size))
-        return os.path.splitext(os.path.basename(buffer.value))[0].lower() if found else ""
+        return buffer.value if found else ""
     finally:
         kernel32.CloseHandle(handle)
+
+
+def _name(path: str) -> str:
+    return os.path.splitext(os.path.basename(path))[0].lower()
+
+
+def _program(api, pid: int) -> str:
+    return _name(_program_file(api, pid))
+
+
+_inside: dict[int, int] = {}                                       # frame → pid of the program in it: a minimized one hides it
+
+
+def _tenant(api, frame: int, host: int) -> int:
+    """The process whose window sits in this frame of a Store program; 0 when nobody is in it."""
+    ctypes, wintypes, user32, _kernel32 = api
+    pids: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(child, _param):
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(child, ctypes.byref(pid))
+        if pid.value and pid.value != host:
+            pids.append(pid.value)
+        return not pids
+
+    user32.EnumChildWindows.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.LPARAM]
+    user32.EnumChildWindows(frame, ctypes.cast(each, ctypes.c_void_p), 0)
+    if pids:
+        _inside[frame] = pids[0]
+    return pids[0] if pids else _inside.get(frame, 0)
 
 
 def _cloaked(ctypes, handle) -> bool:
@@ -81,13 +114,29 @@ def open_windows() -> list[Window]:
             text, pid = ctypes.create_unicode_buffer(length + 1), wintypes.DWORD()
             user32.GetWindowTextW(handle, text, length + 1)
             user32.GetWindowThreadProcessId(handle, ctypes.byref(pid))
-            program = _program(api, pid.value)
-            if text.value.strip() and text.value != "Program Manager" and program not in _HIDDEN:
-                found.append(Window(int(handle), text.value.strip(), pid.value, program, bool(user32.IsIconic(handle))))
+            owner = pid.value
+            path = _program_file(api, owner)
+            if _name(path) == _FRAME and (tenant := _tenant(api, int(handle), owner)):
+                owner, path = tenant, _program_file(api, tenant)
+            if text.value.strip() and text.value != "Program Manager" and _name(path) not in _HIDDEN:
+                found.append(Window(int(handle), text.value.strip(), owner, _name(path), bool(user32.IsIconic(handle)), path))
         return True
 
     user32.EnumWindows(each, 0)
     return found
+
+
+def blocked_by(handle: int) -> int:
+    """The dialog that keeps this window from being used; 0 when it can be used (or nothing is known)."""
+    if not supported() or not handle:
+        return 0
+    _ctypes, wintypes, user32, _kernel32 = _api()
+    user32.IsWindowEnabled.argtypes = [wintypes.HWND]
+    user32.GetWindow.restype, user32.GetWindow.argtypes = wintypes.HWND, [wintypes.HWND, wintypes.UINT]
+    if user32.IsWindowEnabled(handle):
+        return 0
+    dialog = int(user32.GetWindow(handle, 6) or 0)                 # GW_ENABLEDPOPUP
+    return dialog if dialog != handle and user32.IsWindowVisible(dialog) else 0
 
 
 def front() -> int:
@@ -159,7 +208,7 @@ def wait_new(before: set[int], wanted, seconds: float = 6, listing=None) -> Wind
 
 
 # --------------------------------------------------------------------------- keys for one window
-_KEYS = {"ctrl": 0x11, "enter": 0x0D, "esc": 0x1B, "delete": 0x2E, "shift": 0x10, ",": 0xBC, ".": 0xBE, **{c: ord(c.upper()) for c in "cfklnw"}}
+_KEYS = {"ctrl": 0x11, "enter": 0x0D, "esc": 0x1B, "delete": 0x2E, "shift": 0x10, "space": 0x20, "tab": 0x09, "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, ",": 0xBC, ".": 0xBE, **{c: ord(c.upper()) for c in "cfklnw"}}
 
 
 def covers_screen(handle: int) -> bool:
@@ -214,6 +263,106 @@ def write(handle: int, text: str) -> bool:
     return sent == len(events)
 
 
+# --------------------------------------------------------------------------- the mouse, for windows whose buttons cannot be read
+_ours = 0                                                          # when Windows saw our own last click or key
+
+
+def _last_input() -> int:
+    import ctypes
+    from ctypes import wintypes
+
+    class Last(ctypes.Structure):
+        _fields_ = [("size", wintypes.UINT), ("tick", wintypes.DWORD)]
+    last = Last(8, 0)
+    ctypes.windll.user32.GetLastInputInfo(ctypes.byref(last))
+    return last.tick
+
+
+def person_active(seconds: float = 2) -> bool:
+    """Somebody uses the mouse or the keyboard right now (what the hub itself pressed does not count)."""
+    if not supported():
+        return False
+    import ctypes
+    last = _last_input()
+    return last != _ours and (ctypes.windll.kernel32.GetTickCount() - last) & 0xFFFFFFFF < seconds * 1000
+
+
+def mark_input() -> None:
+    """What was pressed until now was the hub."""
+    global _ours
+    if supported():
+        time.sleep(0.03)
+        _ours = _last_input()
+
+
+class _RealPixels:
+    """Sizes and places in real pixels, also on a screen with 125% or 150%."""
+
+    def __init__(self, ctypes, user32):
+        self.set = user32.SetThreadDpiAwarenessContext
+        self.set.restype, self.set.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+
+    def __enter__(self):
+        self.before = self.set(-4)                                 # PER_MONITOR_AWARE_V2
+
+    def __exit__(self, *_error):
+        self.set(self.before)
+
+
+def _spot(handle: int, x: float, y: float):
+    """The point (0–1 of the width and height) of this window on the screen; None when another window is there."""
+    ctypes, wintypes, user32, _kernel32 = _api()
+    rect = wintypes.RECT()
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    user32.WindowFromPoint.restype, user32.WindowFromPoint.argtypes = wintypes.HWND, [wintypes.POINT]
+    user32.GetAncestor.restype, user32.GetAncestor.argtypes = wintypes.HWND, [wintypes.HWND, wintypes.UINT]
+    if not user32.GetWindowRect(handle, ctypes.byref(rect)):
+        return None
+    point = wintypes.POINT(round(rect.left + x * (rect.right - rect.left)), round(rect.top + y * (rect.bottom - rect.top)))
+    under = user32.WindowFromPoint(point)
+    return point if under and int(user32.GetAncestor(under, 2) or 0) == handle else None
+
+
+def click(handle: int, x: float, y: float, twice: bool = False) -> bool:
+    """Click this point of the window in front, then put the mouse back. False, and nothing is clicked, when the window is not in
+    front or something else covers that point."""
+    if not handle or front() != handle:
+        return False
+    ctypes, wintypes, user32, _kernel32 = _api()
+    with _RealPixels(ctypes, user32):
+        point, old = _spot(handle, x, y), wintypes.POINT()
+        if point is None:
+            return False
+        user32.GetCursorPos(ctypes.byref(old))
+        user32.SetCursorPos(point.x, point.y)
+        time.sleep(0.12)                                           # many programs light a button up before it can be pressed
+        for _time in range(2 if twice else 1):
+            user32.mouse_event(0x0002, 0, 0, 0, 0)
+            time.sleep(0.05)
+            user32.mouse_event(0x0004, 0, 0, 0, 0)
+            time.sleep(0.06)
+        time.sleep(0.1)
+        user32.SetCursorPos(old.x, old.y)
+    return True
+
+
+def wheel(handle: int, up: bool) -> bool:
+    """Turn the wheel over the middle of the window in front."""
+    if not handle or front() != handle:
+        return False
+    ctypes, wintypes, user32, _kernel32 = _api()
+    with _RealPixels(ctypes, user32):
+        point, old = _spot(handle, 0.5, 0.5), wintypes.POINT()
+        if point is None:
+            return False
+        user32.GetCursorPos(ctypes.byref(old))
+        user32.SetCursorPos(point.x, point.y)
+        user32.mouse_event(0x0800, 0, 0, (600 if up else -600) & 0xFFFFFFFF, 0)
+        time.sleep(0.15)
+        user32.SetCursorPos(old.x, old.y)
+    return True
+
+
 # --------------------------------------------------------------------------- looking into a window (the /pc agent)
 def unfold(handle: int) -> bool:
     """Bring a minimized window back behind the others, without taking the keyboard from whoever is typing."""
@@ -236,6 +385,11 @@ def picture(handle: int) -> str:
     except ImportError:
         return ""
     ctypes, wintypes, user32, _kernel32 = _api()
+    with _RealPixels(ctypes, user32):
+        return _picture(handle, Image, ctypes, wintypes, user32)
+
+
+def _picture(handle: int, Image, ctypes, wintypes, user32) -> str:
     gdi = ctypes.WinDLL("gdi32")
     for name in ("CreateCompatibleDC", "CreateCompatibleBitmap", "SelectObject"):
         getattr(gdi, name).restype = wintypes.HANDLE
@@ -274,7 +428,7 @@ def picture(handle: int) -> str:
         return ""                                                  # one flat colour: the program did not draw itself
     from .agents.browse.page import _keep_last, _screens_dir
     folder = _screens_dir()
-    path = folder / f"window-{time.strftime('%Y%m%d-%H%M%S')}.png"
+    path = folder / f"window-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() // 1_000_000 % 1000:03d}.png"
     image.save(path)
     _keep_last(folder)
     return str(path)

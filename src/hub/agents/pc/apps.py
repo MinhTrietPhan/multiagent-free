@@ -23,6 +23,17 @@ def open_window(name: str):
     return next((w for w in windows.open_windows() if _named(name, w)), None)
 
 
+def _own(app: dict, window) -> bool:
+    """The window belongs to this installed program, whatever its title says ("OBS 32.1.2 - Profile…", "Máy tính")."""
+    if package := re.fullmatch(r"([\w.-]+)_\w{13}![\w.]+", app["id"]):                       # from the Microsoft Store
+        return f"\\{package[1].casefold()}_" in window.path.casefold()
+    return bool(program := _program(app)) and app["id"].casefold().endswith(".exe") and program.casefold() == window.program
+
+
+def _program(app: dict) -> str:
+    return re.sub(r"\.exe$", "", re.split(r"[\\/]", app["id"])[-1], flags=re.IGNORECASE)
+
+
 def installed(name: str) -> dict | None:
     for refresh in (False, True):                        # installed since the list was read
         found = desktop.match_apps(name, desktop.installed_apps(refresh=refresh))
@@ -51,13 +62,16 @@ def reach(name: str) -> dict:
         app = installed(name)
         if app is None:
             raise PcError(f"Không thấy ứng dụng «{name}» đang mở hay đã cài trên máy. Xem cửa sổ đang mở: /status")
-        program = re.sub(r"\.exe$", "", re.split(r"[\\/]", app["id"])[-1], flags=re.IGNORECASE)
-        if why := refuse(program):
+        if why := refuse(_program(app)):
             raise PcError(why)
+        window = next((w for w in windows.open_windows() if _own(app, w)), None)
+    if window is None:
         before = {w.handle for w in windows.open_windows()}
         if error := desktop.launch(app):
             raise PcError(error)
-        window = windows.wait_new(before, lambda w: w.handle not in before and (_named(app["name"], w) or _named(name, w)), START_SECONDS)
+        window = windows.wait_new(before, lambda w: w.handle not in before and (_own(app, w) or _named(app["name"], w) or _named(name, w)), START_SECONDS)
+        if window is None:                               # started by another program (a launcher): its name must still say so
+            window = next((w for w in windows.open_windows() if w.handle not in before and desktop._same_app(app["name"], w)), None)
         if window is None:
             raise PcError(f"Đã gọi mở {app['name']} nhưng sau {START_SECONDS} giây chưa thấy cửa sổ của nó.")
     if why := refuse(window.program):
