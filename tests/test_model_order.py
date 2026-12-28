@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime
 
+import pytest
 from langchain_core.messages import AIMessage
 
 from hub.config import best_first
@@ -38,11 +40,13 @@ def test_out_of_quota_goes_down_then_back_up(monkeypatch):
     assert router.invoke("hi once more").content == "từ gemini-3.8-flash"
 
 
-def test_a_model_the_key_cannot_use_rests_until_the_reset():
+@pytest.mark.parametrize("now, rest", [(datetime(2026, 1, 5, 12, 0), 12 * 3600 + 5), (datetime(2026, 1, 5, 23, 52), 8 * 60 + 5)])
+def test_a_model_the_key_cannot_use_rests_until_the_reset(monkeypatch, now, rest):
+    monkeypatch.setattr("hub.usage._pacific_now", lambda: now)             # the quota comes back at midnight in California
     missing = RuntimeError("404 NOT_FOUND. {'error': {'code': 404, 'message': 'This model models/gemini-2.5-pro is not found'}}")
     zero = RuntimeError("429 RESOURCE_EXHAUSTED quota_metric: generate_content_free_tier_requests, limit: 0, model: x")
     assert is_missing_model_error(missing) and is_retryable_error(missing) and is_missing_model_error(zero)
-    assert cooldown_seconds(missing) > 600 and cooldown_seconds(zero) > 600
+    assert cooldown_seconds(missing) == cooldown_seconds(zero) == rest
     assert not is_missing_model_error(RuntimeError("429 RESOURCE_EXHAUSTED limit: 15, retry in 20s"))
     first, second = Model("gemini-2.5-pro", missing), Model("gemini-2.5-flash")
     assert ModelRouter([first, second], tracker=UsageTracker()).invoke("hi").content == "từ gemini-2.5-flash"
