@@ -377,6 +377,9 @@ def open_command(arg: str, opener=None, fetch=_search_page) -> str:
         return ("Dùng: /open <tên trang | link | từ khoá>. Ví dụ: /open youtube, /open vnexpress.net, "
                 f"/open thời tiết hôm nay.\nTên có sẵn: {names}… (thêm tên riêng bằng HUB_OPEN_SITES)")
     folded = fold(target)
+    from . import browser_tab
+    if folded in browser_tab.NEW_TAB:                          # not words to search for
+        return browser_tab.new()
     if _YOUTUBE.search(folded) and folded not in sites():      # "/open let it go trên youtube": play it
         query = " ".join(w for w, f in zip(target.split(), folded.split())
                          if f not in {"youtube", "yt"} and not (f in {"tren", "tu", "o"}

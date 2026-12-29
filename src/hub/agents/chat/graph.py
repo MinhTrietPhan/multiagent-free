@@ -462,7 +462,7 @@ def build_chat_graph(llm_factory=get_llm, tools_provider=None, caller=None, chec
     def act(state) -> dict:
         """Run the commands. Shown to the user at once, unless the model asked to read them or something failed."""
         look = state.get("act_kind") == "look" or _wants_advice(_last_user_text(state), state.get("act_pending") or [])
-        results = hands.run(state.get("act_pending") or [], _said(state), look=look, asked=_said(state, last=2))
+        results = hands.run(hands.fresh(state.get("act_pending") or [], state.get("act_log") or [], look), _said(state), look=look, asked=_said(state, last=2))
         log = [*(state.get("act_log") or []),
                *({"command": r.command, "ok": r.ok, "text": hands.for_model(r, look), "said": r.text} for r in results)]
         shown = [*(state.get("act_shown") or []),

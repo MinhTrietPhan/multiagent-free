@@ -65,6 +65,8 @@ def judge(do: str, element: dict | None, text: str, profile: dict, big: bool = F
     name = words(element)
     if element.get("secret") or do == "type" and _SECRET.search(name):
         return USER, f"ô «{element['name']}» là mật khẩu, khoá, mã xác minh hoặc giấy tờ"
+    if do == "type" and element["role"] == "Document" and element.get("value"):
+        return ASK, f"thay toàn bộ chữ đang có trong «{element['name']}» bằng chữ mới"       # typing replaces: this may be a file of theirs
     if do in {"type", "select"}:
         return OK, ""
     for pattern, why in profile.get("ask", {}).items():

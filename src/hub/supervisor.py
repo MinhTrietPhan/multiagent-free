@@ -383,6 +383,9 @@ def keyword_route(request: str, names: list[str], last_agent: str | None = None,
     if "pc" in names and not _URL.search(text):
         from .agents.pc.apps import split
         if not _DATA_FILE.search(text) and split(original) and not (in_project and _has(text, _CODE_NOUNS)):
+            from .write_into import for_chat
+            if "chat" in names and for_chat(original):
+                return "chat"           # "mở word rồi viết một bài thơ": it thinks of the text, /viet writes it into a new page
             return "pc"                 # "vào PMT Studio tạo video …": a program on this computer, when there is one
     if "task" in names and not _URL.search(text):
         from .agents.task.words import wants_task

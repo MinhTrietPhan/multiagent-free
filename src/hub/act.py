@@ -45,6 +45,10 @@ ACTIONS: dict[str, tuple[str, str]] = {
     "info": ("mạng | tốc độ mạng | cpu: mạng đang dùng và IP, đo tốc độ mạng, chương trình nào đang tốn CPU", READ),
     "win": ("desktop | to <ứng dụng> | nhỏ <ứng dụng> | trái <ứng dụng> | phải <ứng dụng> | kia <ứng dụng> | đôi <ứng dụng>, <ứng dụng>: xếp cửa sổ (desktop: thu nhỏ hết; kia: sang màn hình kia)", READ),
     "clip": ("[chữ]: chép chữ vào clipboard của máy; trống: đọc clipboard gửi cho người dùng", ""),
+    "viet": ("notepad | <chữ>, hoặc word | <chữ>: tự mở ứng dụng rồi ghi chữ vào một trang MỚI (không cần /app trước); xuống dòng viết \\n. Người dùng nhờ viết bài, thơ, thư vào đó thì "
+             "bạn tự soạn rồi ghi cả bài bằng lệnh này. Chưa rõ cần ghi gì thì hỏi lại", ""),
+    "tab": ("mới | mới | <chữ> (mở tab trống trong trình duyệt, gõ chữ vào thanh địa chỉ) | full <trang> (vd full netflix: phóng trang đó ra toàn màn hình; trống: trang đang mở) | thoát. "
+            "YouTube thì dùng /media full", READ),
     "record": ("<số giây>: quay video màn hình gửi cho người dùng", ""),
     "kill": ("<tên ứng dụng>: tắt hẳn một ứng dụng bị treo (người dùng xác nhận)", ""),
     "file": ("gộp 2 file pdf trong downloads | tách trang 1-3 của <file> | đổi <ảnh> sang jpg|png|webp|pdf | giảm dung lượng ảnh <ảnh> | nén thư mục <tên> | giải nén <file> | "
@@ -201,6 +205,15 @@ _THIS_WINDOW = re.compile(r"\b(?:hien tai|dang (?:mo|hien|xem|o tren)|man hinh|t
 _WATCH = re.compile(r"\b(?:xem|coi|ca nhac|ca si|karaoke|trailer|mv|remix|lofi|podcast|hoat hinh|cartoon|ru ngu|giai tri|thu gian|buon|chan|song|music|watch)\b")
 
 
+# The user named another place: YouTube is no answer to "bật full màn netflix"
+_ELSEWHERE = re.compile(r"\b(?:tab|notepad|word|excel|powerpoint|netflix)\b")
+_ABOUT_VIDEO = re.compile(r"\b(?:youtube|yt|video|clip|nhac|bai|ca khuc|kenh|mv|karaoke)\b")
+
+
+def _is_youtube(name: str, folded: str) -> bool:
+    return name == "youtube" or name == "open" and folded in {"youtube", "yt"} or name == "media" and folded in {"show", "full"}
+
+
 _HOME = re.compile(r"(?:https?://)?(?:www\.)?([a-z0-9-]{4,})\.(?:com|vn|net|org|com\.vn|edu\.vn|gov\.vn)/?$", re.IGNORECASE)
 
 
@@ -212,6 +225,8 @@ def _home_of_a_named_site(link: str, wanted: str) -> bool:
 
 
 _TOPICS = {
+    "viet": re.compile(r"\b(?:viet|ghi|dien|go|nhap|danh|chep|soan|dan|note|notepad|word|docx?|van ban|so tay)\b"),
+    "tab": re.compile(r"\b(?:tab|the|trang|web|trinh duyet|chrome|edge|full|toan|kin|phong|man hinh)\b"),
     "set": re.compile(r"\b(?:sang|toi|do sang|mic|micro|bluetooth|ngu|thuc|tieng|am|on|nghe|giao dien|che do|cai dat|setting|thung rac|rac|man hinh|choi|mat)\b"),
     "win": re.compile(r"\b(?:cua so|man hinh|desktop|thu nho|phong|to|nho|sang|qua|ben|trai|phai|chia|an|hien|canh)\b"),
     "clip": re.compile(r"\b(?:clipboard|copy|chep|dan|paste|bo nho tam)\b"),
@@ -246,6 +261,9 @@ def problem(command: str, said: str, look: bool = False, asked: str | None = Non
         host = re.sub(r"^(?:https?://)?(?:www\.)?", "", link.lower()).split("/")[0]
         if link.lower().rstrip(".,/") not in said.lower() and not (host in said.lower() and "?" not in link and "/" not in link.split("//")[-1].rstrip("/")):
             return f"link {link[:80]} không do người dùng đưa", False
+    last = wanted.strip().splitlines()[-1] if wanted.strip() else ""
+    if _is_youtube(name, folded) and _ELSEWHERE.search(last) and not _ABOUT_VIDEO.search(last):
+        return "người dùng không nói tới YouTube. Trang khác: /tab full <trang>, /tab mới, /open <trang>", False
     if name == "youtube" and arg and not (_PLAYING.search(wanted) or _WATCH.search(wanted)):
         return "cần bạn bấm xác nhận", True                  # "tìm ngách faceless" is a question, not "play something"
     if name == "media" and folded != "status" and not _PLAYING.search(wanted):
@@ -315,6 +333,17 @@ def run(commands: list[str], said: str, look: bool = False, ctx: quick.Context |
             continue
         out.append(Result(command, str(reply), getattr(reply, "ok", True), True, [str(f) for f in getattr(reply, "files", [])],
                           getattr(reply, "buttons", [])))
+    return out
+
+
+def fresh(commands: list[str], log: list[dict], look: bool = False) -> list[str]:
+    """Without what this turn already did, or already asks the user: a model that tries again after one line failed writes
+    all its lines again. Pressing "next" twice in one answer is meant, and reading again (``look``) changes nothing."""
+    before, out = set() if look else {i["command"].strip() for i in log if i["ok"]}, []
+    for command in commands:
+        if command.strip() in before or command in out and not command.startswith("/media "):
+            continue
+        out.append(command)
     return out
 
 

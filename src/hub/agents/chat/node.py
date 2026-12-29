@@ -60,6 +60,7 @@ CAPABILITIES = """\
 - Tạo PROJECT_CONTEXT.md cho dự án: `/context`.
 - Phát YouTube trong Chrome của người dùng (một tab, video sau dùng lại tab đó), tự lên trước và toàn màn hình: nói "mở youtube …", "tìm video …" (hiện 5 video để chọn),
   "toàn màn hình", "video tiếp theo", "đưa youtube lên màn hình", "đóng youtube" (không tốn request).
+- Ghi chữ vào trang mới của Notepad, Word (`/viet`, không đụng file đang mở); trong trình duyệt: mở tab mới, gõ chữ, phóng một trang như Netflix ra toàn màn hình (`/tab`).
 - Loa của máy: `/loa` xem và chuyển, hoặc nói "chuyển loa sang main"; âm lượng: "âm lượng 40%".
 - Biết máy đang thế nào: `/status` (CPU, RAM, pin, cửa sổ đang mở, ứng dụng nào đang chạy); nhìn màn hình rồi trả lời: `/look màn hình báo lỗi gì` (1 request).
 - Chỉnh máy tính bằng lời, 0 request: độ sáng, micro, tiếng từng ứng dụng, giao diện tối/sáng, Bluetooth, giữ máy thức (`/set`); mạng, tốc độ mạng, cái gì tốn CPU (`/info`);

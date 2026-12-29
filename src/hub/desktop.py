@@ -195,6 +195,8 @@ def installed_apps(refresh: bool = False) -> list[dict]:
 def match_apps(query: str, apps: list[dict]) -> list[tuple[int, dict]]:
     """(score, app) best first: 100 the whole name, 80 the name starts with it ("word" → "Word 2016"), 60 all words."""
     wanted = fold(" ".join((query or "").split()))
+    if wanted in {"doc", "docx", "file doc", "file word"} and "đ" not in query.casefold():      # "đọc" folds to the same letters
+        wanted = "word"
     wanted = " ".join(re.split(r"[^\w+#.]+", ALIASES.get(wanted, wanted))).strip()            # as the names below: "Solitaire & Casual Games"
     if not wanted:
         return []

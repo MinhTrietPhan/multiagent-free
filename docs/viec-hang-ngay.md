@@ -15,6 +15,8 @@ Các lệnh dưới đây chạy bằng code nên đa số **không tốn reques
 | `/info` · "đang nối wifi nào" · "kiểm tra tốc độ mạng" · "cái gì đang ăn cpu" | Mạng và IP, tốc độ tải (đo tới Cloudflare), chương trình tốn CPU, RAM nhất | 0 |
 | `/win` · "thu nhỏ hết cửa sổ" · "chia đôi màn hình chrome và word" · "đưa chrome sang màn hình kia" | Xếp cửa sổ | 0 |
 | `/clip` · "copy vào máy: …" · "clipboard đang có gì" | Đọc và ghi clipboard của máy; không gửi cho model | 0 |
+| `/viet notepad \| <chữ>` · "mở notepad rồi điền «mua sữa»" · "mở word rồi viết một bài thơ" | Ghi chữ vào **trang mới** của Notepad hoặc Word rồi đọc lại để kiểm tra. Không đụng file đang mở, chưa lưu thành file | 0 (nhờ soạn bài: 1) |
+| `/tab` · "mở tab mới" · "bật full màn netflix" · "thoát full màn netflix" | Trình duyệt trên máy: mở tab mới, gõ chữ vào thanh địa chỉ (không tự bấm tìm), phóng một trang ra toàn màn hình | 0 |
 | `/key` · "nhấn phím enter" · "gõ vào máy: …" | Nhấn phím, gõ chữ vào cửa sổ đang ở trước. Chỉ từ Telegram; không gõ vào cửa sổ dòng lệnh | 0 |
 | `/record` · "quay màn hình 10 giây" | Quay video màn hình rồi gửi về | 0 |
 | `/kill` · "tắt hẳn word đang bị treo" | Tắt hẳn một ứng dụng, hỏi lại trước | 0 |

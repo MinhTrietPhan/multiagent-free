@@ -56,7 +56,8 @@ Cách làm:
 - Cửa sổ được liệt kê từ trên xuống: dòng có [n] là phần tử bấm được, dòng không có số là chữ đang hiện. Chữ ngay trên hoặc dưới
   một nút cho biết nút đó thuộc về cái gì khi có nhiều nút trùng tên.
 - Chỉ dùng số có trong danh sách hiện tại. Gộp nhiều thao tác trong một lượt (điền hết các ô rồi bấm); thao tác mở màn hình khác để cuối.
-- type thay toàn bộ nội dung ô. select: text là tên lựa chọn. press: chỉ Enter hoặc Escape, chỉ dùng khi không có nút tương ứng.
+- type thay toàn bộ nội dung ô. Vùng soạn thảo đang có chữ là tài liệu của người dùng: muốn viết cái mới thì mở thẻ hoặc tài liệu mới trước,
+  rồi mới type vào vùng soạn thảo trống. select: text là tên lựa chọn. press: chỉ Enter hoặc Escape, chỉ dùng khi không có nút tương ứng.
 - "ngoài khung" là phải cuộn mới thấy, vẫn bấm được bình thường.
 - Nút hoặc hình cần dùng không có trong danh sách (game, ứng dụng tự vẽ giao diện): đặt look = true, không kèm thao tác nào. Hệ thống sẽ
   chụp cửa sổ để tìm. Chỉ dùng khi danh sách thật sự không đủ.
@@ -101,7 +102,7 @@ def max_steps() -> int:
         return 15
 
 
-_ROLES = {"Edit": "ô nhập", "Button": "nút", "SplitButton": "nút", "ComboBox": "ô chọn", "CheckBox": "ô tick", "RadioButton": "chọn một",
+_ROLES = {"Edit": "ô nhập", "Document": "vùng soạn thảo", "Button": "nút", "SplitButton": "nút", "ComboBox": "ô chọn", "CheckBox": "ô tick", "RadioButton": "chọn một",
           "Hyperlink": "link", "ListItem": "mục", "TreeItem": "mục", "DataItem": "ô bảng", "MenuItem": "menu", "TabItem": "thẻ"}
 
 
@@ -191,7 +192,7 @@ def _again(page: dict, wanted: dict) -> dict | None:
 def _chosen(page: dict) -> list[str]:
     """What is filled in and selected right now: what a "Xác nhận" would confirm."""
     return [f"{r['name']}: {r['value']}" if r["value"] else f"đang chọn: {r['name']}" for r in _items(page)
-            if not r["secret"] and (r["value"] and r["role"] in {"Edit", "ComboBox"} or r.get("checked"))][:14]
+            if not r["secret"] and (r["value"] and r["role"] in {"Edit", "ComboBox", "Document"} or r.get("checked"))][:14]
 
 
 def approval_text(task: dict, page: dict, element: dict | None, why: str, chosen: list[str]) -> str:
@@ -267,6 +268,10 @@ def build_pc_graph(llm_factory=None, reach=None, driver=None, checkpointer=None)
             name, wanted = last["app"], text
         else:
             return finish({}, f"Bạn muốn dùng ứng dụng nào?\n{USAGE}")
+        from ... import write_into
+        if quoted := write_into.parse(f"mở {name} rồi {wanted}"):       # exact words for Notepad or Word: code does it, in a new page
+            if not quoted[1].startswith("?"):
+                return finish({}, str(write_into.write(*quoted)))
         progress(f"Mở {name}…")
         try:
             target = (reach or apps.reach)(name)

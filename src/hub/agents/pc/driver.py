@@ -67,7 +67,8 @@ function Look($h, $max) {
   $script:found = @{}; $rows = New-Object Collections.ArrayList; $n = 0; $left = 0; $last = ''
   foreach ($e in (All $w)) {
     $k = $e.Cached; $type = $k.ControlType.ProgrammaticName.Substring(12); $name = Cut $k.Name 160
-    $act = ($acts -contains $type) -or ($type -notin 'Text','Document','Pane','Window','Image' -and (Have $e $Element::IsInvokePatternAvailableProperty) -and $name)
+    $page = $type -eq 'Document' -and $null -ne (Have $e $ValueP::ValueProperty) -and (Have $e $ValueP::IsReadOnlyProperty) -eq $false
+    $act = $page -or ($acts -contains $type) -or ($type -notin 'Text','Document','Pane','Window','Image' -and (Have $e $Element::IsInvokePatternAvailableProperty) -and $name)
     if (-not $act) {
       if ($type -notin 'Text','Document','Image','Header','StatusBar','ProgressBar','Group' -or $type -in 'Image','Group' -and -not $name) { continue }
       $text = $name

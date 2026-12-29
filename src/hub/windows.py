@@ -208,7 +208,7 @@ def wait_new(before: set[int], wanted, seconds: float = 6, listing=None) -> Wind
 
 
 # --------------------------------------------------------------------------- keys for one window
-_KEYS = {"ctrl": 0x11, "enter": 0x0D, "esc": 0x1B, "delete": 0x2E, "shift": 0x10, "space": 0x20, "tab": 0x09, "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, ",": 0xBC, ".": 0xBE, **{c: ord(c.upper()) for c in "cfklnw"}}
+_KEYS = {"ctrl": 0x11, "enter": 0x0D, "esc": 0x1B, "delete": 0x2E, "shift": 0x10, "space": 0x20, "tab": 0x09, "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, ",": 0xBC, ".": 0xBE, **{c: ord(c.upper()) for c in "cfklntw"}, "f11": 0x7A}
 
 
 def covers_screen(handle: int) -> bool:

@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 PROGRAMS = {"explorer", "shutdown", "rundll32", "gtk-launch", "xdg-open", "playerctl", "loginctl", "pmset", "osascript", "chrome", "msedge"}
-SCRIPTS = re.compile(r"AppsFolder|MediaTransport|SetSuspendState|LockWorkStation", re.IGNORECASE)
+SCRIPTS = re.compile(r"AppsFolder|MediaTransport|SetSuspendState|LockWorkStation|Word\.Application|ControlType\]::TabItem", re.IGNORECASE)
 SHELLS = {"cmd", "powershell", "pwsh", "sh", "bash", "wsl", "start"}
 CALLS = {"keybd_event", "SendInput", "LockWorkStation", "SetSuspendState", "SetForegroundWindow", "mouse_event"}
 
@@ -280,7 +280,7 @@ class FakePC:
         ``home``: the folder with Desktop, Downloads…"""
         import webbrowser
 
-        from .. import desktop, find_files, folders, machine, opener, pc, playing, procs, speakers, status, windows
+        from .. import browser_tab, desktop, find_files, folders, machine, opener, pc, playing, procs, speakers, status, windows, write_into
         from ..agents.code import graph as code_graph
         from ..agents.code import newproject
         from ..agents.pc import driver as pc_driver
@@ -305,6 +305,18 @@ class FakePC:
             self.did.append(f"script {language}")
             return Done(0, "Đã làm xong trên máy thử.", "", 1.0)
 
+        def written(app: str, text: str, full: bool = False) -> str:
+            self.did.append(f"write {app}: {text}")
+            return f"📝 Đã ghi vào trang mới của {app}: «{text[:200]}»"
+
+        def tab(text: str = "", full: bool = False) -> str:
+            self.did.append(f"new tab {text}".strip())
+            return "🌐 Đã mở tab mới."
+
+        def page(name: str, on: bool = True) -> str:
+            self.did.append(f"{'full' if on else 'leave full'} {name}".strip())
+            return f"🖥 {name} đang toàn màn hình." if on else f"🖥 Đã thoát toàn màn hình của {name}."
+
         real_launch = desktop.launch
         for module, changes in {
             windows: {"supported": lambda: True, "open_windows": lambda: list(self.shown), "locked": lambda: False, "close": self._close,
@@ -312,6 +324,7 @@ class FakePC:
                       "wait_new": lambda before, wanted, seconds=6, listing=None: next((w for w in self.shown if wanted(w)), None),
                       "press": lambda *_a: True, "write": lambda *_a: True, "unfold": lambda *_a: False, "picture": lambda *_a: ""},
             playing: {"tv": lambda: self},
+            write_into: {"write": written}, browser_tab: {"new": tab, "full": page},
             opener: {"_display_problem": lambda: "", "search_youtube": search, "press_media": self._key, "set_volume": self._set_volume},
             speakers: {"supported": lambda: True, "listing": lambda: [speakers.Speaker(f"{n}-0", n) for n in SPEAKERS],
                        "current": lambda: f"{self.speaker}-0", "_choose": self._set_speaker},

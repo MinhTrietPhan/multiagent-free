@@ -118,6 +118,8 @@ COMMANDS: list[Quick] = [
     Quick("win", "desktop | to/nhỏ/trái/phải/kia <ứng dụng> | đôi <a>, <b>", "Xếp cửa sổ: thu nhỏ hết, phóng to, chia đôi, sang màn hình kia", "controls:win_command", private=True),
     Quick("clip", "[chữ]", "Đọc clipboard của máy, hoặc chép chữ vào đó", "controls:clip_command", private=True),
     Quick("key", "enter | ctrl+s | gõ <chữ>", "Nhấn phím hoặc gõ chữ vào cửa sổ đang ở trước (từ Telegram)", "controls:key_command", private=True),
+    Quick("viet", "notepad | <chữ> (hoặc word | <chữ>)", "Ghi chữ vào trang mới của Notepad, Word; không đụng file đang mở", "write_into:command", private=True),
+    Quick("tab", "mới [| chữ] | full [trang] | thoát", "Trình duyệt trên máy: mở tab mới, gõ chữ, phóng một trang ra toàn màn hình", "browser_tab:command", private=True),
     Quick("record", "[giây]", "Quay video màn hình, gửi vào đây", "controls:record_command", private=True),
     Quick("kill", "<tên ứng dụng>", "Tắt hẳn một ứng dụng bị treo", "controls:kill_command", private=True),
     Quick("canh", "[<việc> xong thì báo tôi | bo <số>]", "Canh ứng dụng, server chạy nền, repo GitHub, file đang tải, video, giá coin; có gì thì báo", "when_done:canh_command", private=True),
@@ -163,6 +165,7 @@ COMMANDS: list[Quick] = [
 NATURAL: list[str] = [
     "script_jobs:natural",
     "limits:natural",
+    "write_into:natural",
     "tv_words:natural",
     "when_done:natural",
     "routine:natural",
@@ -189,7 +192,8 @@ NATURAL: list[str] = [
     "desktop:natural_app",
     "quick:natural_open",
 ]
-PRIVATE_READERS = {"script_jobs:natural", "whole:natural", "when_done:natural", "routine:natural", "folders:natural", "controls:natural", "filework:natural", "speakers:natural", "understand:natural", "memory.about:natural", "projects:natural", "save_file:natural", "window_control:natural", "status:natural", "desktop:natural_screen", "find_files:natural",
+AS_WRITTEN = {"write_into:natural"}                             # "mở tab mới trong chrome": the browser's name matters
+PRIVATE_READERS = {"script_jobs:natural", "write_into:natural", "whole:natural", "when_done:natural", "routine:natural", "folders:natural", "controls:natural", "filework:natural", "speakers:natural", "understand:natural", "memory.about:natural", "projects:natural", "save_file:natural", "window_control:natural", "status:natural", "desktop:natural_screen", "find_files:natural",
                    "brief:natural", "alerts:natural", "backup:natural"}                                      # not in a Telegram group
 
 
@@ -255,7 +259,7 @@ def natural(text: str, ctx: Context) -> str | None:
         if ctx.in_group and path in PRIVATE_READERS:
             continue
         try:
-            reply = _load(path)(asked, ctx)
+            reply = _load(path)(text if path in AS_WRITTEN else asked, ctx)
         except Busy:
             raise
         except Exception:                     # a reader that breaks must not cost the user their message
